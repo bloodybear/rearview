@@ -15,7 +15,7 @@ final class AXInternalTraversalTests: XCTestCase {
         }
     }
 
-    private func walk(_ descriptions: [Int32:String], root: String) -> (complete:Bool, diagnostic:[String:Any], calls:Int) {
+    private func walk(_ descriptions: [Int32:String], root: String, nodeLimit: Int = 64) -> (complete:Bool, diagnostic:[String:Any], calls:Int) {
         var bytes = [UInt8](repeating: 0, count: 56)
         for (offset, value) in [(0,Int32(2)),(4,Int32(1)),(8,Int32(-2)),(16,Int32(1))] {
             withUnsafeBytes(of:value.littleEndian) { bytes.replaceSubrange(offset..<offset+4, with:$0) }
@@ -23,7 +23,7 @@ final class AXInternalTraversalTests: XCTestCase {
         bytes.replaceSubrange(20..<52, with:repeatElement(UInt8(65), count:32))
         let marker = bytes.withUnsafeBufferPointer { AXTextMarkerCreate(nil,$0.baseAddress!,$0.count) }
         let access = Access(); access.descriptions = descriptions
-        let result = access.internalTree(AXUIElementCreateApplication(0), marker, root) { _ in [:] }
+        let result = access.internalTree(AXUIElementCreateApplication(0), marker, root, nodeLimit: nodeLimit) { _ in [:] }
         return (result.complete,result.diagnostics,access.calls)
     }
 
@@ -35,6 +35,19 @@ final class AXInternalTraversalTests: XCTestCase {
         XCTAssertEqual(result.diagnostic["visitedNodes"] as? Int,65)
         XCTAssertEqual((result.diagnostic["pendingNodeIDs"] as? [Int32])?.count,5)
         XCTAssertEqual(result.calls,64)
+    }
+
+    func testDiagramLimitCompletesLargerTreeAndStillStopsAt128() {
+        let descriptions = Dictionary(uniqueKeysWithValues:(2...140).map { (Int32($0),"id=\($0) genericContainer") })
+        let root = "id=1 genericContainer child_ids=" + (2...100).map(String.init).joined(separator:",")
+        XCTAssertFalse(walk(descriptions, root:root).complete)
+        let expanded = walk(descriptions, root:root, nodeLimit:128)
+        XCTAssertTrue(expanded.complete)
+        XCTAssertEqual(expanded.calls,99)
+        XCTAssertEqual(expanded.diagnostic["nodeLimit"] as? Int,128)
+        let limited = walk(descriptions, root:"id=1 genericContainer child_ids=" + (2...140).map(String.init).joined(separator:","), nodeLimit:128)
+        XCTAssertFalse(limited.complete)
+        XCTAssertEqual(limited.calls,128)
     }
 
     func testDepthLimitAndDescriptionFailuresAreDistinct() {

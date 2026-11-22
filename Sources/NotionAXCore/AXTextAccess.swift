@@ -77,7 +77,7 @@ package class AXTextAccess {
     // determine whether a text node exists underneath macOS AX's platform tree.
     // This diagnostic follows reported live child IDs within the current tree.
     func internalTree(_ origin: AXUIElement, _ rootMarker: CFTypeRef, _ rootDescription: String,
-                      lookup: (AXUIElement) -> Entry) -> (nodes: [Entry], complete: Bool, diagnostics: Entry) {
+                      nodeLimit: Int = 64, lookup: (AXUIElement) -> Entry) -> (nodes: [Entry], complete: Bool, diagnostics: Entry) {
         guard CFGetTypeID(rootMarker) == AXTextMarkerGetTypeID() else { return ([], false, ["reasons":["unsupported_marker_format"]]) }
         let marker = rootMarker as! AXTextMarker
         let length = AXTextMarkerGetLength(marker)
@@ -110,7 +110,7 @@ package class AXTextAccess {
         var incomplete = false
         var issues: [Entry] = []
         var maximumDepth = 0
-        while !pending.isEmpty, read.count <= 64 {
+        while !pending.isEmpty, read.count <= nodeLimit {
             let (id, depth, relation) = pending.removeFirst()
             guard read.insert(id).inserted else { continue }
             maximumDepth = max(maximumDepth, depth)
@@ -143,7 +143,7 @@ package class AXTextAccess {
         return (found, pending.isEmpty && !incomplete, [
             "reasons":Array(Set(issues.compactMap { $0["reason"] as? String })).sorted(),
             "issues":issues, "visitedNodes":read.count, "maximumDepth":maximumDepth,
-            "pendingNodeIDs":pending.map { $0.0 }, "nodeLimit":64, "depthLimit":16,
+            "pendingNodeIDs":pending.map { $0.0 }, "nodeLimit":nodeLimit, "depthLimit":16,
             "rootDescription":rootDescription, "nodes":found])
     }
 

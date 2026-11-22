@@ -35,6 +35,31 @@ final class ImageViewerGeometryTests: XCTestCase {
         XCTAssertNil(ImageViewerGeometry.detect(in: tree))
     }
 
+    func testSemanticDiagramImageFollowsZoomAndRejectsOtherOverlayContents() throws {
+        for toolbar in [nil, CGRect(x:399,y:642,width:226,height:28)] {
+            for image in [CGRect(x:32,y:253,width:960,height:194), CGRect(x:0,y:0,width:1024,height:700)] {
+                var tree = rows(image:image,toolbar:toolbar)
+                tree.removeSubrange(4...5)
+                // Root is a regular group containing one AXImage leaf.
+                tree[2].removeValue(forKey:"subrole")
+                tree[3]["role"] = "AXImage"
+                tree[3].removeValue(forKey:"subrole")
+                if toolbar != nil {
+                    for id in 5..<tree.count { tree[id]["parent"] = 4 }
+                }
+                let viewer = try XCTUnwrap(ImageViewerGeometry.detect(in:tree))
+                XCTAssertEqual(viewer.imageNode,3)
+                XCTAssertEqual(viewer.image,image)
+                XCTAssertEqual(viewer.toolbar,toolbar)
+                tree[3]["role"] = "AXStaticText"
+                XCTAssertNil(ImageViewerGeometry.detect(in:tree))
+                tree[3]["role"] = "AXImage"
+                tree.append(["parent":2,"role":"AXStaticText"])
+                XCTAssertNil(ImageViewerGeometry.detect(in:tree))
+            }
+        }
+    }
+
     private func rows(image: CGRect, toolbar: CGRect? = nil) -> [[String: Any]] {
         func frame(_ r: CGRect) -> [String: Double] {
             ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height]

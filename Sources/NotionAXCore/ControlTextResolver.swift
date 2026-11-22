@@ -106,7 +106,7 @@ package final class ControlTextResolver: AXTextAccess {
     }
 
     func resolve(_ element: AXUIElement, header: Bool, internalText: Bool,
-                 neighbors: [AXUIElement], deadline: Date, documentTab: Bool = false) -> Result {
+                 neighbors: [AXUIElement], deadline: Date, documentTab: Bool = false, diagram: Bool = false) -> Result {
         guard Date() < deadline,
               let raw = param(element, "AXTextMarkerRangeForUIElement", element),
               CFGetTypeID(raw) == AXTextMarkerRangeGetTypeID() else { return Result() }
@@ -130,7 +130,7 @@ package final class ControlTextResolver: AXTextAccess {
                 return result
             }
             var texts: [Text] = []
-            let tree = internalTree(element, start, description) { anchor in
+            let tree = internalTree(element, start, description, nodeLimit: diagram ? 128 : 64) { anchor in
                 if Date() < deadline,
                    let found = self.text(anchor, owner: element,
                                          method: "internal_child_text", internalOwnership: true),
@@ -227,7 +227,8 @@ extension ControlTextResolver {
             var ancestors: [Int] = [], p: Int? = owner
             while let id = p { ancestors.append(id); p = rows[id]["parent"] as? Int }
             let classes = ancestors.flatMap { rows[$0]["domClasses"] as? [String] ?? [] }
-            let internalText = (rows[owner]["surfaceKind"] as? String == "sidebar" && rows[owner]["role"] as? String == "AXRadioButton") || (rows[owner]["role"] as? String == "AXButton" && classes.contains("notion-code-block"))
+            let diagram = rows[owner]["role"] as? String == "AXButton" && classes.contains("notion-code-block")
+            let internalText = (rows[owner]["surfaceKind"] as? String == "sidebar" && rows[owner]["role"] as? String == "AXRadioButton") || diagram
             verifyTextParents = classes.contains("notion-table-view-cell")
             // These roles/classes are already collected. Do not query classes
             // on every control or infer document tabs from screen coordinates.
@@ -237,7 +238,7 @@ extension ControlTextResolver {
             let ownerFrame = frame(rows[owner])!
             let neighbors = rows[owner]["surfaceKind"] as? String == "tabbar" ? controls.filter { $0 != owner && frame(rows[$0]).map { ownerFrame.contains($0) } == true }.map { elements[$0] } : []
             let before = queryCount
-            let found = resolve(elements[owner], header: classes.contains("notion-table-view-header-row"), internalText: internalText, neighbors: neighbors, deadline: deadline, documentTab: documentTab)
+            let found = resolve(elements[owner], header: classes.contains("notion-table-view-header-row"), internalText: internalText, neighbors: neighbors, deadline: deadline, documentTab: documentTab, diagram: diagram)
             rows[owner]["controlTextResolution"] = ["status":found.status,"complete":found.complete,"calls":queryCount-before,"textCount":found.texts.count,"chromiumInternalPath":found.internalTextAttempted,"internalTraversal":found.diagnostics]
             // Never replace a whole control with a partial private-tree walk.
             guard found.complete, !found.texts.isEmpty else {

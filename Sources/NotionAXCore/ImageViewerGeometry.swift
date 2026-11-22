@@ -31,18 +31,28 @@ struct ImageViewerGeometry {
                 let branches = children[node, default: []]
                 guard (1...2).contains(branches.count), let root = branches.first,
                       let image = frame(root), panel.contains(image) else { continue }
-                // Chromium exposes the viewer image as four nested empty groups
-                // with the same visible frame. The toolbar disappears when idle.
-                var chain: [Int] = []
-                var cursor: Int? = root
-                while let id = cursor, chain.count < 4, role(id) == "AXGroup",
-                      rows[id]["subrole"] as? String == "AXEmptyGroup", frame(id) == image {
-                    chain.append(id)
-                    let nested = children[id, default: []]
-                    cursor = nested.count == 1 ? nested.first : nil
+                let imageNode: Int
+                let leaves = children[root, default: []]
+                if role(root) == "AXGroup", leaves.count == 1, let leaf = leaves.first,
+                   role(leaf) == "AXImage", children[leaf, default: []].isEmpty {
+                    // Expanded Mermaid diagrams expose a semantic image instead
+                    // of the raster viewer's empty-group chain. No title/CSS hash
+                    // or screen-position predicate is needed.
+                    imageNode = leaf
+                } else {
+                    // Chromium exposes raster images as four nested empty groups.
+                    var chain: [Int] = []
+                    var cursor: Int? = root
+                    while let id = cursor, chain.count < 4, role(id) == "AXGroup",
+                          rows[id]["subrole"] as? String == "AXEmptyGroup", frame(id) == image {
+                        chain.append(id)
+                        let nested = children[id, default: []]
+                        cursor = nested.count == 1 ? nested.first : nil
+                    }
+                    guard chain.count == 4, let leaf = chain.last,
+                          children[leaf, default: []].isEmpty else { continue }
+                    imageNode = leaf
                 }
-                guard chain.count == 4, let imageNode = chain.last,
-                      children[imageNode, default: []].isEmpty else { continue }
                 var toolbar: CGRect?
                 if branches.count == 2 {
                     let bar = branches[1]

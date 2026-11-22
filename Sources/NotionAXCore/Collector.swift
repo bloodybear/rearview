@@ -557,6 +557,11 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     if let imageViewer {
         candidates.removeAll { candidate in
             let id = candidate["node"] as! Int
+            var cursor: Int? = id
+            while let node = cursor {
+                if node == imageViewer.node { return false }
+                cursor = (rows[node]["parent"] as? Int) ?? (rows[node]["controlTextOwner"] as? Int)
+            }
             guard let frame = rowFrame(id), imageViewer.panel.intersects(frame) else { return false }
             rows[id]["decision"] = "excluded"
             rows[id]["decisionReason"] = "occluded_by_image_viewer"
