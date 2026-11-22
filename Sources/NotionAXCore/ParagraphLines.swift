@@ -121,6 +121,17 @@ extension RangeInvestigator {
         }
         let unit=NativeParagraphLines.Unit(id:0,node:element,role:role,text:source,leaves:inputs)
         let output=NativeParagraphLines.native(unit,NativeParagraphLines.Queries(self),topFirstBounds:topFirstBounds)
+        if output.status == "native_leaf_text_mismatch", !limitReached {
+            // A parent span can contain non-leaf chip/hover text. Re-query each
+            // leaf's own native range; never assign the foreign text a box or
+            // delete placeholders while retaining their original offsets.
+            let probes = leaves.map { leaf -> [String:Any] in
+                var probe = inspect(leaf.1, text:leaf.2, sourceNode:leaf.0, viewport:viewport, topFirstBounds:topFirstBounds)
+                probe["lineSourceText"] = leaf.2
+                return probe
+            }
+            return AXTextRecoveryPolicy.leafFallback(probes, observed:output.observedSource ?? "")
+        }
         return ["lineMethod":"native-paragraph-markers-reverse","rangeAnchor":"first-to-last-text-leaf","lineSourceText":source,
                 "lineRangeStatus":limitReached ? "query_limit_reached" : output.status=="complete" ? "complete_unverified":output.status,
                 "coveredUTF16Length":output.lines.reduce(0){$0+$1.length},"totalUTF16Length":(source as NSString).length,

@@ -1,3 +1,4 @@
+import NotionAXCore
 import AppKit
 import ApplicationServices
 
@@ -221,6 +222,17 @@ extension ControlTextResolver {
                     rows[owner]["decision"] = "excluded"
                     rows[owner]["decisionReason"] = "empty_native_text_range"
                 } else { output.append(candidate) }
+                continue
+            }
+            // Internal SVG/sidebar titles describe actions rather than content.
+            // For native title recovery require full coverage, not one icon or
+            // the first line of a multiline cell. This uses already-read text.
+            let titleCovered = AXTextRecoveryPolicy.coversTitle(candidate["text"] as? String ?? "", recovered:found.texts.map(\.source))
+            var resolution = rows[owner]["controlTextResolution"] as! Entry
+            resolution["titleCovered"] = titleCovered
+            rows[owner]["controlTextResolution"] = resolution
+            if !found.internalTextAttempted && !titleCovered {
+                output.append(candidate)
                 continue
             }
             resolved += 1

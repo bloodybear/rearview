@@ -149,7 +149,7 @@ public enum AXParagraphBuilder {
             if let occlusions = candidate["previewOcclusions"] { unit["previewOcclusions"] = occlusions }
             units[owner] = unit
         }
-        return order.compactMap { id in
+        return order.flatMap { id -> [[String:Any]] in
             var unit = units[id]!
             if let probe = byID[id]?["paragraphLineInvestigation"] as? [String: Any] {
                 unit["lineRanges"] = probe["lineRanges"] ?? []
@@ -164,6 +164,13 @@ public enum AXParagraphBuilder {
                     unit["inlineContent"] = content; unit["mathPolicy"] = probe["mathPolicy"]
                 }
             } else { unit["lineRanges"] = [] }
+            if let resolution = byID[id]?["controlTextResolution"] as? [String:Any],
+               resolution["titleCovered"] as? Bool == false,
+               resolution["chromiumInternalPath"] as? Bool != true,
+               !AXTextRecoveryPolicy.coversTitle(byID[id]?["title"] as? String ?? "",
+                    recovered:[unit["lineSourceText"] as? String ?? ""]) {
+                unit["lineRangeStatus"] = "control_title_not_covered"
+            }
             if unit["lineRangeStatus"] as? String == "complete_unverified" {
                 unit["translationSourceText"] = (unit["inlineContent"] as? [[String:Any]]).map { $0.filter { $0["kind"] as? String == "text" }.map { $0["text"] as? String ?? "" }.joined() } ?? unit["lineSourceText"]
             }
@@ -242,7 +249,28 @@ public enum AXParagraphBuilder {
             let popupMasks = (memberMasks.first ?? []).filter { mask in memberMasks.allSatisfy { $0.contains(mask) } }.map(rect)
             if !(masks + popupMasks).isEmpty { unit["occlusionBoxes"] = masks + popupMasks }
             let f = box(unit["box"])
-            return f.width > 0 && f.height > 0 ? unit : nil
+            guard f.width > 0 && f.height > 0 else { return [] }
+            if let probe = byID[id]?["paragraphLineInvestigation"] as? [String:Any],
+               let leaves = probe["leafFallbackUnits"] as? [[String:Any]],
+               unit["lineRangeStatus"] as? String != "control_title_not_covered" {
+                return leaves.compactMap { leaf in
+                    guard let node = leaf["sourceNode"] as? Int else { return nil }
+                    let native = box(byID[node]?["frame"])
+                    let clip = native.intersection(f)
+                    guard !clip.isNull, clip.width > 0, clip.height > 0 else { return nil }
+                    var part = unit
+                    for key in ["layoutExpansionRight", "displayBoxes", "visibleBoxes", "translationSourceText"] { part.removeValue(forKey:key) }
+                    part["node"] = node; part["members"] = [node]
+                    part["unitType"] = "native_text_leaf_fallback"
+                    part["text"] = leaf["lineSourceText"] ?? ""
+                    part["box"] = rect(clip); part["originalBox"] = rect(native)
+                    part["lineSourceNodes"] = [node]
+                    for key in ["lineSourceText", "lineRangeStatus", "lineMethod", "lineRanges"] { part[key] = leaf[key] }
+                    // A sibling's successful probe cannot hide a failed leaf.
+                    return part
+                }
+            }
+            return [unit]
         }
     }
 }
