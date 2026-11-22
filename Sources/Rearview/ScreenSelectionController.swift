@@ -193,8 +193,9 @@ final class ScreenSelectionController {
     ) -> Bool {
         guard !isSelecting else { return false }
         self.completion = completion
-        let modeShortcut = ToolbarHotKey.load(selectionAction: .selectionMode)
-        mode = modeShortcut.isEnabled ? RegionSelectionMode.load() : .drag
+        let modeShortcut = SelectionShortcutAction.experimentalWindowSelectionEnabled
+            ? ToolbarHotKey.load(selectionAction: .selectionMode) : nil
+        mode = modeShortcut?.isEnabled == true ? RegionSelectionMode.load() : .drag
         for screen in NSScreen.screens {
             let panel = SelectionPanel(
                 screen: screen, displayMode: displayMode,
@@ -232,9 +233,11 @@ final class ScreenSelectionController {
             panel.cancelHandler = { [weak self] in self?.finish(.failure(CancellationError())) }
             panels.append(panel)
         }
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
-            self?.updateWindowPreview()
-            return event
+        if modeShortcut?.isEnabled == true {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                self?.updateWindowPreview()
+                return event
+            }
         }
         installObservers()
         activateSelectionPanels()
@@ -242,7 +245,8 @@ final class ScreenSelectionController {
     }
 
     private func toggleMode() {
-        guard !panels.contains(where: { $0.selectionView.hasPointerGesture }) else { return }
+        guard SelectionShortcutAction.experimentalWindowSelectionEnabled,
+              !panels.contains(where: { $0.selectionView.hasPointerGesture }) else { return }
         mode = mode == .drag ? .window : .drag
         mode.save()
         panels.forEach { $0.selectionView.mode = mode }

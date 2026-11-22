@@ -830,6 +830,13 @@ enum SelectionShortcutAction: String, CaseIterable, Sendable {
     case dockLeft
     case dockRight
 
+    static let experimentalWindowSelectionEnabled =
+        ProcessInfo.processInfo.environment["REARVIEW_EXPERIMENTAL_WINDOW_SELECTION"] == "1"
+
+    static var availableActions: [Self] {
+        allCases.filter { $0 != .selectionMode || experimentalWindowSelectionEnabled }
+    }
+
     var title: String {
         switch self {
         case .selectionMode: L10n.text("드래그/창 선택 전환")
@@ -862,29 +869,29 @@ extension ToolbarHotKey {
         selectionAction: SelectionShortcutAction, from defaults: UserDefaults = .standard
     ) -> ToolbarHotKey {
         let prefix = "selectionShortcut.\(selectionAction.rawValue)"
-        guard defaults.object(forKey: "\(prefix).keyCode") != nil,
-              let label = defaults.string(forKey: "\(prefix).label"),
-              !label.isEmpty else {
-            let shortcut = defaultValue(selectionAction: selectionAction)
-            if selectionAction == .selectionMode,
-               SelectionShortcutAction.allCases.contains(where: { action in
-                   guard action != .selectionMode else { return false }
-                   let existing = load(selectionAction: action, from: defaults)
-                   return existing.isEnabled && existing.keyCode == shortcut.keyCode
-               }) {
-                return ToolbarHotKey(keyCode: shortcut.keyCode, modifiers: 0,
-                                     keyLabel: shortcut.keyLabel, isEnabled: false)
-            }
-            return shortcut
+        var shortcut = defaultValue(selectionAction: selectionAction)
+        if defaults.object(forKey: "\(prefix).keyCode") != nil,
+           let label = defaults.string(forKey: "\(prefix).label"),
+           !label.isEmpty {
+            shortcut = ToolbarHotKey(
+                keyCode: UInt32(defaults.integer(forKey: "\(prefix).keyCode")),
+                modifiers: 0,
+                keyLabel: label,
+                isEnabled: defaults.object(forKey: "\(prefix).enabled") == nil
+                    ? shortcut.isEnabled : defaults.bool(forKey: "\(prefix).enabled")
+            )
         }
-        return ToolbarHotKey(
-            keyCode: UInt32(defaults.integer(forKey: "\(prefix).keyCode")),
-            modifiers: 0,
-            keyLabel: label,
-            isEnabled: defaults.object(forKey: "\(prefix).enabled") == nil
-                ? defaultValue(selectionAction: selectionAction).isEnabled
-                : defaults.bool(forKey: "\(prefix).enabled")
-        )
+        // While the experiment is off, another action can claim this key.
+        if selectionAction == .selectionMode, shortcut.isEnabled,
+           SelectionShortcutAction.allCases.contains(where: { action in
+               guard action != .selectionMode else { return false }
+               let existing = load(selectionAction: action, from: defaults)
+               return existing.isEnabled && existing.keyCode == shortcut.keyCode
+           }) {
+            return ToolbarHotKey(keyCode: shortcut.keyCode, modifiers: 0,
+                                 keyLabel: shortcut.keyLabel, isEnabled: false)
+        }
+        return shortcut
     }
 
     func save(

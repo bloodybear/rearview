@@ -308,7 +308,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             toolbarHotKeyButtons[action]?.title = ToolbarHotKey.load(action: action).settingsTitle
             toolbarHotKeyRemoveButtons[action]?.isEnabled = ToolbarHotKey.load(action: action).isEnabled
         }
-        for action in SelectionShortcutAction.allCases {
+        for action in SelectionShortcutAction.availableActions {
             selectionShortcutButtons[action]?.title = ToolbarHotKey.load(selectionAction: action).settingsTitle
             selectionShortcutRemoveButtons[action]?.isEnabled = ToolbarHotKey.load(selectionAction: action).isEnabled
         }
@@ -895,7 +895,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func makeSelectionShortcutRows() -> [NSView] {
-        let actions = SelectionShortcutAction.allCases
+        let actions = SelectionShortcutAction.availableActions
         return actions.map { action in
             let button = NSButton()
             button.bezelStyle = .rounded
@@ -1558,7 +1558,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func recordSelectionShortcut(_ sender: NSButton) {
-        let actions = SelectionShortcutAction.allCases
+        let actions = SelectionShortcutAction.availableActions
         guard actions.indices.contains(sender.tag) else { return }
         let action = actions[sender.tag]
         stopRecordingHotKey()
@@ -1597,7 +1597,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func removeSelectionShortcut(_ sender: NSButton) {
-        let actions = SelectionShortcutAction.allCases
+        let actions = SelectionShortcutAction.availableActions
         guard actions.indices.contains(sender.tag) else { return }
         let action = actions[sender.tag]
         if onSelectionShortcutRemove?(action) == true { refresh() }

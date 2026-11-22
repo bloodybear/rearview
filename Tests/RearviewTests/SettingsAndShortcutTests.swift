@@ -193,6 +193,11 @@ struct SettingsAndShortcutTests {
             RegionSelectionMode.window.save(to: defaults)
             #expect(RegionSelectionMode.load(from: defaults) == .window)
 
+            custom.save(selectionAction: .displayMode, to: defaults)
+            #expect(!ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults).isEnabled)
+            space.save(selectionAction: .displayMode, to: defaults)
+            #expect(ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults) == custom)
+
             AppSettings.reset(to: defaults)
             #expect(RegionSelectionMode.load(from: defaults) == .drag)
             #expect(ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults) == space)

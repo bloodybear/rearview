@@ -692,7 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ action: SelectionShortcutAction, _ hotKey: ToolbarHotKey
     ) -> Bool {
         if hotKey.keyCode == UInt32(kVK_Escape) { return false }
-        for other in SelectionShortcutAction.allCases where other != action {
+        for other in SelectionShortcutAction.availableActions where other != action {
             let existing = ToolbarHotKey.load(selectionAction: other)
             if existing.isEnabled && existing.keyCode == hotKey.keyCode { return false }
         }
