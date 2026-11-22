@@ -454,14 +454,14 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(output.frames.allSatisfy { $0.axArtwork == nil && $0.translatedItems.isEmpty })
     }
 
-    func testAXScrollFeaturesDisabledSkipScrollTrackingForBothMethods() async throws {
+    func testAXScrollFeaturesDefaultToDisabledForBothMethods() async throws {
         let defaults = UserDefaults.standard
         let key = AppDefaults.axScrollPreviewKey
         let correctionKey = AppDefaults.axScrollCoordinateCorrectionKey
         let previous = defaults.object(forKey: key)
         let previousCorrection = defaults.object(forKey: correctionKey)
-        defaults.set(false, forKey: key)
-        defaults.set(false, forKey: correctionKey)
+        defaults.removeObject(forKey: key)
+        defaults.removeObject(forKey: correctionKey)
         defer {
             defaults.set(previous, forKey: key)
             defaults.set(previousCorrection, forKey: correctionKey)

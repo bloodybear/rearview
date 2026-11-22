@@ -1343,6 +1343,7 @@ struct CapturePolicy: Equatable, Sendable {
     static let realtimeOCRIntervalMillisecondsKey = "realtimeOCRIntervalMilliseconds"
     static let axRefreshIntervalMillisecondsKey = "axRefreshIntervalMilliseconds"
     static let axSettleMillisecondsKey = "axSettleMilliseconds"
+    static let defaultAXScrollMethod: AXScrollMethod = .pixel
     static let axScrollMethodKey = "axScrollMethod"
     static let defaultAXSettleMilliseconds = 150
     static let axSettleMillisecondsRange = 0...2_000
@@ -1364,7 +1365,7 @@ struct CapturePolicy: Equatable, Sendable {
         realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds,
         axRefreshIntervalMilliseconds: Int = AppDefaults.axRefreshIntervalMilliseconds,
         axSettleMilliseconds: Int = defaultAXSettleMilliseconds,
-        axScrollMethod: AXScrollMethod = .ax
+        axScrollMethod: AXScrollMethod = Self.defaultAXScrollMethod
     ) {
         self.targetFPS = Self.targetFPSRange.clamp(targetFPS)
         self.realtimeOCRIntervalMilliseconds =
@@ -1390,7 +1391,7 @@ struct CapturePolicy: Equatable, Sendable {
                 ? AppDefaults.axRefreshIntervalMilliseconds : defaults.integer(forKey: axRefreshIntervalMillisecondsKey),
             axSettleMilliseconds: defaults.object(forKey: axSettleMillisecondsKey) == nil
                 ? defaultAXSettleMilliseconds : defaults.integer(forKey: axSettleMillisecondsKey),
-            axScrollMethod: defaults.string(forKey: axScrollMethodKey).flatMap(AXScrollMethod.init(rawValue:)) ?? .ax
+            axScrollMethod: defaults.string(forKey: axScrollMethodKey).flatMap(AXScrollMethod.init(rawValue:)) ?? defaultAXScrollMethod
         )
     }
 

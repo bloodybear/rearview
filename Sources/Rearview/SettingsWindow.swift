@@ -288,7 +288,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
         extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
         mirrorFollowSize.state = MirrorFollowsSelectionSize.load() ? .on : .off
-        axScrollPreviewSwitch.state = (UserDefaults.standard.object(forKey: AppDefaults.axScrollPreviewKey) as? Bool ?? true) ? .on : .off
+        axScrollPreviewSwitch.state = UserDefaults.standard.bool(forKey: AppDefaults.axScrollPreviewKey) ? .on : .off
         axScrollCoordinateCorrectionSwitch.state = UserDefaults.standard.bool(forKey: AppDefaults.axScrollCoordinateCorrectionKey) ? .on : .off
         targetApplicationTracking.state = TargetApplicationTracking.load() ? .on : .off
         let launchAtLoginEnabled = launchAtLoginStatusProvider.map {
@@ -1210,7 +1210,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             axRefreshIntervalMilliseconds: axIntervalField.integerValue,
             axSettleMilliseconds: axSettleField.integerValue,
             axScrollMethod: AXScrollMethod.allCases.indices.contains(axScrollMethodPopup.indexOfSelectedItem)
-                ? AXScrollMethod.allCases[axScrollMethodPopup.indexOfSelectedItem] : .ax
+                ? AXScrollMethod.allCases[axScrollMethodPopup.indexOfSelectedItem] : CapturePolicy.defaultAXScrollMethod
         )
         updateCapturePolicyControls(policy)
         policy.save()

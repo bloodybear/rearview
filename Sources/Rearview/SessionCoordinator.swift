@@ -423,7 +423,7 @@ final class SessionCoordinator {
     }
 
     private var scrollPreviewEnabled: Bool {
-        guard UserDefaults.standard.object(forKey: AppDefaults.axScrollPreviewKey) as? Bool ?? true else { return false }
+        guard UserDefaults.standard.bool(forKey: AppDefaults.axScrollPreviewKey) else { return false }
         #if !LST_EXCLUDE_DEBUG_FEATURES
         return !CommandLine.arguments.contains("--disable-ax-scroll-preview")
         #else
