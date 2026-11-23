@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var permissionRecoveryWindow: ScreenCapturePermissionWindowController?
     private var accessibilityPermissionWindow: ScreenCapturePermissionWindowController?
     private var awaitsScreenCaptureConfirmation = false
+    private var whatsNewWindow: WhatsNewWindow?
     private let appVersion: String?
     private let accessibilityTrusted: () -> Bool
     private var permissionCheckTask: Task<Void, Never>?
@@ -195,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHotKey()
         installLocalShortcutMonitor()
 #if LST_EXCLUDE_DEBUG_FEATURES
+        showWhatsNew(preview: false)
         appUpdater.startIfConfigured()
 #endif
 #if !LST_EXCLUDE_DEBUG_FEATURES
@@ -238,6 +240,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 #endif
     }
+
+    private func showWhatsNew(preview: Bool) {
+        guard let appVersion, preview || !WhatsNew.hasDisplayed(appVersion, in: defaults) else { return }
+        if whatsNewWindow?.window?.isVisible == true {
+            _ = whatsNewWindow?.present()
+            return
+        }
+        let items = WhatsNew.load(language: AppDisplayLanguage.load(from: defaults))
+        guard !items.isEmpty else {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+            if preview {
+                let alert = NSAlert()
+                alert.messageText = L10n.text("새로운 기능 미리보기")
+                alert.informativeText = L10n.text("release-draft/whats-new.json을 준비하고 개발 앱을 다시 빌드하세요.")
+                alert.runModal()
+            }
+#endif
+            return
+        }
+        let controller = WhatsNewWindow(version: appVersion, items: items, preview: preview)
+        whatsNewWindow = controller
+        if controller.present(), !preview {
+            WhatsNew.markDisplayed(appVersion, in: defaults)
+        }
+    }
+
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    @objc private func previewWhatsNew() {
+        showWhatsNew(preview: true)
+    }
+#endif
 
     func applicationWillTerminate(_ notification: Notification) {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
@@ -318,6 +351,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 #if LST_EXCLUDE_DEBUG_FEATURES
         appUpdater.addCheckForUpdatesItem(to: menu)
+#else
+        menu.addItem(withTitle: L10n.text("새로운 기능 미리보기") + "…",
+                     action: #selector(previewWhatsNew), keyEquivalent: "")
 #endif
         updateStatusMenuShortcuts()
 #if !LST_EXCLUDE_DEBUG_FEATURES

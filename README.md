@@ -55,6 +55,36 @@ swift build
 swift test
 ```
 
+## Prepare a release
+
+Put the next release's files in the local `release-draft/` directory.
+
+| File | Used for |
+| --- | --- |
+| `release-notes.md` | Description prepended to GitHub's generated release notes |
+| `whats-new.json` | In-app announcement with `ko`, `en`, and `ja` lists of one to three items |
+| Referenced `*.mp4` | Optional videos uploaded as GitHub release assets |
+
+Each announcement item has a `title`, a `body`, and an optional `videoAsset`
+containing the video's filename. Build with `scripts/package_app.sh dev`
+and open **Preview What’s New…** from the development app's menu to review the
+current draft.
+
+Export `REARVIEW_SIGNING_IDENTITY` with your local Keychain identity before
+packaging or publishing. Set `REARVIEW_SPARKLE_KEY_ACCOUNT` if your Sparkle
+key uses an account other than `ed25519`. You can keep these settings as shell-compatible
+`NAME=value` assignments in the ignored `scripts/local/local.env` file.
+Load them in a subshell to export the variables for a single command.
+
+```sh
+(set -a; . ./scripts/local/local.env; set +a; scripts/release.sh --dry-run)
+```
+
+Run `scripts/release.sh --dry-run` to inspect the inputs and
+`scripts/release.sh` to publish. The script assigns the version, asks
+before skipping missing inputs, and records the packaged announcement in
+`Resources/WhatsNew/<version>.json` alongside the appcast update.
+
 ## Privacy
 
 Screen captures, OCR results, and translations are processed locally. Rearview does not send screen content to an external translation service. By default, mixed text is translated as one unit to preserve context; the optional non-source text protection mode preserves English, Korean, and numeric text but may reduce translation context.

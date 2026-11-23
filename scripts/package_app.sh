@@ -95,6 +95,21 @@ if [[ -n "${REARVIEW_BUILD:-}" ]] &&
   exit 1
 fi
 
+WHATS_NEW_SOURCE=""
+if [[ "$PACKAGE_MODE" == "dev" ]]; then
+  draft="$ROOT/release-draft/whats-new.json"
+  [[ ! -f "$draft" ]] || WHATS_NEW_SOURCE="$draft"
+elif (( ${+REARVIEW_WHATS_NEW_SOURCE} )); then
+  WHATS_NEW_SOURCE="$REARVIEW_WHATS_NEW_SOURCE"
+else
+  archived_notes="$ROOT/Resources/WhatsNew/$APP_VERSION.json"
+  [[ ! -f "$archived_notes" ]] || WHATS_NEW_SOURCE="$archived_notes"
+fi
+WHATS_NEW_ASSETS=""
+if [[ -n "$WHATS_NEW_SOURCE" ]]; then
+  WHATS_NEW_ASSETS="$(python3 "$ROOT/scripts/prepare_whats_new.py" "$WHATS_NEW_SOURCE")"
+fi
+
 if [[ -z "${SDKROOT:-}" ]]; then
   SDKROOT=$(/usr/bin/xcrun --sdk macosx --show-sdk-path) || {
     print -u2 -- "error: unable to locate the macOS SDK with xcrun"
@@ -138,6 +153,21 @@ fi
 if [[ "$PACKAGE_MODE" == "dev" ]]; then
   /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier io.github.bloodybear.rearview.dev' \
     "$APP/Contents/Info.plist"
+fi
+if [[ -n "$WHATS_NEW_SOURCE" ]]; then
+  /bin/cp "$WHATS_NEW_SOURCE" "$APP/Contents/Resources/whats-new.json"
+  if [[ "$PACKAGE_MODE" == "dev" ]]; then
+    for asset in "${(@f)WHATS_NEW_ASSETS}"; do
+      [[ -n "$asset" ]] || continue
+      source_asset="${WHATS_NEW_SOURCE:h}/$asset"
+      if [[ -s "$source_asset" ]]; then
+        /bin/mkdir -p "$APP/Contents/Resources/WhatsNewVideos"
+        /bin/cp "$source_asset" "$APP/Contents/Resources/WhatsNewVideos/$asset"
+      else
+        print -u2 -- "warning: preview video is missing: $source_asset"
+      fi
+    done
+  fi
 fi
 for localization in "$ROOT"/Resources/*.lproj; do
   /bin/cp -R "$localization" "$APP/Contents/Resources/"

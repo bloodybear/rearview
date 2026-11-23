@@ -38,7 +38,7 @@ GENERATE_KEYS="$SPARKLE_BIN_DIRECTORY/generate_keys"
 if [[ ! -x "$GENERATE_APPCAST" || ! -x "$GENERATE_KEYS" ]]; then
   print -u2 -- "error: Sparkle publishing tools are not available"
   print -u2 -- "Run this first to resolve Sparkle and produce the tools:"
-  print -u2 -- "  $ROOT/scripts/local/package_app.sh zip"
+  print -u2 -- "  $ROOT/scripts/package_app.sh zip"
   exit 1
 fi
 

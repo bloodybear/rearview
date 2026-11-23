@@ -24,3 +24,9 @@ notion-fixtures/scenarios/**/*test*.json
 
 # Developer-local AX prototype observations
 notion-fixtures/evaluations/
+
+# Local inputs for the next release
+/release-draft/
+
+# Machine-specific scripts and settings
+/scripts/local/
