@@ -18,11 +18,26 @@ struct WhatsNewTests {
     }
 
     @Test func mediaUsesTheInstalledVersionAndAReleaseAssetFilename() {
-        let video = WhatsNewItem(title: "Title", body: "Body", videoAsset: "mirror-search.mp4")
-        #expect(video.releaseVideoURL(version: "26.11.0")?.absoluteString ==
-            "https://github.com/bloodybear/rearview/releases/download/v26.11.0/mirror-search.mp4")
-        #expect(video.releaseVideoURL(version: "../other") == nil)
-        let invalid = WhatsNewItem(title: "Title", body: "Body", videoAsset: "../other.mp4")
-        #expect(invalid.releaseVideoURL(version: "26.11.0") == nil)
+        let base = "https://github.com/bloodybear/rearview/releases/download/v26.11.0/"
+        for filename in ["preview.mp4", "preview.png", "preview.jpg", "preview.jpeg", "preview.webp"] {
+            let item = WhatsNewItem(title: "Title", body: "Body", mediaAsset: filename)
+            #expect(item.mediaAsset?.kind == (filename.hasSuffix(".mp4") ? .video : .image))
+            #expect(item.mediaAsset?.releaseURL(version: "26.11.0")?.absoluteString == (filename.hasSuffix(".mp4") ? base + filename : nil))
+            #expect(item.mediaAsset?.releaseURL(version: "../other") == nil)
+        }
+        for filename in ["../other.mp4", "https://example.com/image.png", "preview.svg"] {
+            let item = WhatsNewItem(title: "Title", body: "Body", mediaAsset: filename)
+            #expect(item.mediaAsset == nil)
+        }
+    }
+
+    @Test func decodesMediaAssetAndLegacyVideoAsset() throws {
+        for (field, filename) in [("mediaAsset", "preview.png"), ("videoAsset", "preview.mp4")] {
+            let json = """
+                {"title":"Title","body":"Body","\(field)":"\(filename)"}
+                """
+            let item = try JSONDecoder().decode(WhatsNewItem.self, from: Data(json.utf8))
+            #expect(item.mediaAsset?.filename == filename)
+        }
     }
 }

@@ -117,6 +117,8 @@ enum L10n {
 선택…	Choose…	選択…
 설정…	Settings…	設定…
 닫기	Close	閉じる
+이전	Previous	前へ
+다음	Next	次へ
 Rearview %@의 새로운 기능	What’s New in Rearview %@	Rearview %@の新機能
 새로운 기능 미리보기	Preview What’s New	新機能をプレビュー
 release-draft/whats-new.json을 준비하고 개발 앱을 다시 빌드하세요.	Add release-draft/whats-new.json and rebuild the development app.	release-draft/whats-new.jsonを用意して開発版を再ビルドしてください。

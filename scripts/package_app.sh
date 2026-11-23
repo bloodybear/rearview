@@ -96,17 +96,23 @@ if [[ -n "${REARVIEW_BUILD:-}" ]] &&
 fi
 
 WHATS_NEW_SOURCE=""
+WHATS_NEW_MEDIA_DIR=""
 if [[ "$PACKAGE_MODE" == "dev" ]]; then
   draft="$ROOT/release-draft/whats-new.json"
   [[ ! -f "$draft" ]] || WHATS_NEW_SOURCE="$draft"
 elif (( ${+REARVIEW_WHATS_NEW_SOURCE} )); then
   WHATS_NEW_SOURCE="$REARVIEW_WHATS_NEW_SOURCE"
+  WHATS_NEW_MEDIA_DIR="${REARVIEW_WHATS_NEW_MEDIA_DIR:-}"
 else
   archived_notes="$ROOT/Resources/WhatsNew/$APP_VERSION.json"
-  [[ ! -f "$archived_notes" ]] || WHATS_NEW_SOURCE="$archived_notes"
+  if [[ -f "$archived_notes" ]]; then
+    WHATS_NEW_SOURCE="$archived_notes"
+    WHATS_NEW_MEDIA_DIR="$ROOT/Resources/WhatsNew/$APP_VERSION"
+  fi
 fi
 WHATS_NEW_ASSETS=""
 if [[ -n "$WHATS_NEW_SOURCE" ]]; then
+  WHATS_NEW_MEDIA_DIR="${WHATS_NEW_MEDIA_DIR:-${WHATS_NEW_SOURCE:h}}"
   WHATS_NEW_ASSETS="$(python3 "$ROOT/scripts/prepare_whats_new.py" "$WHATS_NEW_SOURCE")"
 fi
 
@@ -156,18 +162,30 @@ if [[ "$PACKAGE_MODE" == "dev" ]]; then
 fi
 if [[ -n "$WHATS_NEW_SOURCE" ]]; then
   /bin/cp "$WHATS_NEW_SOURCE" "$APP/Contents/Resources/whats-new.json"
-  if [[ "$PACKAGE_MODE" == "dev" ]]; then
-    for asset in "${(@f)WHATS_NEW_ASSETS}"; do
-      [[ -n "$asset" ]] || continue
-      source_asset="${WHATS_NEW_SOURCE:h}/$asset"
+  media_destination="$APP/Contents/Resources/WhatsNewMedia"
+  for asset in "${(@f)WHATS_NEW_ASSETS}"; do
+    [[ -n "$asset" ]] || continue
+    source_asset="$WHATS_NEW_MEDIA_DIR/$asset"
+    if [[ "$asset" == *.mp4 ]]; then
+      [[ "$PACKAGE_MODE" == "dev" ]] || continue
       if [[ -s "$source_asset" ]]; then
-        /bin/mkdir -p "$APP/Contents/Resources/WhatsNewVideos"
-        /bin/cp "$source_asset" "$APP/Contents/Resources/WhatsNewVideos/$asset"
+        /bin/mkdir -p "$media_destination"
+        /bin/cp "$source_asset" "$media_destination/$asset"
       else
         print -u2 -- "warning: preview video is missing: $source_asset"
       fi
-    done
-  fi
+    elif [[ "$WHATS_NEW_MEDIA_DIR" == "$ROOT/Resources/WhatsNew/$APP_VERSION" && -s "$source_asset.heic" ]]; then
+      /bin/mkdir -p "$media_destination"
+      /bin/cp "$source_asset.heic" "$media_destination/$asset.heic"
+    elif [[ -s "$source_asset" ]]; then
+      python3 "$ROOT/scripts/prepare_whats_new.py" --optimize-image "$source_asset" "$media_destination/$asset.heic"
+    elif [[ "$PACKAGE_MODE" == "dev" ]]; then
+      print -u2 -- "warning: preview image is missing: $source_asset"
+    else
+      print -u2 -- "error: announcement image is missing: $source_asset"
+      exit 1
+    fi
+  done
 fi
 for localization in "$ROOT"/Resources/*.lproj; do
   /bin/cp -R "$localization" "$APP/Contents/Resources/"

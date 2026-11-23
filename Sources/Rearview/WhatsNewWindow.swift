@@ -4,15 +4,51 @@ import AVKit
 struct WhatsNewItem: Decodable {
     let title: String
     let body: String
-    let videoAsset: String?
+    let symbol: String?
+    private let assetFilename: String?
 
-    func releaseVideoURL(version: String) -> URL? {
-        guard let videoAsset,
-              videoAsset.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._-]*\.mp4\z"#,
-                               options: .regularExpression) != nil,
-              version.range(of: #"\A[0-9]+\.[0-9]+\.[0-9]+\z"#,
-                            options: .regularExpression) != nil else { return nil }
-        return URL(string: "https://github.com/bloodybear/rearview/releases/download/v\(version)/\(videoAsset)")
+    enum MediaKind {
+        case image
+        case video
+    }
+
+    struct MediaAsset {
+        let filename: String
+        let kind: MediaKind
+
+        func releaseURL(version: String) -> URL? {
+            guard kind == .video,
+                  version.range(of: #"\A[0-9]+\.[0-9]+\.[0-9]+\z"#,
+                                options: .regularExpression) != nil else { return nil }
+            return URL(string: "https://github.com/bloodybear/rearview/releases/download/v\(version)/\(filename)")
+        }
+    }
+
+    var mediaAsset: MediaAsset? {
+        guard let assetFilename,
+              assetFilename.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|png|jpe?g|webp)\z"#,
+                                  options: .regularExpression) != nil else { return nil }
+        return MediaAsset(filename: assetFilename, kind: assetFilename.hasSuffix(".mp4") ? .video : .image)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, body, symbol, mediaAsset, videoAsset
+    }
+
+    init(title: String, body: String, mediaAsset: String? = nil, symbol: String? = nil) {
+        self.title = title
+        self.body = body
+        self.assetFilename = mediaAsset
+        self.symbol = symbol
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        title = try values.decode(String.self, forKey: .title)
+        body = try values.decode(String.self, forKey: .body)
+        symbol = try values.decodeIfPresent(String.self, forKey: .symbol)
+        assetFilename = try values.decodeIfPresent(String.self, forKey: .mediaAsset)
+            ?? values.decodeIfPresent(String.self, forKey: .videoAsset)
     }
 }
 
@@ -40,10 +76,87 @@ enum WhatsNew {
 
 @MainActor
 final class WhatsNewWindow: NSWindowController, NSWindowDelegate {
-    private var videos: [Video] = []
+    private let version: String
+    private let items: [WhatsNewItem]
+    private let preview: Bool
+    private var page = 0
+    private var video: Video?
+
+    private let scroll = NSScrollView()
+    private let artwork = ArtworkView()
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let pageLabel = NSTextField(labelWithString: "")
+    private let progress = NSProgressIndicator()
+    private let previous = NSButton()
+    private let next = NSButton()
+
+    private final class PagingWindow: NSWindow {
+        var handlePagingKey: ((Int) -> Bool)?
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               let key = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
+               handlePagingKey?(Int(key)) == true {
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+    }
 
     private final class DocumentView: NSView {
         override var isFlipped: Bool { true }
+    }
+
+    private final class ArtworkView: NSView {
+        var symbolName: String? {
+            didSet { needsDisplay = true }
+        }
+
+        var mediaImage: NSImage? {
+            didSet { needsDisplay = true }
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let background = NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12)
+            let start = NSColor(srgbRed: 0.07, green: 0.13, blue: 0.27, alpha: 1)
+            let end = NSColor(srgbRed: 0.25, green: 0.23, blue: 0.52, alpha: 1)
+            NSGradient(starting: start, ending: end)?.draw(in: background, angle: 20)
+
+            if let mediaImage, mediaImage.size.width > 0, mediaImage.size.height > 0 {
+                let scale = min(bounds.width / mediaImage.size.width, bounds.height / mediaImage.size.height)
+                let size = NSSize(width: mediaImage.size.width * scale, height: mediaImage.size.height * scale)
+                NSGraphicsContext.saveGraphicsState()
+                background.addClip()
+                mediaImage.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                                           width: size.width, height: size.height))
+                NSGraphicsContext.restoreGraphicsState()
+                return
+            }
+
+            let center = NSPoint(x: bounds.midX, y: bounds.midY)
+            for radius: CGFloat in [57, 84, 114] {
+                NSColor.white.withAlphaComponent(0.14).setStroke()
+                NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
+                                          width: radius * 2, height: radius * 2)).stroke()
+            }
+            let tile = NSRect(x: center.x - 37, y: center.y - 37, width: 74, height: 74)
+            let tilePath = NSBezierPath(roundedRect: tile, xRadius: 21, yRadius: 21)
+            NSColor.white.withAlphaComponent(0.13).setFill()
+            NSColor.white.withAlphaComponent(0.32).setStroke()
+            tilePath.fill()
+            tilePath.stroke()
+
+            let configuration = NSImage.SymbolConfiguration(pointSize: 34, weight: .medium)
+                .applying(.init(paletteColors: [.white]))
+            let image = NSImage(systemSymbolName: symbolName ?? "sparkles", accessibilityDescription: nil)
+                ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+            if let symbol = image?.withSymbolConfiguration(configuration) {
+                let size = symbol.size
+                symbol.draw(in: NSRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                      width: size.width, height: size.height))
+            }
+        }
     }
 
     private struct Video {
@@ -54,99 +167,206 @@ final class WhatsNewWindow: NSWindowController, NSWindowDelegate {
     }
 
     init(version: String, items: [WhatsNewItem], preview: Bool) {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 550),
-            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        self.version = version
+        self.items = items
+        self.preview = preview
+        let window = PagingWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 544),
+            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
         )
         super.init(window: window)
         window.title = L10n.format("Rearview %@의 새로운 기능", version)
+        window.contentMinSize = NSSize(width: 436, height: 430)
         window.delegate = self
-        window.center()
-
-        let content = NSView()
-        window.contentView = content
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        for item in items {
-            let title = NSTextField(wrappingLabelWithString: item.title)
-            title.font = .systemFont(ofSize: 17, weight: .semibold)
-            let body = NSTextField(wrappingLabelWithString: item.body)
-            body.font = .systemFont(ofSize: 14)
-            stack.addArrangedSubview(title)
-            stack.addArrangedSubview(body)
-            for label in [title, body] {
-                label.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        window.handlePagingKey = { [weak self] key in
+            guard let self else { return false }
+            switch key {
+            case NSLeftArrowFunctionKey:
+                previousPage()
+            case NSRightArrowFunctionKey:
+                if page + 1 < items.count { nextPage() }
+            case 0x0D: // Return
+                nextPage()
+            default:
+                return false
             }
-
-            if preview {
-#if !LST_EXCLUDE_DEBUG_FEATURES
-                if let asset = item.videoAsset,
-                   let url = Bundle.main.url(forResource: asset, withExtension: nil,
-                                             subdirectory: "WhatsNewVideos") {
-                    addVideo(url, to: stack)
-                }
-#endif
-            } else if let url = item.releaseVideoURL(version: version) {
-                addVideo(url, to: stack)
-            }
+            return true
         }
-
-        let document = DocumentView()
-        document.addSubview(stack)
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.documentView = document
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        document.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(scroll)
-
-        let close = NSButton(title: L10n.text("닫기"), target: self, action: #selector(closeWindow))
-        close.keyEquivalent = "\r"
-        close.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(close)
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: content.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: close.topAnchor, constant: -12),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
-            close.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            close.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
-        ])
+        configureLayout(in: window)
+        showPage()
+        window.center()
     }
 
     required init?(coder: NSCoder) { nil }
+
+    private func configureLayout(in window: NSWindow) {
+        let content = NSView()
+        window.contentView = content
+
+        let card = NSBox()
+        card.boxType = .custom
+        card.cornerRadius = 18
+        card.borderWidth = 1
+        card.borderColor = .separatorColor
+        card.fillColor = .controlBackgroundColor
+        card.contentViewMargins = .zero
+        card.contentView = scroll
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+
+        let document = DocumentView()
+        scroll.documentView = document
+        let stack = NSStackView(views: [artwork, titleLabel, bodyLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.setCustomSpacing(22, after: artwork)
+        document.addSubview(stack)
+
+        titleLabel.font = .systemFont(ofSize: 27, weight: .bold)
+        bodyLabel.font = .systemFont(ofSize: 15)
+        bodyLabel.textColor = .secondaryLabelColor
+
+        pageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        pageLabel.textColor = .secondaryLabelColor
+        progress.style = .bar
+        progress.isIndeterminate = false
+        progress.controlSize = .small
+        progress.maxValue = Double(items.count)
+        progress.setAccessibilityElement(false)
+
+        for button in [previous, next] {
+            button.title = ""
+            button.bezelStyle = .circular
+            button.imagePosition = .imageOnly
+            button.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+            button.target = self
+        }
+        previous.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
+        previous.setAccessibilityLabel(L10n.text("이전"))
+        previous.toolTip = L10n.text("이전")
+        previous.action = #selector(previousPage)
+        next.action = #selector(nextPage)
+
+        let pagination = NSStackView(views: [progress, pageLabel])
+        pagination.orientation = .vertical
+        pagination.alignment = .centerX
+        pagination.spacing = 4
+        let footer = NSStackView(views: [previous, pagination, next])
+        footer.alignment = .centerY
+        footer.spacing = 14
+        content.addSubview(card)
+        content.addSubview(footer)
+
+        for view in [card, document, stack, artwork, titleLabel, bodyLabel,
+                     pagination, progress, pageLabel, footer] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            card.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            card.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            card.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -16),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
+            artwork.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            artwork.heightAnchor.constraint(equalTo: artwork.widthAnchor, multiplier: 9.0 / 16),
+            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            bodyLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            footer.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            progress.widthAnchor.constraint(equalToConstant: 96),
+            previous.widthAnchor.constraint(equalToConstant: 32),
+            previous.heightAnchor.constraint(equalToConstant: 32),
+            next.widthAnchor.constraint(equalTo: previous.widthAnchor),
+            next.heightAnchor.constraint(equalTo: previous.heightAnchor)
+        ])
+    }
 
     func present() -> Bool {
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(nil)
         return window?.isVisible == true
     }
 
-    private func addVideo(_ url: URL, to stack: NSStackView) {
-        let item = AVPlayerItem(url: url)
+    @objc private func previousPage() {
+        guard page > 0 else { return }
+        page -= 1
+        showPage(announce: true)
+    }
+
+    @objc private func nextPage() {
+        guard page + 1 < items.count else {
+            close()
+            return
+        }
+        page += 1
+        showPage(announce: true)
+    }
+
+    private func showPage(announce: Bool = false) {
+        clearMedia()
+        previous.isEnabled = page > 0
+        let hasNextPage = page + 1 < items.count
+        let nextLabel = L10n.text(hasNextPage ? "다음" : "확인")
+        next.image = NSImage(systemSymbolName: hasNextPage ? "chevron.right" : "checkmark",
+                             accessibilityDescription: nil)
+        next.setAccessibilityLabel(nextLabel)
+        next.toolTip = nextLabel
+        guard items.indices.contains(page) else { return }
+        let item = items[page]
+        artwork.symbolName = item.symbol
+        titleLabel.stringValue = item.title
+        bodyLabel.stringValue = item.body
+        pageLabel.stringValue = "\(page + 1) / \(items.count)"
+        progress.doubleValue = Double(page + 1)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+
+        if let asset = item.mediaAsset {
+            switch asset.kind {
+            case .image:
+                if let url = bundledMediaURL(filename: asset.filename + ".heic") {
+                    artwork.mediaImage = NSImage(contentsOf: url)
+                }
+            case .video:
+                let url = preview ? bundledMediaURL(filename: asset.filename) : asset.releaseURL(version: version)
+                if let url { addVideo(url, to: artwork) }
+            }
+        }
+        if announce, let content = window?.contentView {
+            NSAccessibility.post(element: content, notification: .announcementRequested, userInfo: [
+                .announcement: "\(pageLabel.stringValue). \(item.title)",
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue
+            ])
+        }
+    }
+
+    private func bundledMediaURL(filename: String) -> URL? {
+        Bundle.main.url(forResource: filename, withExtension: nil, subdirectory: "WhatsNewMedia")
+    }
+
+    private func addVideo(_ url: URL, to container: NSView) {
         let player = AVQueuePlayer()
         player.isMuted = true
-        let looper = AVPlayerLooper(player: player, templateItem: item)
+        let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
         let view = AVPlayerView()
-        view.controlsStyle = .inline
+        view.controlsStyle = .none
+        view.videoGravity = .resizeAspect
         view.player = player
         view.isHidden = true
-        stack.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        let height = view.heightAnchor.constraint(equalTo: view.widthAnchor, multiplier: 9.0 / 16)
-        height.priority = .defaultHigh
-        height.isActive = true
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 12
+        view.layer?.masksToBounds = true
+        view.frame = container.bounds
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
 
         let observation = view.observe(\.isReadyForDisplay, options: [.initial, .new]) { _, change in
             let ready = change.newValue == true
@@ -154,20 +374,23 @@ final class WhatsNewWindow: NSWindowController, NSWindowDelegate {
                 view?.isHidden = !ready
             }
         }
-        videos.append(Video(view: view, player: player, looper: looper, observation: observation))
+        video = Video(view: view, player: player, looper: looper, observation: observation)
         player.play()
     }
 
-    @objc private func closeWindow() { close() }
+    private func clearMedia() {
+        artwork.mediaImage = nil
+        guard let video else { return }
+        video.observation.invalidate()
+        video.player.pause()
+        video.looper.disableLooping()
+        video.player.removeAllItems()
+        video.view.player = nil
+        video.view.removeFromSuperview()
+        self.video = nil
+    }
 
     func windowWillClose(_ notification: Notification) {
-        for video in videos {
-            video.observation.invalidate()
-            video.player.pause()
-            video.looper.disableLooping()
-            video.player.removeAllItems()
-            video.view.player = nil
-        }
-        videos.removeAll()
+        clearMedia()
     }
 }

@@ -12,10 +12,11 @@ DRAFT_ROOT="$ROOT/release-draft"
 RELEASE_NOTES_DRAFT="$DRAFT_ROOT/release-notes.md"
 WHATS_NEW_DRAFT="$DRAFT_ROOT/whats-new.json"
 WHATS_NEW_TOOL="$ROOT/scripts/prepare_whats_new.py"
-typeset -a VIDEO_ASSETS OMITTED_VIDEOS UPLOAD_VIDEOS
-VIDEO_ASSETS=()
-OMITTED_VIDEOS=()
-UPLOAD_VIDEOS=()
+typeset -a MEDIA_ASSETS OMITTED_MEDIA UPLOAD_MEDIA BUNDLED_IMAGES
+MEDIA_ASSETS=()
+OMITTED_MEDIA=()
+UPLOAD_MEDIA=()
+BUNDLED_IMAGES=()
 RELEASE_INPUTS_TEMP=""
 HAS_RELEASE_NOTES=0
 HAS_WHATS_NEW=0
@@ -149,7 +150,7 @@ check_publication_paths() {
   local changed_file
   for changed_file in "${(@f)1}"; do
     case "$changed_file" in
-      ''|appcast.xml|"Resources/WhatsNew/$RELEASE_VERSION.json") ;;
+      ''|appcast.xml|"Resources/WhatsNew/$RELEASE_VERSION.json"|"Resources/WhatsNew/$RELEASE_VERSION/"*.heic) ;;
       *) fail "unexpected publication change: $changed_file" ;;
     esac
   done
@@ -264,8 +265,8 @@ print_release_plan() {
   print -- "Archive: $RELEASE_ARCHIVE"
   print -- "DMG: $RELEASE_DMG"
   print -- "Release assets: ZIP + DMG (appcast uses ZIP)"
-  if (( ${#VIDEO_ASSETS[@]} )); then
-    print -- "Announcement videos: ${(j:, :)VIDEO_ASSETS}"
+  if (( ${#MEDIA_ASSETS[@]} )); then
+    print -- "Announcement media: ${(j:, :)MEDIA_ASSETS}"
   fi
 }
 
@@ -289,11 +290,11 @@ check_release_inputs() {
     for asset in "${(@f)names}"; do
       [[ -n "$asset" ]] || continue
       if [[ -s "$DRAFT_ROOT/$asset" && -r "$DRAFT_ROOT/$asset" ]]; then
-        VIDEO_ASSETS+=("$asset")
+        MEDIA_ASSETS+=("$asset")
         print -- "  ready: $DRAFT_ROOT/$asset"
       else
-        print -- "  warning: missing or unreadable $DRAFT_ROOT/$asset — omit this video"
-        OMITTED_VIDEOS+=(--omit "$asset")
+        print -- "  warning: missing or unreadable $DRAFT_ROOT/$asset — omit this media file"
+        OMITTED_MEDIA+=(--omit "$asset")
         missing=1
       fi
     done
@@ -320,22 +321,32 @@ snapshot_release_inputs() {
     /bin/cp "$WHATS_NEW_DRAFT" "$RELEASE_INPUTS_TEMP/whats-new-draft.json"
     local names
     names="$(python3 "$WHATS_NEW_TOOL" "$RELEASE_INPUTS_TEMP/whats-new-draft.json" \
-      "${OMITTED_VIDEOS[@]}" --output "$RELEASE_INPUTS_TEMP/whats-new.json")"
-    [[ "$names" == "${(F)VIDEO_ASSETS}" ]] || fail "video references changed during preparation; rerun release"
+      "${OMITTED_MEDIA[@]}" --output "$RELEASE_INPUTS_TEMP/whats-new.json")"
+    [[ "$names" == "${(F)MEDIA_ASSETS}" ]] || fail "media references changed during preparation; rerun release"
     export REARVIEW_WHATS_NEW_SOURCE="$RELEASE_INPUTS_TEMP/whats-new.json"
-    /bin/mkdir -p "$RELEASE_INPUTS_TEMP/videos"
-    for asset in "${VIDEO_ASSETS[@]}"; do
-      /bin/cp "$DRAFT_ROOT/$asset" "$RELEASE_INPUTS_TEMP/videos/$asset"
+    export REARVIEW_WHATS_NEW_MEDIA_DIR="$RELEASE_INPUTS_TEMP/media"
+    /bin/mkdir -p "$REARVIEW_WHATS_NEW_MEDIA_DIR"
+    for asset in "${MEDIA_ASSETS[@]}"; do
+      /bin/cp "$DRAFT_ROOT/$asset" "$RELEASE_INPUTS_TEMP/media/$asset"
     done
   else
     export REARVIEW_WHATS_NEW_SOURCE=""
   fi
 }
 
+release_media_path() {
+  local asset="$1"
+  if [[ -f "$RELEASE_DIR/videos/$asset" && ! -f "$RELEASE_DIR/media/$asset" ]]; then
+    print -r -- "$RELEASE_DIR/videos/$asset"
+  else
+    print -r -- "$RELEASE_DIR/media/$asset"
+  fi
+}
+
 cleanup_release_inputs() {
   local asset
-  for asset in release-notes.md whats-new.json "${VIDEO_ASSETS[@]}"; do
-    local snapshot="$RELEASE_DIR/videos/$asset"
+  for asset in release-notes.md whats-new.json "${MEDIA_ASSETS[@]}"; do
+    local snapshot="$(release_media_path "$asset")"
     case "$asset" in
       release-notes.md) snapshot="$RELEASE_NOTES_SNAPSHOT" ;;
       whats-new.json) snapshot="$RELEASE_DIR/whats-new-draft.json" ;;
@@ -352,8 +363,9 @@ load_packaged_whats_new() {
   local entry="Rearview.app/Contents/Resources/whats-new.json" entries names asset
   local packaged="$RELEASE_DIR/whats-new-packaged.json"
   entries="$(/usr/bin/unzip -Z1 "$RELEASE_ARCHIVE")"
-  VIDEO_ASSETS=()
-  UPLOAD_VIDEOS=()
+  MEDIA_ASSETS=()
+  UPLOAD_MEDIA=()
+  BUNDLED_IMAGES=()
   if /usr/bin/grep -Fxq "$entry" <<< "$entries"; then
     /usr/bin/unzip -p "$RELEASE_ARCHIVE" "$entry" > "$packaged"
     if [[ "$MODE" == "publish" ]]; then
@@ -364,8 +376,15 @@ load_packaged_whats_new() {
     names="$(python3 "$WHATS_NEW_TOOL" "$RELEASE_DIR/whats-new.json")"
     for asset in "${(@f)names}"; do
       [[ -n "$asset" ]] || continue
-      VIDEO_ASSETS+=("$asset")
-      UPLOAD_VIDEOS+=("$RELEASE_DIR/videos/$asset")
+      MEDIA_ASSETS+=("$asset")
+      local image_entry="Rearview.app/Contents/Resources/WhatsNewMedia/$asset.heic"
+      if [[ "$asset" != *.mp4 ]] && /usr/bin/grep -Fxq "$image_entry" <<< "$entries"; then
+        BUNDLED_IMAGES+=("$asset.heic")
+      elif [[ "$asset" == *.mp4 || "$MODE" == "resume" ]]; then
+        UPLOAD_MEDIA+=("$(release_media_path "$asset")")
+      else
+        fail "packaged announcement image is missing: $asset"
+      fi
     done
   elif [[ -f "$RELEASE_DIR/whats-new.json" ]]; then
     fail "announcement snapshot exists but the archived app has no announcement"
@@ -426,11 +445,11 @@ check_release_assets() {
   local asset remote_assets
   remote_assets="$("$GH_COMMAND" release view "$RELEASE_TAG" --repo "$REPOSITORY" \
     --json assets --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
-  for asset in "${UPLOAD_VIDEOS[@]}"; do
+  for asset in "${UPLOAD_MEDIA[@]}"; do
     if [[ -f "$asset" ]]; then
       check_release_asset "${asset:t}" "$asset"
     else
-      /usr/bin/grep -Fxq "${asset:t}" <<< "$remote_assets" || fail "missing release video: ${asset:t}"
+      /usr/bin/grep -Fxq "${asset:t}" <<< "$remote_assets" || fail "missing release media: ${asset:t}"
     fi
   done
 }
@@ -452,9 +471,9 @@ upload_missing_release_assets() {
       --repo "$REPOSITORY" || fail "unable to upload the missing release DMG"
   fi
   local asset
-  for asset in "${UPLOAD_VIDEOS[@]}"; do
+  for asset in "${UPLOAD_MEDIA[@]}"; do
     if ! /usr/bin/grep -Fxq "${asset:t}" <<< "$remote_assets"; then
-      [[ -s "$asset" ]] || fail "restore the original release video at $asset before resuming"
+      [[ -s "$asset" ]] || fail "restore the original release media at $asset before resuming"
       "$GH_COMMAND" release upload "$RELEASE_TAG" "$asset" --repo "$REPOSITORY"
     fi
   done
@@ -507,6 +526,21 @@ commit_and_push_appcast() {
   elif [[ -e "$archive" ]]; then
     fail "unexpected announcement archive for a release without an announcement: $archive"
   fi
+  local image image_archive image_entry image_snapshot
+  for image in "${BUNDLED_IMAGES[@]}"; do
+    image_archive="Resources/WhatsNew/$RELEASE_VERSION/$image"
+    image_entry="Rearview.app/Contents/Resources/WhatsNewMedia/$image"
+    image_snapshot="$RELEASE_DIR/$image"
+    /usr/bin/unzip -p "$RELEASE_ARCHIVE" "$image_entry" > "$image_snapshot"
+    if [[ -f "$image_archive" ]]; then
+      /usr/bin/cmp -s "$image_archive" "$image_snapshot" ||
+        fail "existing announcement image differs from the packaged image: $image_archive"
+    else
+      /bin/mkdir -p "${image_archive:h}"
+      /bin/cp "$image_snapshot" "$image_archive"
+    fi
+    git add -- "$image_archive"
+  done
   git add -- appcast.xml
   check_publication_paths "$(git diff --cached --name-only)"
   if ! git diff --cached --quiet; then
@@ -582,7 +616,7 @@ load_packaged_whats_new
 
 RELEASE_COMMIT="$(git rev-parse HEAD)"
 RELEASE_ATTEMPTED=1
-"$GH_COMMAND" release create "$RELEASE_TAG" "$RELEASE_ARCHIVE" "$RELEASE_DMG" "${UPLOAD_VIDEOS[@]}" \
+"$GH_COMMAND" release create "$RELEASE_TAG" "$RELEASE_ARCHIVE" "$RELEASE_DMG" "${UPLOAD_MEDIA[@]}" \
   --repo "$REPOSITORY" \
   --target "$RELEASE_COMMIT" \
   --title "Rearview $RELEASE_VERSION" \

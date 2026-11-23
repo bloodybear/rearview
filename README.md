@@ -62,13 +62,20 @@ Put the next release's files in the local `release-draft/` directory.
 | File | Used for |
 | --- | --- |
 | `release-notes.md` | Description prepended to GitHub's generated release notes |
-| `whats-new.json` | In-app announcement with `ko`, `en`, and `ja` lists of one to three items |
-| Referenced `*.mp4` | Optional videos uploaded as GitHub release assets |
+| `whats-new.json` | In-app announcement with `ko`, `en`, and `ja` non-empty lists |
+| Media files | Optional images bundled as HEIC and MP4s published as GitHub release assets |
 
-Each announcement item has a `title`, a `body`, and an optional `videoAsset`
-containing the video's filename. Build with `scripts/package_app.sh dev`
-and open **Preview What’s New…** from the development app's menu to review the
-current draft.
+Each item requires `title` and `body`. Optional fields are `symbol` (an SF
+Symbols name) and `mediaAsset` (a PNG, JPEG, WebP, or MP4 filename in
+`release-draft/`). Build with `scripts/package_app.sh dev` and choose
+**Preview What’s New…** in the development app.
+
+With FFmpeg installed, convert a screen recording to
+`release-draft/overlay-demo.mp4` using:
+
+```sh
+scripts/convert_whats_new_video.sh "/path/to/Screen Recording.mov" overlay-demo.mp4
+```
 
 Export `REARVIEW_SIGNING_IDENTITY` with your local Keychain identity before
 packaging or publishing. Set `REARVIEW_SPARKLE_KEY_ACCOUNT` if your Sparkle
