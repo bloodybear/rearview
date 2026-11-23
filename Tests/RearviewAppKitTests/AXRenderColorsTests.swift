@@ -24,7 +24,7 @@ final class AXRenderColorsTests: XCTestCase {
     }
 
     func testLowContrastAndTranslucentTextUseReadableDefaults() throws {
-        for color in [[0.96,0.96,0.96,1],[0,0,0,0.05],[1,0,0,1]] {
+        for color in [[0.96,0.96,0.96,1],[0,0,0,0.05],[0.75,0.75,0.75,1]] {
             let result = AXRenderColors.select(background:white,sourceIDs:[1],observations:[1:try node(1,color)])
             XCTAssertEqual(result.foregroundSource,"default_low_contrast")
             XCTAssertGreaterThanOrEqual(result.contrast,4.5)
@@ -32,6 +32,13 @@ final class AXRenderColorsTests: XCTestCase {
         let result = AXRenderColors.select(background:white,sourceIDs:[1],observations:[1:try node(1,[0,0,0,0.8])])
         XCTAssertEqual(result.foregroundSource,"ax_uniform")
         XCTAssertEqual(result.foreground.red,0.2,accuracy:0.00001)
+    }
+
+    func testUniformForegroundWithModerateContrastKeepsItsColor() throws {
+        let purple = try node(1,[0.67,0.51,0.76,1])
+        let result = AXRenderColors.select(background:white,sourceIDs:[1],observations:[1:purple])
+        XCTAssertEqual(result.foregroundSource,"ax_uniform")
+        XCTAssertEqual(result.foreground,RGBAColor(red:0.67,green:0.51,blue:0.76,alpha:1))
     }
 
     func testBackgroundAlwaysComesFromSamplingAndFallbackHasContrastOnMidtones() throws {

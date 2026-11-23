@@ -2,6 +2,8 @@ import AppKit
 import NotionAXCore
 
 struct AXRenderColors {
+    private static let minimumPreservedForegroundContrast = 2.0
+
     let background, foreground: RGBAColor
     let foregroundSource: String
     let contrast: Double
@@ -89,7 +91,9 @@ struct AXRenderColors {
                 green:CGFloat(uniform.green)*a+background.green*(1-a),
                 blue:CGFloat(uniform.blue)*a+background.blue*(1-a),alpha:1)
             let ratio = contrast(foreground,background)
-            if ratio >= 4.5 { return Self(background:background,foreground:foreground,foregroundSource:"ax_uniform",contrast:ratio) }
+            if ratio >= minimumPreservedForegroundContrast {
+                return Self(background:background,foreground:foreground,foregroundSource:"ax_uniform",contrast:ratio)
+            }
         }
         // Keep the familiar near-black/near-white palette where it is readable.
         // Mid-tone backgrounds can require pure black or white to reach 4.5:1.
