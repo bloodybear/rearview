@@ -110,7 +110,6 @@ final class SessionCoordinator {
         let windowID: CGWindowID
         let insets: WindowTrackingInsets?
         var lastKnownWindowFrame: CGRect
-        var missingSince: ContinuousClock.Instant?
     }
 
     private enum TrackedWindowLookup {
@@ -159,15 +158,23 @@ final class SessionCoordinator {
     private(set) var latestAXFrame: AXFrameSnapshot?
     var latestAXSnapshot: AXExtractionSnapshot? { latestAXFrame?.snapshot }
     var onAXExtraction: ((AXExtractionSnapshot, CGImage, UInt64) -> Void)?
-    private let failureNotice = SessionFailureNotice()
     private var failureDeduplicator = SessionFailureDeduplicator()
     var onFailure: ((SessionFailure) -> Void)?
-    private func reportFailure(_ error: Error?, stage: SessionFailure.Stage, userInitiated: Bool = false) {
+    private func reportFailure(
+        _ error: Error?, stage: SessionFailure.Stage, userInitiated: Bool = false, frameID: UInt64? = nil
+    ) {
         diagnostics.error(error,stage:stage.rawValue,id:diagnostics.current)
+        updateWorkspaceVisibility()
+        guard !outsideActiveSpace, !waitingForTargetWindow else { return }
         let failure = SessionFailure.make(error, stage: stage)
-        guard failureDeduplicator.shouldPresent(failure, userInitiated: userInitiated) else { return }
-        onFailure?(failure)
-        if createsOutputWindow { failureNotice.show(failure, anchor: mirror, anchorRect: mirror?.failureNoticeAnchorRect) }
+        let shouldPresent = failureDeduplicator.shouldPresent(failure, userInitiated: userInitiated)
+        if shouldPresent { onFailure?(failure) }
+        if shouldPresent || frameID != nil {
+            showProcessingStatus(
+                .failure(failure), frameID: frameID ?? latestCapturedFrame?.id ?? 0,
+                origin: userInitiated ? .userAction : .automatic
+            )
+        }
     }
     var onAXExtractionError: ((Error) -> Void)?
     private let ocr: any SessionOCRProvider
@@ -190,6 +197,14 @@ final class SessionCoordinator {
     private var refreshMode = RefreshMode.load()
     private var paused = false
     private(set) var overlayOriginalView = false
+    private var workspaceObserver: NSObjectProtocol?
+    private var workspaceVisibilityTask: Task<Void, Never>?
+    private var outsideActiveSpace = false
+    private var waitingForTargetWindow = false
+    private var returningWindowFrame: CGRect?
+    private var shouldSuspendCapture: Bool {
+        overlayOriginalView || outsideActiveSpace || waitingForTargetWindow
+    }
     private var captureSuspended = false
     private var captureEpoch = 0
     private var captureStreamID: UUID?
@@ -293,7 +308,6 @@ final class SessionCoordinator {
         mirror?.setExtractionMode(mode)
         onExtractionModeChange?(mode)
         failureDeduplicator.reset()
-        failureNotice.dismiss()
         modeTransitionInProgress = true
         pendingModeRefresh = false
         let frame = latestCapturedFrame
@@ -830,12 +844,12 @@ final class SessionCoordinator {
                     self.recordAXTranslationDiagnostic(translated,id:diagnosticID)
                     self.latestAXTranslation = translated
                     let attempts = entries.filter { ["failed", "translated", "partial"].contains($0.status) }
+                    self.showProcessingStatus(.axCompleted(translationFailures:entries.filter { $0.status == "failed" }.count, imageFailures:imageOCR.failures, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
                     if !attempts.isEmpty && attempts.allSatisfy({ $0.status == "failed" }) && imageOCR.layers.isEmpty { self.reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
                     else if attempts.isEmpty && !imageOCR.diagnostics.isEmpty && imageOCR.failures == imageOCR.diagnostics.count {
                         let stage: SessionFailure.Stage = imageOCR.diagnostics.contains { $0.status == "failed" } ? .ocr : .translation
                         self.reportFailure(nil, stage: stage, userInitiated: origin == .userAction)
                     } else { self.failureDeduplicator.succeeded(.translation) }
-                    self.showProcessingStatus(.axCompleted(translationFailures:entries.filter { $0.status == "failed" }.count, imageFailures:imageOCR.failures, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
                     self.onAXTranslation?(translated)
                     if result.status == .complete { self.startPrefetch(requestID: request.diagnosticRequestID, frameID: frame.id, total: result.prefetchCandidateCount) }
                 } else {
@@ -844,14 +858,22 @@ final class SessionCoordinator {
             } catch {
                 if let requestID=diagnosticRequestID { self.recordAXAccessDiagnostic(await self.ax.diagnosticSnapshot(),requestID:requestID,id:diagnosticID) }
                 self.diagnostics.error(error,stage:"ax",id:diagnosticID)
+                self.updateWorkspaceVisibility()
+                if !Task.isCancelled, self.generation == activeGeneration,
+                   self.contentRevision == activeRevision, self.ocrTaskSequence == sequence,
+                   self.createsOutputWindow, let anchor = self.windowTrackingAnchor,
+                   let axError = error as? AXExtractionError,
+                   [.windowMappingFailed, .windowChanged].contains(axError),
+                   case .unavailable = self.lookupTrackedWindow(anchor: anchor) {
+                    self.setWaitingForTargetWindow(true)
+                }
                 guard !Task.isCancelled, self.generation == activeGeneration,
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                 if let axError=error as? AXExtractionError, [.windowMappingFailed,.windowChanged,.targetTerminated].contains(axError) { self.bodyRetention.reset() }
                 if self.scrollPreviewFrameID != nil, let previous = self.latestAXRenderedFrame {
                     self.display(previous)
                 }
-                self.showProcessingStatus(.recognitionFailed,frameID:frame.id,origin:origin)
-                self.reportFailure(error, stage: .ax, userInitiated: origin == .userAction)
+                self.reportFailure(error, stage: .ax, userInitiated: origin == .userAction, frameID: frame.id)
                 self.onAXExtractionError?(error)
             }
         }
@@ -920,9 +942,13 @@ final class SessionCoordinator {
             guard generation == activeGeneration else {
                 throw CancellationError()
             }
-            if createsOutputWindow { createOutputWindow() }
+            if createsOutputWindow {
+                createOutputWindow()
+                observeWorkspace()
+            }
             acceptingFrames = true
             startWindowTrackingIfNeeded()
+            updateWorkspaceVisibility()
         } catch {
             if !(error is CancellationError), generation == activeGeneration, SessionFailure.make(error, stage: .capture).permission != .screenCapture { reportFailure(error, stage: .capture, userInitiated: true) }
             await cleanupFailedStart(activeGeneration: activeGeneration)
@@ -968,15 +994,63 @@ final class SessionCoordinator {
         overlayOriginalView = enabled
         mirror?.setOriginalView(enabled)
         updateRegionBorderPresentation()
+        reconcileCaptureSuspension()
+    }
+
+    private func observeWorkspace() {
+        let workspace = NSWorkspace.shared
+        workspaceObserver = workspace.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: workspace, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateWorkspaceVisibility() }
+        }
+    }
+
+    private func updateWorkspaceVisibility() {
+        guard let mirror, !stopping else { return }
+        setOutsideActiveSpace(!mirror.sessionSurfaceIsOnActiveSpace)
+    }
+
+    func setOutsideActiveSpace(_ outside: Bool) {
+        guard outside != outsideActiveSpace else { return }
+        let wasSuspended = shouldSuspendCapture
+        outsideActiveSpace = outside
+        returningWindowFrame = nil
+        if outside {
+            waitingForTargetWindow = captureTarget.application?.anchorWindowID != nil
+            selectionUpdateTask?.cancel()
+            selectionUpdateTask = nil
+            if mirror != nil {
+                workspaceVisibilityTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled, let self else { return }
+                        self.updateWorkspaceVisibility()
+                    }
+                }
+            }
+        } else {
+            workspaceVisibilityTask?.cancel()
+            workspaceVisibilityTask = nil
+        }
+        if wasSuspended != shouldSuspendCapture { reconcileCaptureSuspension() }
+    }
+
+    private func setWaitingForTargetWindow(_ waiting: Bool) {
+        guard waiting != waitingForTargetWindow else { return }
+        let wasSuspended = shouldSuspendCapture
+        waitingForTargetWindow = waiting
+        returningWindowFrame = nil
+        if wasSuspended != shouldSuspendCapture { reconcileCaptureSuspension() }
+    }
+
+    private func reconcileCaptureSuspension() {
         captureEpoch += 1
         let epoch = captureEpoch
         acceptingFrames = false
         captureSuspended = true
-        if enabled {
-            pendingModeRefresh = false
-            invalidateCapturedContent()
-            failureNotice.dismiss()
-        }
+        pendingModeRefresh = false
+        invalidateCapturedContent()
         let previous = captureTransition
         captureTransition = Task { @MainActor [weak self] in
             await previous?.value
@@ -989,7 +1063,7 @@ final class SessionCoordinator {
             await self.modeTransition?.value
             guard self.captureEpoch == epoch else { return }
             await self.ax.endSession()
-            guard self.captureEpoch == epoch, !enabled else { return }
+            guard self.captureEpoch == epoch, !self.shouldSuspendCapture else { return }
             await self.resumeCapture(epoch: epoch)
         }
     }
@@ -1011,10 +1085,10 @@ final class SessionCoordinator {
                 return
             } catch {
                 guard captureEpoch == epoch else { return }
-                if displayMode == .overlay {
-                    overlayOriginalView = true
-                    mirror?.setOriginalView(true)
-                    updateRegionBorderPresentation()
+                if case TranslatorError.captureApplicationUnavailable = error,
+                   captureTarget.application?.anchorWindowID != nil {
+                    setWaitingForTargetWindow(true)
+                    return
                 }
                 reportFailure(error, stage: .capture, userInitiated: true)
                 return
@@ -1036,7 +1110,6 @@ final class SessionCoordinator {
         modeTransitionID += 1
         modeTransitionInProgress = false
         pendingModeRefresh = false
-        failureNotice.dismiss()
         failureDeduplicator.reset()
         bodyRetention.reset()
         imageOCRProcessor.reset()
@@ -1045,6 +1118,15 @@ final class SessionCoordinator {
         guard !stopping else { return }
         stopping = true
         captureEpoch += 1
+        if let workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+            self.workspaceObserver = nil
+        }
+        workspaceVisibilityTask?.cancel()
+        workspaceVisibilityTask = nil
+        outsideActiveSpace = false
+        waitingForTargetWindow = false
+        returningWindowFrame = nil
         overlayOriginalView = false
         captureSuspended = false
         let pendingCaptureTransition = captureTransition
@@ -1178,12 +1260,7 @@ final class SessionCoordinator {
     func setTargetApplicationTracking(_ enabled: Bool) {
         targetApplicationTracking = enabled
         TargetApplicationTracking.save(enabled)
-        if enabled {
-            startWindowTrackingIfNeeded()
-        } else {
-            windowTrackingTask?.cancel()
-            windowTrackingTask = nil
-        }
+        startWindowTrackingIfNeeded()
     }
 
     func setMirrorBackgroundOpacity(_ opacity: CGFloat) { mirror?.setBackgroundOpacity(opacity) }
@@ -1220,6 +1297,7 @@ final class SessionCoordinator {
         mode.save()
         if mode == .mirror { setOverlayOriginalView(false) }
         mirror?.setDisplayMode(mode, focusBehavior: focusBehavior)
+        updateWorkspaceVisibility()
         onDisplayModeChange?(mode)
     }
 
@@ -1536,6 +1614,7 @@ final class SessionCoordinator {
     }
 
     private func display(_ original: MirrorFrame) {
+        updateWorkspaceVisibility()
         guard !captureSuspended else { return }
         if !original.isAXScrollPreview { scrollPreviewFrameID = nil }
         var frame=original
@@ -1640,6 +1719,7 @@ final class SessionCoordinator {
             self.displayMode = mode
             if mode == .mirror { self.setOverlayOriginalView(false) }
             self.regionBorder?.setChromeVisible(mode == .mirror)
+            self.updateWorkspaceVisibility()
             mode.save()
             self.onDisplayModeChange?(mode)
         }
@@ -1721,11 +1801,6 @@ final class SessionCoordinator {
             selectionInteractionActive = true
             windowTrackingTask?.cancel()
             windowTrackingTask = nil
-            if windowTrackingAnchor?.missingSince != nil {
-                Task { @MainActor [weak self] in
-                    await self?.releaseApplicationTarget()
-                }
-            }
         }
         selection = rect
         selectedScreen = screen
@@ -1824,7 +1899,6 @@ final class SessionCoordinator {
         let target = application.map(CaptureTarget.application) ?? .allContent
         guard target != captureTarget else { updateTargetControl(); return }
         failureDeduplicator.reset()
-        failureNotice.dismiss()
         modeTransitionID += 1
         modeTransitionInProgress = false
         pendingModeRefresh = false
@@ -1848,6 +1922,8 @@ final class SessionCoordinator {
         guard captureEpoch == epoch else { return }
         acceptingFrames = !captureSuspended
         startWindowTrackingIfNeeded()
+        if !outsideActiveSpace { setWaitingForTargetWindow(false) }
+        else { waitingForTargetWindow = captureTarget.application?.anchorWindowID != nil }
     }
 
     private func startWindowTrackingIfNeeded() {
@@ -1857,11 +1933,7 @@ final class SessionCoordinator {
             windowTrackingAnchor = nil
             return
         }
-        if targetApplicationTracking {
-            rebuildWindowTrackingAnchor()
-        } else {
-            windowTrackingAnchor = nil
-        }
+        rebuildWindowTrackingAnchor()
 
         windowTrackingTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -1873,8 +1945,7 @@ final class SessionCoordinator {
     }
 
     private func rebuildWindowTrackingAnchor() {
-        guard targetApplicationTracking,
-              case .application(let application) = captureTarget,
+        guard case .application(let application) = captureTarget,
               let windowID = application.anchorWindowID,
               let selectedScreen,
               let displayID = Self.displayID(for: selectedScreen) else {
@@ -1889,7 +1960,7 @@ final class SessionCoordinator {
         }
         let candidate = WindowTrackingAnchor(
             processID: application.processID, windowID: windowID, insets: nil,
-            lastKnownWindowFrame: initialFrame, missingSince: nil
+            lastKnownWindowFrame: initialFrame
         )
         guard case .visible(let windowFrame) = lookupTrackedWindow(anchor: candidate) else {
             windowTrackingAnchor = candidate
@@ -1910,12 +1981,14 @@ final class SessionCoordinator {
         return WindowTrackingAnchor(
             processID: anchor.processID, windowID: anchor.windowID,
             insets: WindowTrackingInsets(captureRect: rect, windowFrame: frame),
-            lastKnownWindowFrame: frame, missingSince: nil
+            lastKnownWindowFrame: frame
         )
     }
 
     private func updateTrackedWindowPosition(application: CaptureApplication) async {
-        guard case .application = captureTarget,
+        updateWorkspaceVisibility()
+        guard !outsideActiveSpace,
+              case .application = captureTarget,
               application.processID == captureTarget.application?.processID else {
             return
         }
@@ -1927,65 +2000,81 @@ final class SessionCoordinator {
         guard let anchor = windowTrackingAnchor else { return }
         switch lookupTrackedWindow(anchor: anchor) {
         case .queryFailed:
-            return
+            returningWindowFrame = nil
         case .unavailable:
-            await handleUnavailableTrackedWindow()
+            guard createsOutputWindow else { return }
+            selectionUpdateTask?.cancel()
+            returningWindowFrame = nil
+            setWaitingForTargetWindow(true)
         case .visible(let windowFrame):
-            guard var anchor = windowTrackingAnchor,
-                  let selectedScreen,
-                  let selectedDisplayID = Self.displayID(for: selectedScreen) else { return }
-            guard let insets = anchor.insets else {
-                windowTrackingAnchor = makeWindowTrackingAnchor(
-                    anchor, frame: windowFrame, screen: selectedScreen, displayID: selectedDisplayID
-                )
+            if waitingForTargetWindow, returningWindowFrame != windowFrame {
+                returningWindowFrame = windowFrame
                 return
             }
-            anchor.missingSince = nil
-            anchor.lastKnownWindowFrame = windowFrame
-            windowTrackingAnchor = anchor
-            let displays = NSScreen.screens.compactMap { screen -> WindowTrackingDisplay? in
-                guard let displayID = Self.displayID(for: screen) else { return nil }
-                return WindowTrackingDisplay(displayID: displayID, bounds: CGDisplayBounds(displayID))
-            }
-            guard let projection = projectTrackedSelection(
-                insets: insets,
-                windowFrame: windowFrame,
-                displays: displays,
-                preferredDisplayID: selectedDisplayID
-            ),
-            let newScreen = NSScreen.screens.first(where: {
-                Self.displayID(for: $0) == projection.displayID
-            }) else { return }
-            let newCaptureRect = projection.captureRect
-            let newSelection = appKitSelectionRect(
-                for: newCaptureRect,
-                screenFrame: newScreen.frame,
-                displayBounds: CGDisplayBounds(projection.displayID)
-            )
-            guard abs(newSelection.minX - selection.minX) > 0.01
-                    || abs(newSelection.minY - selection.minY) > 0.01
-                    || abs(newSelection.width - selection.width) > 0.01
-                    || abs(newSelection.height - selection.height) > 0.01
-                    || projection.displayID != selectedDisplayID else { return }
-            let activeGeneration = generation
-            let activeRevision = contentRevision
-            let previousTask = selectionUpdateTask
-            let updateTask = Task { @MainActor [weak self] in
-                _ = await previousTask?.result
-                guard !Task.isCancelled, let self, self.targetApplicationTracking,
-                      !self.selectionInteractionActive else { return }
-                await self.applySelection(
-                    newSelection,
-                    screen: newScreen,
-                    reevaluateTarget: false,
-                    trackingGeneration: activeGeneration,
-                    trackingRevision: activeRevision,
-                    rebuildTrackingAnchor: false
-                )
-            }
-            selectionUpdateTask = updateTask
-            await updateTask.value
+            let wasWaiting = waitingForTargetWindow
+            let epoch = captureEpoch
+            await applyTrackedWindowFrame(windowFrame)
+            guard epoch == captureEpoch, !outsideActiveSpace else { return }
+            if wasWaiting { setWaitingForTargetWindow(false) }
         }
+    }
+
+    private func applyTrackedWindowFrame(_ windowFrame: CGRect) async {
+        guard var anchor = windowTrackingAnchor,
+              let selectedScreen,
+              let selectedDisplayID = Self.displayID(for: selectedScreen) else { return }
+        let insets = anchor.insets
+        anchor.lastKnownWindowFrame = windowFrame
+        windowTrackingAnchor = anchor
+        guard targetApplicationTracking, !selectionInteractionActive else { return }
+        guard let insets else {
+            windowTrackingAnchor = makeWindowTrackingAnchor(
+                anchor, frame: windowFrame, screen: selectedScreen, displayID: selectedDisplayID
+            )
+            return
+        }
+        let displays = NSScreen.screens.compactMap { screen -> WindowTrackingDisplay? in
+            guard let displayID = Self.displayID(for: screen) else { return nil }
+            return WindowTrackingDisplay(displayID: displayID, bounds: CGDisplayBounds(displayID))
+        }
+        guard let projection = projectTrackedSelection(
+            insets: insets,
+            windowFrame: windowFrame,
+            displays: displays,
+            preferredDisplayID: selectedDisplayID
+        ),
+        let newScreen = NSScreen.screens.first(where: {
+            Self.displayID(for: $0) == projection.displayID
+        }) else { return }
+        let newCaptureRect = projection.captureRect
+        let newSelection = appKitSelectionRect(
+            for: newCaptureRect,
+            screenFrame: newScreen.frame,
+            displayBounds: CGDisplayBounds(projection.displayID)
+        )
+        guard abs(newSelection.minX - selection.minX) > 0.01
+                || abs(newSelection.minY - selection.minY) > 0.01
+                || abs(newSelection.width - selection.width) > 0.01
+                || abs(newSelection.height - selection.height) > 0.01
+                || projection.displayID != selectedDisplayID else { return }
+        let activeGeneration = generation
+        let activeRevision = contentRevision
+        let previousTask = selectionUpdateTask
+        let updateTask = Task { @MainActor [weak self] in
+            _ = await previousTask?.result
+            guard !Task.isCancelled, let self, self.targetApplicationTracking,
+                  !self.selectionInteractionActive else { return }
+            await self.applySelection(
+                newSelection,
+                screen: newScreen,
+                reevaluateTarget: false,
+                trackingGeneration: activeGeneration,
+                trackingRevision: activeRevision,
+                rebuildTrackingAnchor: false
+            )
+        }
+        selectionUpdateTask = updateTask
+        await updateTask.value
     }
 
     private func lookupTrackedWindow(anchor: WindowTrackingAnchor) -> TrackedWindowLookup {
@@ -2002,16 +2091,6 @@ final class SessionCoordinator {
         }
         let isOnscreen = (currentEntry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
         return isOnscreen ? .visible(currentFrame) : .unavailable
-    }
-
-    private func handleUnavailableTrackedWindow() async {
-        guard var anchor = windowTrackingAnchor else { return }
-        let now = ContinuousClock.now
-        if anchor.missingSince == nil { anchor.missingSince = now }
-        windowTrackingAnchor = anchor
-        guard let missingSince = anchor.missingSince,
-              missingSince.duration(to: now) >= .seconds(2) else { return }
-        await releaseApplicationTarget()
     }
 
     private func releaseApplicationTarget() async {
@@ -2077,6 +2156,7 @@ final class SessionCoordinator {
     }
 
     private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64) {
+        updateWorkspaceVisibility()
         guard acceptingFrames, !captureSuspended else { return }
         let received = FrameEnvelope(image: image, id: frameID, receivedAt: receivedAt)
         latestCapturedFrame = received
@@ -2473,8 +2553,9 @@ final class SessionCoordinator {
             diagnostics.error(error,stage:"ocr",id:diagnosticID)
             logger.error("OCR failed: \(error.localizedDescription, privacy: .public)")
             if generation == activeGeneration, contentRevision == activeRevision {
-                if !(error is CancellationError) { reportFailure(error, stage: .ocr, userInitiated: origin == .userAction) }
-                showProcessingStatus(.recognitionFailed, frameID: frame.id, origin: origin)
+                if !(error is CancellationError) {
+                    reportFailure(error, stage: .ocr, userInitiated: origin == .userAction, frameID: frame.id)
+                }
             }
             return
         }
@@ -2557,8 +2638,6 @@ final class SessionCoordinator {
                     MirrorTranslation(frameID: frame.id, line: $0.line, translatedText: $0.translated)
                 }
             )
-            if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
-            else { failureDeduplicator.succeeded(.translation) }
             let translatedTextByID = Dictionary(uniqueKeysWithValues: completed.map { ($0.line.id, $0.translated) })
             let translatedIDs = Set(translatedTextByID.keys)
             debugItems = debugItems.map { item in
@@ -2574,6 +2653,8 @@ final class SessionCoordinator {
             showProcessingStatus(
                 .completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin
             )
+            if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
+            else { failureDeduplicator.succeeded(.translation) }
             PerformanceProfiler.shared.increment("mirror.atomicFrame")
             PerformanceProfiler.shared.recordElapsed(
                 .endToEnd, startedAt: frame.receivedAt, frameID: frame.id,

@@ -43,6 +43,7 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var startedSelection: CGRect?
+    private(set) var startedTarget: CaptureTarget?
     let startError: Error?
     let stillImage: CGImage?
     private var onFrame: (@Sendable (CGImage, UInt64, UInt64) -> Void)?
@@ -59,6 +60,7 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     ) async throws {
         startCount += 1
         startedSelection = selection
+        startedTarget = target
         if let startError { throw startError }
         self.onFrame = onFrame
     }
@@ -1053,7 +1055,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 
     func testAXFailuresRemainFailuresWithoutOCRFallback() async throws {
-        for error in [AXExtractionError.permissionDenied, .targetTerminated, .windowMappingFailed] {
+        for error in [AXExtractionError.permissionDenied, .targetTerminated, .windowMappingFailed, .windowChanged] {
             let capture = TestCaptureProvider(), output = TestOutputSink(), ax = TestAXProvider(failure:error)
             let translator = TestTranslationProvider(translations:[:])
             let coordinator = SessionCoordinator(broker:translator,capture:capture,targetResolver:TestTargetResolver(),
@@ -1070,7 +1072,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             await fulfillment(of:[failed],timeout:2)
             XCTAssertNil(coordinator.latestAXSnapshot)
             XCTAssertTrue(output.frames.isEmpty, "AX recognition failure must retain the displayed frame, like OCR")
-            XCTAssertTrue(output.statuses.contains(.recognitionFailed))
+            XCTAssertEqual(output.statuses.last, .failure(.make(error, stage: .ax)))
             XCTAssertTrue(translator.calls.isEmpty)
             let diagnostic=coordinator.diagnosticSnapshot()
             XCTAssertNotNil(diagnostic.failed)
@@ -1294,6 +1296,34 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     }
 
+    func testSpaceSuspensionResumesWithSameApplication() async throws {
+        let capture = TestCaptureProvider()
+        let (screen, selection) = try makeScreenAndSelection()
+        let coordinator = SessionCoordinator(
+            broker: TestTranslationProvider(translations: [:]), capture: capture,
+            targetResolver: TestTargetResolver(), createsOutputWindow: false
+        )
+        let target = CaptureTarget.application(.init(
+            processID: ProcessInfo.processInfo.processIdentifier, bundleIdentifier: "test.app", name: "Test App"
+        ))
+        try await coordinator.start(screen: screen, selection: selection, captureTarget: target)
+        coordinatorsUnderTest.append(coordinator)
+
+        let stops = capture.stopCount
+        coordinator.setOutsideActiveSpace(true)
+        for _ in 0..<200 where capture.stopCount == stops { await Task.yield() }
+        XCTAssertGreaterThan(capture.stopCount, stops)
+        XCTAssertEqual(capture.startCount, 1)
+
+        coordinator.setOutsideActiveSpace(false)
+        coordinator.setOutsideActiveSpace(true)
+        coordinator.setOutsideActiveSpace(false)
+        for _ in 0..<200 where capture.startCount == 1 { await Task.yield() }
+        XCTAssertEqual(capture.startCount, 2)
+        XCTAssertEqual(capture.startedTarget, target)
+        XCTAssertEqual(capture.startedSelection, selection)
+    }
+
     func testOriginalViewStopsCaptureAndResumesAtEditedSelection() async throws {
         let capture = TestCaptureProvider()
         let coordinator = try await makeCoordinator(
@@ -1315,9 +1345,14 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         coordinator.translateImmediately()
         XCTAssertEqual(capture.startCount, 1)
 
+        coordinator.setOutsideActiveSpace(true)
         coordinator.toggleOverlayOriginalView()
-        for _ in 0..<200 where capture.startCount == 1 { await Task.yield() }
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertFalse(coordinator.overlayOriginalView)
+        XCTAssertEqual(capture.startCount, 1)
+
+        coordinator.setOutsideActiveSpace(false)
+        for _ in 0..<200 where capture.startCount == 1 { await Task.yield() }
         XCTAssertEqual(capture.startCount, 2)
         XCTAssertEqual(capture.startedSelection, moved)
 

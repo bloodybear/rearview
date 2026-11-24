@@ -945,6 +945,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         didSet { onGeometryChange?(frame, docking) }
     }
     var frame: CGRect { panel?.frame ?? .zero }
+    var isVisibleOnActiveSpace: Bool {
+        guard let panel else { return false }
+        return panel.isVisible && panel.isOnActiveSpace
+    }
     var currentDocking: OverlayControlBarDocking { docking }
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?

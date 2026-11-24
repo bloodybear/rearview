@@ -159,7 +159,7 @@ AX 선택 · 현재 앱은 미지원하여 OCR 사용 · 클릭하여 OCR로 전
 대상 앱 또는 창이 종료되어 AX 수집에 실패했습니다.	AX collection failed because the target app or window closed.	対象のアプリまたはウインドウが終了したためAX収集に失敗しました。
 대상 창을 확인할 수 없어 AX 수집에 실패했습니다.	AX collection failed because the target window could not be identified.	対象のウインドウを確認できないためAX収集に失敗しました。
 앱의 텍스트를 가져오는 AX 수집에 실패했습니다.	AX could not retrieve text from the app.	AXでアプリのテキストを取得できませんでした。
- · 클릭하여 권한 설정 열기	 · Click to open permission settings	 · クリックして権限設定を開く
+권한 설정 열기	Open Permission Settings	権限設定を開く
 손쉬운 사용	Accessibility	アクセシビリティ
 화면 기록	Screen Recording	画面収録
 시스템 설정 → 개인정보 보호 및 보안 → %@에서 권한을 허용하세요.	Allow access in System Settings → Privacy & Security → %@.	システム設定 → プライバシーとセキュリティ → %@で権限を許可してください。

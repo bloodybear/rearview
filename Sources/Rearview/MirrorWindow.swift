@@ -355,7 +355,7 @@ enum MirrorProcessingStatus: Equatable {
     case prefetching(completed: Int, total: Int)
     case completed(failures: Int)
     case axCompleted(translationFailures: Int, imageFailures: Int, extractionIncomplete: Bool)
-    case recognitionFailed
+    case failure(SessionFailure)
 
     var title: String {
         switch self {
@@ -375,16 +375,21 @@ enum MirrorProcessingStatus: Equatable {
             if imageFailures > 0 { parts.append(L10n.format("이미지 처리 %d건 실패", imageFailures)) }
             if extractionIncomplete { parts.append(L10n.text("AX 추출 미완료")) }
             return parts.joined(separator: " · ")
-        case .recognitionFailed:
-            return L10n.text("텍스트 인식 실패")
+        case .failure(let failure):
+            return failure.message
         }
     }
 
     var isProcessing: Bool {
         switch self {
         case .recognizing, .translating, .prefetching: true
-        case .completed, .axCompleted, .recognitionFailed: false
+        case .completed, .axCompleted, .failure: false
         }
+    }
+
+    var isFailure: Bool {
+        if case .failure = self { return true }
+        return false
     }
 }
 
@@ -397,7 +402,10 @@ enum MirrorStatusOrigin: Equatable, Sendable {
 private final class MirrorStatusCapsule: NSVisualEffectView {
     private let spinner = NSProgressIndicator()
     private let resultIcon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private let settingsButton = NSButton()
+    var permissionAction: NSButton? { settingsButton.isHidden ? nil : settingsButton }
+    private var failure: SessionFailure?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -415,9 +423,17 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
         resultIcon.contentTintColor = .labelColor
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = .labelColor
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byWordWrapping
+        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        settingsButton.bezelStyle = .inline
+        settingsButton.target = self
+        settingsButton.action = #selector(openFailureSettings)
+        let settingsHelp = L10n.text("권한 설정 열기")
+        settingsButton.toolTip = settingsHelp
+        settingsButton.setAccessibilityLabel(settingsHelp)
+        settingsButton.isHidden = true
 
-        let stack = NSStackView(views: [spinner, resultIcon, label])
+        let stack = NSStackView(views: [spinner, resultIcon, label, settingsButton])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 6
@@ -442,14 +458,30 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 
     required init?(coder: NSCoder) { nil }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !settingsButton.isHidden, let hit = super.hitTest(point), hit === settingsButton else { return nil }
+        return hit
+    }
+
+    @objc private func openFailureSettings() {
+        guard let permission = failure?.permission, let url = failure?.settingsURL else { return }
+        if !NSWorkspace.shared.open(url) {
+            let name = permission == .accessibility ? L10n.text("손쉬운 사용") : L10n.text("화면 기록")
+            show(title: L10n.format("시스템 설정 → 개인정보 보호 및 보안 → %@에서 권한을 허용하세요.", name),
+                 symbol: "exclamationmark.circle.fill")
+        }
+    }
 
     func show(_ status: MirrorProcessingStatus) {
         if status.isProcessing {
             show(title: status.title, isProcessing: true)
         } else {
-            let symbol = status == .recognitionFailed ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
-            show(title: status.title, symbol: symbol)
+            let symbol = status.isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
+            if case .failure(let failure) = status {
+                show(title: status.title, isProcessing: false, symbol: symbol, failure: failure)
+            } else {
+                show(title: status.title, symbol: symbol)
+            }
         }
     }
 
@@ -457,7 +489,9 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
         show(title: title, isProcessing: false, symbol: symbol)
     }
 
-    private func show(title: String, isProcessing: Bool, symbol: String? = nil) {
+    private func show(title: String, isProcessing: Bool, symbol: String? = nil, failure: SessionFailure? = nil) {
+        self.failure = failure
+        settingsButton.isHidden = failure?.settingsURL == nil
         label.stringValue = title
         spinner.isHidden = !isProcessing
         resultIcon.isHidden = isProcessing
@@ -477,6 +511,8 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 
     func hide(animated: Bool) {
         spinner.stopAnimation(nil)
+        settingsButton.isHidden = true
+        failure = nil
         guard animated else {
             alphaValue = 0
             isHidden = true
@@ -569,6 +605,7 @@ private final class MirrorSaveRevealButton: NSButton {
 @MainActor
 private final class OverlayPassThroughContentView: NSView {
     weak var interactiveView: NSView?
+    weak var statusCapsule: MirrorStatusCapsule?
     weak var backgroundInteractiveView: NSView?
     var allowsBackgroundInteraction = false
 
@@ -578,6 +615,10 @@ private final class OverlayPassThroughContentView: NSView {
             if interactiveView.bounds.contains(pointInTarget) {
                 return interactiveView
             }
+        }
+        if let statusCapsule, !statusCapsule.isHidden, let action = statusCapsule.permissionAction,
+           action.bounds.contains(action.convert(point, from: self)) {
+            return action
         }
         guard allowsBackgroundInteraction,
               let backgroundInteractiveView,
@@ -857,6 +898,7 @@ final class TranslationOverlayPanel: NSPanel {
         statusStack.addArrangedSubview(statusCapsule)
         statusStack.addArrangedSubview(saveRevealButton)
         container.interactiveView = saveRevealButton
+        container.statusCapsule = statusCapsule
         container.backgroundInteractiveView = translationView
         container.addSubview(translationView)
         container.addSubview(statusStack)
@@ -868,6 +910,7 @@ final class TranslationOverlayPanel: NSPanel {
             translationView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             statusStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
             statusStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 12),
             pauseBadge.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
             pauseBadge.centerXAnchor.constraint(equalTo: container.centerXAnchor)
         ])
@@ -931,9 +974,18 @@ final class TranslationOverlayPanel: NSPanel {
         translationView.needsDisplay = true
     }
 
-    func showStatus(_ status: MirrorProcessingStatus) { statusCapsule.show(status) }
-    func showStatus(title: String, symbol: String) { statusCapsule.show(title: title, symbol: symbol) }
-    func hideStatus(animated: Bool) { statusCapsule.hide(animated: animated) }
+    func showStatus(_ status: MirrorProcessingStatus) {
+        statusCapsule.show(status)
+        updateInteraction()
+    }
+    func showStatus(title: String, symbol: String) {
+        statusCapsule.show(title: title, symbol: symbol)
+        updateInteraction()
+    }
+    func hideStatus(animated: Bool) {
+        statusCapsule.hide(animated: animated)
+        updateInteraction()
+    }
     func showSaveRevealButton(_ visible: Bool, onReveal: (() -> Void)? = nil) {
         saveRevealButton.onReveal = onReveal
         saveRevealButton.isHidden = !visible
@@ -950,7 +1002,7 @@ final class TranslationOverlayPanel: NSPanel {
         )
         translationView.fullTextHoverEnabled = !ignoresSelectionMouseEvents
         container.allowsBackgroundInteraction = allowsTranslationInteraction
-        ignoresMouseEvents = !(saveRevealButton.isHidden == false || allowsTranslationInteraction)
+        ignoresMouseEvents = !(saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
 
     }
 }
@@ -1244,9 +1296,6 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     var onOverlayPresentationChange: ((OverlayPresentationSettings) -> Void)?
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
     var onExtractionModeToggle: (() -> Void)?
-    var failureNoticeAnchorRect: CGRect? {
-        (displayMode == .mirror ? mirrorControlBar : overlayControlBar).screenRect
-    }
     func setOriginalView(_ enabled: Bool) {
         originalView = enabled
         controlBars.forEach { $0.setOriginalView(enabled) }
@@ -1283,6 +1332,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     var onRefreshModeChange: ((RefreshMode) -> Void)?
     private var originalView = false
     private var awaitingOriginalViewResult = false
+
+    var sessionSurfaceIsOnActiveSpace: Bool {
+        if displayMode == .mirror { return isVisible && isOnActiveSpace }
+        if originalView || awaitingOriginalViewResult { return overlayControlBar.isVisibleOnActiveSpace }
+        return overlayPanel.isVisible && overlayPanel.isOnActiveSpace
+    }
     var onOriginalViewToggle: (() -> Void)?
     var onPauseChange: ((Bool) -> Void)?
     var onImmediateTranslation: (() -> Void)?
@@ -1399,6 +1454,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             mirrorView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
             mirrorView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
             statusStack.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -12),
+            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentContainer.leadingAnchor, constant: 12),
             statusStack.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -12)
             ,pauseBadge.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -12)
             ,pauseBadge.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor)
@@ -2077,14 +2133,19 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             statusDismissal?.cancel()
             statusDismissal = nil
         } else {
-            guard statusFrameID == frameID else { return }
+            guard status.isFailure || statusFrameID == frameID else { return }
+            statusFrameID = frameID
             isProcessingStatusVisible = false
+            if status.isFailure, displayMode == .overlay, awaitingOriginalViewResult, !originalView,
+               sessionSurfaceIsOnActiveSpace {
+                overlayPanel.orderFrontRegardless()
+            }
         }
         if !isTransientStatusVisible { showStatusOnActiveSurface(status) }
         guard !status.isProcessing else { return }
         statusDismissal?.cancel()
         statusDismissal = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(status == .recognitionFailed ? 1500 : 500))
+            try? await Task.sleep(for: .milliseconds(status.isFailure ? 5000 : 500))
             guard !Task.isCancelled, self?.statusFrameID == frameID,
                   self?.isTransientStatusVisible == false else { return }
             self?.hideStatusOnAllSurfaces(animated: true)
@@ -2697,6 +2758,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private func hideStatusOnAllSurfaces(animated: Bool) {
         statusCapsule.hide(animated: animated)
         overlayPanel.hideStatus(animated: animated)
+        if awaitingOriginalViewResult { overlayPanel.orderOut(nil) }
         saveRevealButton.isHidden = true
         overlayPanel.showSaveRevealButton(false)
     }

@@ -7,6 +7,12 @@ struct SessionFailure: Equatable {
     let stage: Stage
     let permission: Permission?
     let message: String
+    var settingsURL: URL? {
+        guard let permission else { return nil }
+        let pane = permission == .accessibility ? "Privacy_Accessibility" : "Privacy_ScreenCapture"
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")
+    }
+
     var key: String { "\(stage.rawValue):\(permission?.rawValue ?? message)" }
 
     static func make(_ error: Error?, stage: Stage) -> Self {
@@ -43,57 +49,4 @@ struct SessionFailureDeduplicator {
     }
     mutating func succeeded(_ stage: SessionFailure.Stage) { failures[stage] = nil }
     mutating func reset() { failures.removeAll() }
-}
-
-private final class FailureNoticePanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-}
-
-@MainActor
-final class SessionFailureNotice: NSObject {
-    private var panel: NSPanel?
-    private var expiry: Task<Void, Never>?
-    private var current: SessionFailure?
-    var openSettings: (URL) -> Bool = { NSWorkspace.shared.open($0) }
-    func show(_ failure: SessionFailure, anchor: NSWindow?, anchorRect: CGRect? = nil) {
-        dismiss()
-        current = failure
-        let button = NSButton(title: failure.message + (failure.permission == nil ? "" : L10n.text(" · 클릭하여 권한 설정 열기")), target: self, action: #selector(activate))
-        button.bezelStyle = .rounded
-        button.font = .systemFont(ofSize: 12)
-        button.setAccessibilityLabel(button.title)
-        let width = min(620, max(260, button.intrinsicContentSize.width + 24))
-        let panel = FailureNoticePanel(contentRect: NSRect(x: 0, y: 0, width: width, height: 44), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .popUpMenu
-        panel.isReleasedWhenClosed = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        button.frame = panel.contentView!.bounds.insetBy(dx: 6, dy: 6)
-        button.autoresizingMask = [.width, .height]
-        panel.contentView?.addSubview(button)
-        let bounds = anchor?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        let anchorFrame = anchorRect ?? anchor?.frame
-        panel.setFrameOrigin(NSPoint(x: min(max(bounds.minX, (anchorFrame?.midX ?? bounds.midX) - width / 2), bounds.maxX - width), y: max(bounds.minY, (anchorRect?.minY ?? (anchorFrame?.maxY ?? bounds.maxY) - 46) - 48)))
-        self.panel = panel
-        panel.orderFrontRegardless()
-        expiry = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            self?.dismiss()
-        }
-    }
-    @objc func activate() {
-        guard let permission = current?.permission else { dismiss(); return }
-        let pane = permission == .accessibility ? "Privacy_Accessibility" : "Privacy_ScreenCapture"
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
-        if openSettings(url) { dismiss() }
-        else {
-            let name = permission == .accessibility ? L10n.text("손쉬운 사용") : L10n.text("화면 기록")
-            show(SessionFailure(stage: current!.stage, permission: nil, message: L10n.format("시스템 설정 → 개인정보 보호 및 보안 → %@에서 권한을 허용하세요.", name)), anchor: nil)
-        }
-    }
-    func dismiss() {
-        expiry?.cancel(); expiry = nil
-        panel?.orderOut(nil); panel = nil; current = nil
-    }
 }

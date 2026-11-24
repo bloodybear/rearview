@@ -4,16 +4,11 @@ import NotionAXCore
 
 final class SessionFailureTests: XCTestCase {
     @MainActor func testPermissionActionUsesCorrectSettingsPane() {
-        let notice = SessionFailureNotice()
-        var opened: URL?
-        notice.openSettings = { opened = $0; return true }
-        notice.show(.make(AXExtractionError.permissionDenied, stage: .ax), anchor: nil)
-        notice.activate()
-        XCTAssertTrue(opened?.absoluteString.contains("Privacy_Accessibility") == true)
-        notice.show(.make(TranslatorError.screenPermission, stage: .capture), anchor: nil)
-        notice.activate()
-        XCTAssertTrue(opened?.absoluteString.contains("Privacy_ScreenCapture") == true)
-        notice.dismiss()
+        let ax = SessionFailure.make(AXExtractionError.permissionDenied, stage: .ax)
+        let capture = SessionFailure.make(TranslatorError.screenPermission, stage: .capture)
+        XCTAssertTrue(ax.settingsURL?.absoluteString.contains("Privacy_Accessibility") == true)
+        XCTAssertTrue(capture.settingsURL?.absoluteString.contains("Privacy_ScreenCapture") == true)
+        XCTAssertNil(SessionFailure.make(AXExtractionError.windowChanged, stage: .ax).settingsURL)
     }
 
     func testPermissionClassificationAndDeduplication() {
