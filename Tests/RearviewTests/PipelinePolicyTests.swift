@@ -1,9 +1,37 @@
 import Foundation
+import NotionAXCore
 import Testing
 @testable import Rearview
 
 @Suite
 struct PipelinePolicyTests {
+    @Test func windowTitleResolvesOnlyAnUnambiguousGeometryMatch() {
+        #expect(AXWindowMatch.uniqueTitleIndex(
+            target: "Document A", otherVisibleTitles: ["Document B"],
+            accessibilityTitles: ["Document B", "Document A"]
+        ) == 1)
+        #expect(AXWindowMatch.uniqueTitleIndex(
+            target: "Document A", otherVisibleTitles: ["Document A"],
+            accessibilityTitles: ["Document A", "Document B"]
+        ) == nil)
+        #expect(AXWindowMatch.uniqueTitleIndex(
+            target: "Document A", otherVisibleTitles: ["Document B"],
+            accessibilityTitles: ["Document A", "Document A"]
+        ) == nil)
+        #expect(AXWindowMatch.uniqueTitleIndex(
+            target: nil, otherVisibleTitles: ["Document B"],
+            accessibilityTitles: ["Document A", "Document B"]
+        ) == nil)
+        #expect(AXWindowMatch.uniqueTitleIndex(
+            target: "Document A", otherVisibleTitles: [nil],
+            accessibilityTitles: ["Document A", ""]
+        ) == nil)
+        #expect(AXWindowMatch.uniqueTitleIndex(
+            target: "Document A", otherVisibleTitles: ["Document B"],
+            accessibilityTitles: ["Document B", "document a"]
+        ) == nil)
+    }
+
     @Test func latestValueLatchKeepsOnlyNewestReadyValue() {
         var latch = LatestValueLatch<Int>()
         latch.store(1)

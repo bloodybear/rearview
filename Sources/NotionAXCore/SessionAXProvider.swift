@@ -95,10 +95,12 @@ public protocol SessionAXProvider: Sendable {
     func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot
     func diagnosticSnapshot() async -> AXCollectionDiagnostics?
     func endSession() async
+    func suspendCollection() async
     func nextPrefetchSource(requestID: UUID) async throws -> String?
     func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion?
 }
 public extension SessionAXProvider {
+    func suspendCollection() async { await endSession() }
     func diagnosticSnapshot() async -> AXCollectionDiagnostics? { nil }
     func nextPrefetchSource(requestID: UUID) async throws -> String? { nil }
     func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion? { nil }
@@ -111,8 +113,39 @@ package final class AXCancellation: @unchecked Sendable {
     var isCancelled: Bool { (try? check()) == nil }
 }
 package enum AXWindowMatch {
-    static func near(_ a: CGRect, _ b: CGRect) -> Bool {
+    package static func near(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX-b.minX)<2 && abs(a.minY-b.minY)<2 && abs(a.width-b.width)<2 && abs(a.height-b.height)<2
+    }
+
+    package static func visibleWindows(processID: pid_t, matching frame: CGRect) -> [(id: CGWindowID, frame: CGRect, title: String?)] {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == processID,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  near(rect, frame) else { return nil }
+            return (id, rect, row[kCGWindowName as String] as? String)
+        }
+    }
+
+    package static func uniqueTitleIndex(
+        target: String?, otherVisibleTitles: [String?], accessibilityTitles: [String?]
+    ) -> Int? {
+        guard let target, !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              otherVisibleTitles.allSatisfy({ title in
+                  guard let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                  return title != target
+              }),
+              accessibilityTitles.allSatisfy({ title in
+                  guard let title else { return false }
+                  return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              }) else { return nil }
+
+        let matches = accessibilityTitles.indices.filter { accessibilityTitles[$0] == target }
+        return matches.count == 1 ? matches.first : nil
     }
 }
 public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendable {
@@ -210,6 +243,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
     private let queue = DispatchQueue(label: "rearview.ax-extraction", qos: .userInitiated)
     // Accessed exclusively on queue. Ending a session leaves target AX activation enabled.
     private var activation: (pid_t, AXUIElement)?
+    private var boundWindow: (id: CGWindowID, element: AXUIElement)?
     private var activatedAt: TimeInterval = 0
     private var readinessFinished = false
     private let cancellationLock = NSLock()
@@ -229,13 +263,21 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         cancellationLock.lock(); activeCancellation?.cancel(); cancellationLock.unlock()
     }
     public init() {}
-    private func clearSessionActivation() {
+    private func clearCollectionState() {
         candidates = []; prefetchID = nil
         scrollAnchors = nil
         coordinateReference = nil
+    }
+    private func clearSessionActivation() {
+        clearCollectionState()
         activation = nil
+        boundWindow = nil
         readinessFinished = false
         activationFacts=[:]
+    }
+    public func suspendCollection() async {
+        cancelActiveCollection()
+        await withCheckedContinuation { continuation in queue.async { self.clearCollectionState(); continuation.resume() } }
     }
     public func endSession() async {
         cancelActiveCollection()
@@ -312,18 +354,57 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             try cancellation.check()
             guard let process = NSRunningApplication(processIdentifier:request.processID), !process.isTerminated else { throw AXExtractionError.targetTerminated }
             diagnostic.fields["stage"]="window_mapping"
+            diagnostic.fields["windowCount"] = nil
+            diagnostic.fields["matchingWindows"] = nil
+            diagnostic.fields["matchingVisibleWindows"] = nil
+            diagnostic.fields["windowMatchMethod"] = nil
             let mappingStarted = Date()
-            // Map the session's CG window, never the focused window. Ambiguity fails.
+            if boundWindow?.id != request.windowID { boundWindow = nil }
             let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], request.windowID) as? [[String: Any]] ?? []
             guard info.contains(where: {
                 ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == request.windowID &&
                 ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == request.processID
             }) else { throw AXExtractionError.targetTerminated }
-            let windows = get(app, "AXWindows") as? [AXUIElement] ?? []
-            diagnostic.fields["windowCount"]=String(windows.count)
-            let matches = windows.filter { frame($0).map { AXWindowMatch.near($0, request.windowFrame) } == true }
-            diagnostic.fields["matchingWindows"]=String(matches.count)
-            guard matches.count == 1 else { throw AXExtractionError.windowMappingFailed }
+            let window: AXUIElement
+            if let binding = boundWindow {
+                diagnostic.fields["windowMatchMethod"] = "reused"
+                guard let currentFrame = frame(binding.element),
+                      AXWindowMatch.near(currentFrame, request.windowFrame) else {
+                    // A transient read failure must not switch the session to a different window.
+                    diagnostic.fields["windowMatchMethod"] = "bound_window_unavailable"
+                    throw AXExtractionError.windowChanged
+                }
+                window = binding.element
+            } else {
+                let windows = get(app, "AXWindows") as? [AXUIElement] ?? []
+                diagnostic.fields["windowCount"]=String(windows.count)
+                let matches = windows.filter { frame($0).map { AXWindowMatch.near($0, request.windowFrame) } == true }
+                diagnostic.fields["matchingWindows"]=String(matches.count)
+                if matches.count == 1 {
+                    window = matches[0]
+                    diagnostic.fields["windowMatchMethod"] = "geometry"
+                } else {
+                    diagnostic.fields["windowMatchMethod"] = matches.isEmpty ? "no_geometry_match" : "ambiguous_geometry"
+                    guard !matches.isEmpty else { throw AXExtractionError.windowMappingFailed }
+                    let visible = AXWindowMatch.visibleWindows(processID: request.processID, matching: request.windowFrame)
+                    diagnostic.fields["matchingVisibleWindows"] = String(visible.count)
+                    guard let target = visible.first(where: { $0.id == request.windowID }),
+                          let index = AXWindowMatch.uniqueTitleIndex(
+                            target: target.title,
+                            otherVisibleTitles: visible.filter { $0.id != request.windowID }.map(\.title),
+                            accessibilityTitles: matches.map { get($0, "AXTitle") as? String }
+                          ),
+                          let selectedFrame = frame(matches[index]),
+                          AXWindowMatch.near(target.frame, selectedFrame),
+                          AXWindowMatch.near(request.windowFrame, selectedFrame) else {
+                        throw AXExtractionError.windowMappingFailed
+                    }
+                    window = matches[index]
+                    diagnostic.fields["windowMatchMethod"] = "title"
+                }
+                try cancellation.check()
+                boundWindow = (request.windowID, window)
+            }
             let mappingSeconds = Date().timeIntervalSince(mappingStarted)
             diagnostic.fields["stage"]="collection"
             candidates = []; prefetchID = nil
@@ -338,7 +419,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             let trackCoordinates: (([AXScrollCoordinateProbe.Coordinate]) -> Void)? = request.trackScrollCoordinates ? { coordinates in
                 self.coordinateReference = (request.diagnosticRequestID, request, coordinates)
             } : nil
-            let snapshot = try AXCollector.collect(request, window: matches[0], cancellation: cancellation,
+            let snapshot = try AXCollector.collect(request, window: window, cancellation: cancellation,
                 prefetch: retain, scrollAnchors: rememberScrollAnchors, previousCoordinates: previousCoordinates,
                 trackCoordinates: trackCoordinates)
             totalMappingSeconds += mappingSeconds

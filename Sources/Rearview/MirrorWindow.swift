@@ -629,22 +629,20 @@ private final class OverlayPassThroughContentView: NSView {
 }
 
 @MainActor
-private final class MirrorPauseBadge: NSVisualEffectView {
+private final class MirrorResultBadge: NSVisualEffectView {
     private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: L10n.text("일시정지"))
+    private let label = NSTextField(labelWithString: "")
+    private let showsTrackingState: Bool
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(showsTrackingState: Bool = false) {
+        self.showsTrackingState = showsTrackingState
+        super.init(frame: .zero)
         material = .hudWindow
         blendingMode = .withinWindow
         state = .active
         wantsLayer = true
         layer?.cornerRadius = 10
 
-        icon.image = NSImage(
-            systemSymbolName: "pause.fill",
-            accessibilityDescription: L10n.text("일시정지")
-        )
         icon.contentTintColor = .systemOrange
         icon.translatesAutoresizingMaskIntoConstraints = false
         label.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -664,19 +662,20 @@ private final class MirrorPauseBadge: NSVisualEffectView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
         ])
-        setAccessibilityLabel(L10n.text("자동 갱신 일시정지"))
+        refreshLocalization()
         isHidden = true
     }
 
     required init?(coder: NSCoder) { nil }
 
     func refreshLocalization() {
-        label.stringValue = L10n.text("일시정지")
+        let title = L10n.text(showsTrackingState ? "창 추적 대기 중" : "일시정지")
+        label.stringValue = title
         icon.image = NSImage(
-            systemSymbolName: "pause.fill",
-            accessibilityDescription: L10n.text("일시정지")
+            systemSymbolName: showsTrackingState ? "exclamationmark.circle.fill" : "pause.fill",
+            accessibilityDescription: title
         )
-        setAccessibilityLabel(L10n.text("자동 갱신 일시정지"))
+        setAccessibilityLabel(showsTrackingState ? title : L10n.text("자동 갱신 일시정지"))
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -850,7 +849,8 @@ final class TranslationOverlayPanel: NSPanel {
     private let statusCapsule = MirrorStatusCapsule()
     private let statusStack = NSStackView()
     private let saveRevealButton = MirrorSaveRevealButton()
-    private let pauseBadge = MirrorPauseBadge()
+    private let pauseBadge = MirrorResultBadge()
+    private let trackingBadge = MirrorResultBadge(showsTrackingState: true)
     private let container = OverlayPassThroughContentView()
     private var selectionModeEnabled = false
     private var ignoresSelectionMouseEvents: Bool
@@ -903,6 +903,12 @@ final class TranslationOverlayPanel: NSPanel {
         container.addSubview(translationView)
         container.addSubview(statusStack)
         container.addSubview(pauseBadge)
+        trackingBadge.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(trackingBadge)
+        NSLayoutConstraint.activate([
+            trackingBadge.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            trackingBadge.centerXAnchor.constraint(equalTo: container.centerXAnchor)
+        ])
         NSLayoutConstraint.activate([
             translationView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             translationView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -993,7 +999,12 @@ final class TranslationOverlayPanel: NSPanel {
     }
     func setPaused(_ paused: Bool) { pauseBadge.isHidden = !paused }
 
-    func refreshLocalization() { pauseBadge.refreshLocalization() }
+    func setWindowTrackingWaiting(_ waiting: Bool) { trackingBadge.isHidden = !waiting }
+
+    func refreshLocalization() {
+        pauseBadge.refreshLocalization()
+        trackingBadge.refreshLocalization()
+    }
 
     private func updateInteraction() {
         let allowsTranslationInteraction = mouseGestureActive || overlayAcceptsMouseEvents(
@@ -1245,7 +1256,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private let statusCapsule = MirrorStatusCapsule()
     private let statusStack = NSStackView()
     private let saveRevealButton = MirrorSaveRevealButton()
-    private let pauseBadge = MirrorPauseBadge()
+    private let pauseBadge = MirrorResultBadge()
+    private let trackingBadge = MirrorResultBadge(showsTrackingState: true)
     private let zoomBadge = MirrorZoomBadge()
     private let searchBar = MirrorSearchBar()
     private let ocrInspector = NSTextField(wrappingLabelWithString: "")
@@ -1447,6 +1459,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         contentContainer.addSubview(searchBar)
         contentContainer.addSubview(ocrInspector)
         contentContainer.addSubview(pauseBadge)
+        trackingBadge.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(trackingBadge)
+        NSLayoutConstraint.activate([
+            trackingBadge.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 12),
+            trackingBadge.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor)
+        ])
         contentContainer.addSubview(zoomBadge)
         NSLayoutConstraint.activate([
             mirrorView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
@@ -2356,6 +2374,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     func refreshLocalization() {
         title = L10n.text("번역 미러")
         pauseBadge.refreshLocalization()
+        trackingBadge.refreshLocalization()
         searchBars.forEach { $0.refreshLocalization() }
         overlayPanel.refreshLocalization()
         controlBars.forEach { $0.refreshLocalization() }
@@ -2612,6 +2631,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         overlayPanel.setPaused(paused)
         controlBars.forEach { $0.setPaused(paused) }
     }
+    func setWindowTrackingWaiting(_ waiting: Bool) {
+        trackingBadge.isHidden = !waiting
+        overlayPanel.setWindowTrackingWaiting(waiting)
+    }
+
     func pauseDidChange(_ paused: Bool) { onPauseChange?(paused) }
     func translateImmediately() { onImmediateTranslation?() }
 

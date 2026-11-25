@@ -109,6 +109,7 @@ final class SessionCoordinator {
         let processID: pid_t
         let windowID: CGWindowID
         let insets: WindowTrackingInsets?
+        let geometry: TrackedAXWindow
         var lastKnownWindowFrame: CGRect
     }
 
@@ -1062,7 +1063,7 @@ final class SessionCoordinator {
             guard self.captureEpoch == epoch else { return }
             await self.modeTransition?.value
             guard self.captureEpoch == epoch else { return }
-            await self.ax.endSession()
+            await self.ax.suspendCollection()
             guard self.captureEpoch == epoch, !self.shouldSuspendCapture else { return }
             await self.resumeCapture(epoch: epoch)
         }
@@ -1905,6 +1906,7 @@ final class SessionCoordinator {
         windowTrackingTask?.cancel()
         windowTrackingTask = nil
         windowTrackingAnchor = nil
+        mirror?.setWindowTrackingWaiting(false)
         selectionUpdateTask?.cancel()
         selectionUpdateTask = nil
         invalidateCapturedContent()
@@ -1931,9 +1933,13 @@ final class SessionCoordinator {
         windowTrackingTask = nil
         guard case .application(let application) = captureTarget else {
             windowTrackingAnchor = nil
+            mirror?.setWindowTrackingWaiting(false)
             return
         }
         rebuildWindowTrackingAnchor()
+        if !targetApplicationTracking || windowTrackingAnchor == nil {
+            mirror?.setWindowTrackingWaiting(targetApplicationTracking)
+        }
 
         windowTrackingTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -1958,16 +1964,19 @@ final class SessionCoordinator {
             windowTrackingAnchor = nil
             return
         }
-        let candidate = WindowTrackingAnchor(
-            processID: application.processID, windowID: windowID, insets: nil,
-            lastKnownWindowFrame: initialFrame
-        )
-        guard case .visible(let windowFrame) = lookupTrackedWindow(anchor: candidate) else {
-            windowTrackingAnchor = candidate
-            return
+        let anchor: WindowTrackingAnchor
+        if let existing = windowTrackingAnchor,
+           existing.processID == application.processID, existing.windowID == windowID {
+            anchor = existing
+        } else {
+            anchor = WindowTrackingAnchor(
+                processID: application.processID, windowID: windowID, insets: nil,
+                geometry: TrackedAXWindow(processID: application.processID, windowID: windowID),
+                lastKnownWindowFrame: initialFrame
+            )
         }
         windowTrackingAnchor = makeWindowTrackingAnchor(
-            candidate, frame: windowFrame, screen: selectedScreen, displayID: displayID
+            anchor, frame: anchor.lastKnownWindowFrame, screen: selectedScreen, displayID: displayID
         )
     }
 
@@ -1981,6 +1990,7 @@ final class SessionCoordinator {
         return WindowTrackingAnchor(
             processID: anchor.processID, windowID: anchor.windowID,
             insets: WindowTrackingInsets(captureRect: rect, windowFrame: frame),
+            geometry: anchor.geometry,
             lastKnownWindowFrame: frame
         )
     }
@@ -2013,8 +2023,15 @@ final class SessionCoordinator {
             }
             let wasWaiting = waitingForTargetWindow
             let epoch = captureEpoch
-            await applyTrackedWindowFrame(windowFrame)
-            guard epoch == captureEpoch, !outsideActiveSpace else { return }
+            let revision = contentRevision
+            let logicalFrame = createsOutputWindow ? await anchor.geometry.logicalFrame(matching: windowFrame) : nil
+            updateWorkspaceVisibility()
+            guard !Task.isCancelled, epoch == captureEpoch, revision == contentRevision,
+                  !outsideActiveSpace, windowTrackingAnchor?.geometry === anchor.geometry,
+                  case .visible = lookupTrackedWindow(anchor: anchor) else { return }
+            mirror?.setWindowTrackingWaiting(targetApplicationTracking && logicalFrame == nil)
+            if let logicalFrame { await applyTrackedWindowFrame(logicalFrame) }
+            guard !Task.isCancelled, epoch == captureEpoch, !outsideActiveSpace else { return }
             if wasWaiting { setWaitingForTargetWindow(false) }
         }
     }
