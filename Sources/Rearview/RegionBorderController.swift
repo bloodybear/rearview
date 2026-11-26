@@ -92,7 +92,10 @@ final class RegionBorderController: NSObject {
     /// Fired when the border's end-translation button is clicked.
     var onEndTranslation: (() -> Void)?
 
-    init(selection: CGRect, screen: NSScreen, opacity: CGFloat) {
+    private var sessionActive = true
+
+    init(selection: CGRect, screen: NSScreen, opacity: CGFloat, initiallyActive: Bool = true) {
+        sessionActive = initiallyActive
         self.selection = selection
         self.screen = screen
         super.init()
@@ -130,10 +133,12 @@ final class RegionBorderController: NSObject {
             self?.visualBorder.setEndButtonHighlighted(highlighted)
         }
         layout(selection)
-        visualBorder.orderFrontRegardless()
-        panels.values.forEach { $0.orderFrontRegardless() }
-        installActivationObservers()
-        updateForApplicationActivation()
+        if initiallyActive {
+            visualBorder.orderFrontRegardless()
+            panels.values.forEach { $0.orderFrontRegardless() }
+            installActivationObservers()
+            updateForApplicationActivation()
+        }
     }
 
     func setSelection(_ rect: CGRect) { selection = rect; layout(rect) }
@@ -144,6 +149,7 @@ final class RegionBorderController: NSObject {
     /// to the selection's top-left corner and the end-translation button
     /// welded to the top-right corner. Both exist only in mirror mode.
     func setChromeVisible(_ visible: Bool) {
+        guard sessionActive else { return }
         moveHandle.setExternallyVisible(visible)
         endButton.setExternallyVisible(visible)
         if visible {
@@ -164,6 +170,7 @@ final class RegionBorderController: NSObject {
     }
 
     func setMirrorDocking(_ docking: MirrorDockingState, seamFrame: CGRect?) {
+        guard sessionActive else { return }
         mirrorDocking = docking
         mirrorSeamFrame = seamFrame
         updateHiddenEdge()
@@ -577,6 +584,36 @@ final class RegionBorderController: NSObject {
         return violations
     }
 
+    func setInteractionsEnabled(_ enabled: Bool) {
+        panels.values.forEach { $0.ignoresMouseEvents = !enabled }
+        moveHandle.ignoresMouseEvents = !enabled
+    }
+
+    func setSessionActive(_ active: Bool) {
+        guard active != sessionActive else { return }
+        sessionActive = active
+        activationObservers.forEach(NotificationCenter.default.removeObserver)
+        activationObservers.removeAll()
+        if active {
+            installActivationObservers()
+            layout(selection)
+            visualBorder.orderFrontRegardless()
+        } else {
+            hoveredEdge = nil
+            visualBorder.setHandleHighlighted(false)
+            visualBorder.setEndButtonHighlighted(false)
+            overlayControlBarFrame = nil
+            overlayDocking = nil
+            mirrorDocking = .undocked
+            mirrorSeamFrame = nil
+            visualBorder.orderOut(nil)
+            dockingSeam.orderOut(nil)
+            moveHandle.setExternallyVisible(false)
+            endButton.setExternallyVisible(false)
+            panels.values.forEach { $0.setExternallyVisible(false) }
+        }
+    }
+
     func close() {
         activationObservers.forEach(NotificationCenter.default.removeObserver)
         activationObservers.removeAll()
@@ -600,6 +637,7 @@ final class RegionBorderController: NSObject {
     }
 
     private func updateForApplicationActivation() {
+        guard sessionActive else { return }
         panels.values.forEach {
             $0.rebuildCursorRects()
         }
@@ -615,6 +653,7 @@ final class RegionBorderController: NSObject {
     }
 
     private func layout(_ rect: CGRect) {
+        guard sessionActive else { return }
         let hitWidth = outwardHitWidth + inwardHitWidth
         visualBorder.setSelection(rect)
         panels.values.forEach { $0.logicalSelection = rect }
@@ -1507,6 +1546,11 @@ private final class RegionMoveHandlePanel: NSPanel {
     func setExternallyVisible(_ visible: Bool) {
         guard externallyVisible != visible else { return }
         externallyVisible = visible
+        if !visible {
+            startRect = nil
+            startPoint = nil
+            isDragging = false
+        }
         updatePresentation()
     }
 
@@ -1838,6 +1882,11 @@ private final class RegionEdgePanel: NSPanel {
     func setExternallyVisible(_ visible: Bool) {
         guard externallyVisible != visible else { return }
         externallyVisible = visible
+        if !visible {
+            startRect = nil
+            startPoint = nil
+            activeEdge = nil
+        }
         ignoresMouseEvents = !visible
         if visible { orderFrontRegardless() } else { orderOut(nil) }
     }

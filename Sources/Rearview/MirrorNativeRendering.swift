@@ -816,9 +816,13 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         closeFullText()
+        updateFullTextWindowObservers()
+    }
+
+    private func updateFullTextWindowObservers() {
         fullTextWindowObservers.forEach { NotificationCenter.default.removeObserver($0) }
         fullTextWindowObservers = []
-        guard let window else { return }
+        guard renderingActive, let window else { return }
         for name in [NSWindow.willMoveNotification, NSWindow.didResizeNotification, NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification] {
             fullTextWindowObservers.append(NotificationCenter.default.addObserver(forName:name,object:window,queue:.main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.closeFullText() }
@@ -840,10 +844,13 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let fullTextTracking { removeTrackingArea(fullTextTracking) }
+        fullTextTracking = nil
+        guard renderingActive else { return }
         let area = NSTrackingArea(rect:.zero,options:[.mouseMoved,.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self)
         addTrackingArea(area); fullTextTracking = area
     }
     private func deferFullTextDismiss() {
+        guard renderingActive else { return }
         fullTextDismissTask?.cancel()
         fullTextDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds:200_000_000)
@@ -907,7 +914,8 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     private var exportedScrollPreview: UUID?
     var showsCapturedImage = true
     var fillsBackgroundOutsideImage = true
-    private let renderer = NativeMirrorRenderer()
+    var onFirstDraw: (() -> Void)?
+    private var renderer = NativeMirrorRenderer()
     private var renderTask: Task<Void, Never>?
     private var renderingActive = false
     private var interactiveTransform: InteractiveTransform?
@@ -1005,9 +1013,34 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         window is TranslationOverlayPanel
     }
 
+    func resetForSession() {
+        renderTask?.cancel()
+        renderTask = nil
+        onFirstDraw = nil
+        setRenderingActive(false)
+        closeFullText()
+        clearSelection(nil)
+        clearSearch()
+        frameSnapshot = nil
+        renderer = NativeMirrorRenderer()
+        liveResizeCompositeImage = nil
+        interactiveTransform = nil
+        transformFinished = false
+        needsCompositeAfterLiveResize = false
+        transformReferenceBounds = .zero
+        transformReferenceImageRect = .zero
+        selectionFragments = []
+        separatorBeforeItem = [:]
+        pendingSelectionAnchor = nil
+        selectionDragStart = nil
+        needsDisplay = true
+    }
+
     func setRenderingActive(_ active: Bool) {
         guard renderingActive != active else { return }
         renderingActive = active
+        updateFullTextWindowObservers()
+        updateTrackingAreas()
         if !active { closeFullText() }
         if active { renderCurrentFrame() }
     }
@@ -1090,6 +1123,9 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let firstDraw = onFirstDraw
+        onFirstDraw = nil
+        defer { firstDraw?() }
         let token = PerformanceProfiler.shared.begin(
             .mirrorDraw, frameID: frameSnapshot?.frameID,
             itemCount: frameSnapshot?.translatedItems.count

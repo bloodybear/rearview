@@ -384,6 +384,7 @@ BenchmarkFixture 실행 파일을 찾을 수 없습니다. 앱 번들을 다시 
 JSON 다른 이름으로 저장…	Save JSON As…	JSONを別名で保存…
 CSV 다른 이름으로 저장…	Save CSV As…	CSVを別名で保存…
 보고서 폴더 열기	Open Report Folder	レポートフォルダを開く
+번역 준비 중	Preparing Translation	翻訳の準備中
 텍스트 인식 중	Recognizing Text	テキスト認識中
 번역 중 %d/%d	Translating %d/%d	翻訳中 %d/%d
 미리 읽기 %d/%d	Reading ahead %d/%d	先読み %d/%d

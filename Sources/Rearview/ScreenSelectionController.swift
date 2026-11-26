@@ -189,10 +189,12 @@ final class ScreenSelectionController {
         displayModeShortcut: ToolbarHotKey?,
         presentationState: RegionBorderController.PresentationState,
         regionBorderOpacity: CGFloat,
+        willBegin: () -> Void = {},
         completion: @escaping (Result<ScreenSelectionResult, Error>) -> Void
     ) -> Bool {
         guard !isSelecting else { return false }
         self.completion = completion
+        willBegin()
         let modeShortcut = SelectionShortcutAction.experimentalWindowSelectionEnabled
             ? ToolbarHotKey.load(selectionAction: .selectionMode) : nil
         mode = modeShortcut?.isEnabled == true ? RegionSelectionMode.load() : .drag

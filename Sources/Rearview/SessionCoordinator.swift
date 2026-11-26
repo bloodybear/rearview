@@ -1,3 +1,4 @@
+@preconcurrency import ScreenCaptureKit
 import ApplicationServices
 import Security
 
@@ -11,6 +12,12 @@ protocol SessionCaptureProvider: AnyObject, Sendable {
         selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
         onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
     ) async throws
+    func start(
+        displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
+        selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
+        preparation: CaptureStartPreparation?,
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+    ) async throws
     func update(policy: CapturePolicy) async throws
     func updateRegion(
         selection: CGRect, screenFrame: CGRect, backingScale: CGFloat,
@@ -21,7 +28,23 @@ protocol SessionCaptureProvider: AnyObject, Sendable {
     func captureStill() async throws -> (CGImage, UInt64, UInt64)?
 }
 
+// Immutable ScreenCaptureKit discovery snapshot, owned by a single startup request.
+struct CaptureStartPreparation: @unchecked Sendable {
+    let content: SCShareableContent
+}
+
 extension SessionCaptureProvider {
+    func start(
+        displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
+        selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
+        preparation: CaptureStartPreparation?,
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+    ) async throws {
+        try await start(displayID: displayID, screenFrame: screenFrame,
+            backingScale: backingScale, selection: selection, target: target,
+            policy: policy, onFrame: onFrame)
+    }
+
     func captureStill() async throws -> (CGImage, UInt64, UInt64)? { nil }
 }
 
@@ -29,6 +52,15 @@ extension SessionCaptureProvider {
 protocol SessionTargetResolver: AnyObject {
     func applications(for selection: CGRect, on screen: NSScreen) async throws -> [CaptureApplication]
     func resolveTarget(for selection: CGRect, on screen: NSScreen) async throws -> CaptureTargetResolution
+    func prepareCapture(for selection: CGRect, on screen: NSScreen) async throws
+        -> (CaptureTargetResolution, CaptureStartPreparation?)
+}
+
+extension SessionTargetResolver {
+    func prepareCapture(for selection: CGRect, on screen: NSScreen) async throws
+        -> (CaptureTargetResolution, CaptureStartPreparation?) {
+        (try await resolveTarget(for: selection, on: screen), nil)
+    }
 }
 
 protocol SessionOCRProvider: AnyObject, Sendable {
@@ -166,7 +198,7 @@ final class SessionCoordinator {
     ) {
         diagnostics.error(error,stage:stage.rawValue,id:diagnostics.current)
         updateWorkspaceVisibility()
-        guard !outsideActiveSpace, !waitingForTargetWindow else { return }
+        guard selectionSuspension == nil, !outsideActiveSpace, !waitingForTargetWindow else { return }
         let failure = SessionFailure.make(error, stage: stage)
         let shouldPresent = failureDeduplicator.shouldPresent(failure, userInitiated: userInitiated)
         if shouldPresent { onFailure?(failure) }
@@ -184,6 +216,72 @@ final class SessionCoordinator {
     private let outputSink: (any SessionOutputSink)?
     private let createsOutputWindow: Bool
     private var mirror: TranslationMirrorWindow?
+    private(set) var reusableMirror: TranslationMirrorWindow?
+    struct StartupTiming: Codable {
+        let request: Int
+        let requestedAt: UInt64
+        var previousStoppedAt: UInt64?
+        var windowPresentedAt: UInt64?
+        var firstDrawAt: UInt64?
+        var discoveryFinishedAt: UInt64?
+        var captureStartedAt: UInt64?
+        var firstFrameAt: UInt64?
+        var firstResultAt: UInt64?
+    }
+    private(set) var startupTiming: StartupTiming?
+    private var lifecycleTail: Task<Void, Never>?
+    private var lifecycleRequest = 0
+    private(set) var sessionState: SessionState = .idle
+    enum SessionState { case idle, starting, running, stopping }
+
+    private struct StartConfiguration {
+        let screen: NSScreen
+        let selection: CGRect
+        let docking: MirrorDockingState?
+        let displayMode: TranslationDisplayMode?
+        let updateStyle: MirrorUpdateStyle
+        let target: CaptureTarget
+        let benchmarkDiagnostics: Bool
+        let transcript: DebugCaptureTextTranscript?
+    }
+    private var startConfiguration: StartConfiguration?
+    private var captureNeedsStop = false
+    private struct RetiredSession {
+        let captureTransition: Task<Void, Never>?
+        let modeTransition: Task<Void, Never>?
+    }
+    struct SelectionTiming: Codable {
+        let token: UUID
+        let beganAt: UInt64
+        var captureStoppedAt: UInt64?
+        var finishedAt: UInt64?
+        var cancelled: Bool?
+        var resumedAt: UInt64?
+    }
+    private(set) var selectionTiming: SelectionTiming?
+    var isSessionSuspendedForSelection: Bool { selectionSuspension != nil }
+
+    func disposeOutputWindows() {
+        selectionSuspension = nil
+        startConfiguration = nil
+        reusableMirror?.closeForSessionStop()
+        reusableMirror = nil
+        mirror = nil
+        regionBorder?.close()
+        regionBorder = nil
+    }
+
+    func prewarmOutputWindows() {
+        guard createsOutputWindow, reusableMirror == nil, sessionState == .idle,
+              let screen = NSScreen.main else { return }
+        let rect = CGRect(x: screen.visibleFrame.midX - 160,
+                          y: screen.visibleFrame.midY - 100, width: 320, height: 200)
+        reusableMirror = TranslationMirrorWindow(
+            selection: rect, screen: screen, backgroundOpacity: MirrorBackgroundOpacity.load(),
+            displayMode: displayMode, overlaySettings: overlaySettings, initiallyVisible: false)
+        regionBorder = RegionBorderController(selection: rect, screen: screen,
+            opacity: overlaySettings.regionBorderOpacity, initiallyActive: false)
+    }
     private var regionBorder: RegionBorderController?
     private var mirrorUpdateStyle: MirrorUpdateStyle = .atomic
     private var translationDirection = TranslationDirection.load()
@@ -204,8 +302,67 @@ final class SessionCoordinator {
     private var waitingForTargetWindow = false
     private var returningWindowFrame: CGRect?
     private var shouldSuspendCapture: Bool {
-        overlayOriginalView || outsideActiveSpace || waitingForTargetWindow
+        selectionSuspension != nil || overlayOriginalView || outsideActiveSpace || waitingForTargetWindow
     }
+    private var selectionSuspension: UUID?
+
+    @discardableResult
+    func suspendForSelection() -> UUID? {
+        guard isSessionActive, selectionSuspension == nil else { return nil }
+        let token = UUID()
+        selectionSuspension = token
+        selectionTiming = SelectionTiming(token: token, beganAt: DispatchTime.now().uptimeNanoseconds)
+        generation += 1
+        windowTrackingTask?.cancel()
+        windowTrackingTask = nil
+        selectionUpdateTask?.cancel()
+        selectionUpdateTask = nil
+        processingFrames = false
+        mirror?.setSessionReady(false)
+        regionBorder?.setInteractionsEnabled(false)
+        diagnostics.event("selection.suspend", ["token": token.uuidString])
+        // A startup already awaiting ScreenCaptureKit must finish before its
+        // stream can be stopped. Its generation check prevents it publishing.
+        reconcileCaptureSuspension(waitForStartup: true)
+        return token
+    }
+
+    func selectionDidFinish(token: UUID?, cancelled: Bool) {
+        guard let token, selectionSuspension == token, selectionTiming?.finishedAt == nil else { return }
+        selectionTiming?.finishedAt = DispatchTime.now().uptimeNanoseconds
+        selectionTiming?.cancelled = cancelled
+        diagnostics.event(cancelled ? "selection.cancel" : "selection.complete", ["token": token.uuidString])
+    }
+
+    func resumeAfterSelection(token: UUID?, onFailure: ((Error) -> Void)? = nil) {
+        guard let token, selectionSuspension == token else { return }
+        selectionDidFinish(token: token, cancelled: true)
+        if sessionState == .starting, let configuration = startConfiguration {
+            // A suspended startup has no completed output to restore. Reissue
+            // the same request after its pending capture operation has retired.
+            Task { @MainActor [weak self] in
+                guard let self, self.selectionSuspension == token else { return }
+                do {
+                    try await self.start(screen: configuration.screen, selection: configuration.selection,
+                        initialDockingState: configuration.docking, initialDisplayMode: configuration.displayMode,
+                        mirrorUpdateStyle: configuration.updateStyle, captureTarget: configuration.target,
+                        benchmarkDiagnostics: configuration.benchmarkDiagnostics,
+                        debugCaptureTranscript: configuration.transcript, selectionToken: token)
+                } catch {
+                    if !(error is CancellationError) { onFailure?(error) }
+                }
+            }
+            return
+        }
+        selectionSuspension = nil
+        guard sessionState == .running else { return }
+        mirror?.setSessionReady(true)
+        regionBorder?.setInteractionsEnabled(true)
+        startWindowTrackingIfNeeded()
+        updateWorkspaceVisibility()
+        reconcileCaptureSuspension(revalidateTarget: true)
+    }
+
     private var captureSuspended = false
     private var captureEpoch = 0
     private var captureStreamID: UUID?
@@ -883,40 +1040,99 @@ final class SessionCoordinator {
     func start(
         screen: NSScreen, selection: CGRect,
         initialDockingState: MirrorDockingState? = nil,
+        initialDisplayMode: TranslationDisplayMode? = nil,
         mirrorUpdateStyle: MirrorUpdateStyle = .atomic,
         captureTarget: CaptureTarget = .allContent,
         benchmarkDiagnostics: Bool = false,
-        debugCaptureTranscript: DebugCaptureTextTranscript? = nil
+        debugCaptureTranscript: DebugCaptureTextTranscript? = nil,
+        selectionToken: UUID? = nil
     ) async throws {
-        await stop()
+        if let selectionToken, selectionSuspension != selectionToken { throw CancellationError() }
+        selectionDidFinish(token: selectionSuspension, cancelled: selectionTiming?.cancelled == true)
+        selectionSuspension = nil
+        lifecycleRequest += 1
+        let request = lifecycleRequest
+        startupTiming = StartupTiming(request: request, requestedAt: DispatchTime.now().uptimeNanoseconds)
+        let previous = lifecycleTail
+        let retired = detachSession(preserveDisplay: true, preservingTranscript: debugCaptureTranscript)
+        let configuration = StartConfiguration(screen: screen, selection: selection,
+            docking: initialDockingState, displayMode: initialDisplayMode, updateStyle: mirrorUpdateStyle,
+            target: captureTarget, benchmarkDiagnostics: benchmarkDiagnostics, transcript: debugCaptureTranscript)
+        startConfiguration = configuration
+        sessionState = .starting
         diagnostics.begin()
         self.selection = selection
         self.selectedScreen = screen
+        if let initialDisplayMode {
+            displayMode = initialDisplayMode
+            initialDisplayMode.save()
+        }
         mirrorDockingState = initialDockingState ?? MirrorDockingState.load()
         self.mirrorUpdateStyle = mirrorUpdateStyle
-
-        // A newly selected region with exactly one visible app is scoped to that app.
-        // Explicit targets remain authoritative for benchmark and programmatic starts.
-        let resolvedTarget: CaptureTarget
-        if captureTarget == .allContent {
-            let resolvingGeneration = generation
+        if createsOutputWindow {
+            createOutputWindow()
+            startupTiming?.windowPresentedAt = DispatchTime.now().uptimeNanoseconds
+            mirror?.setSessionReady(false)
+            regionBorder?.setInteractionsEnabled(false)
+            mirror?.showProcessingStatus(.preparing, frameID: 0, origin: .userAction)
+        }
+        // Discovery is independent of the previous stream's teardown. Keep its
+        // result local until the serialized lifecycle accepts this request.
+        let discovery = Task { @MainActor in
+            let result: (CaptureTargetResolution, CaptureStartPreparation?)
+            if captureTarget == .allContent {
+                result = try await self.targetResolver.prepareCapture(for: selection, on: screen)
+            } else {
+                result = (CaptureTargetResolution(target: captureTarget, candidate: captureTarget.application), nil)
+            }
+            if self.lifecycleRequest == request {
+                self.startupTiming?.discoveryFinishedAt = DispatchTime.now().uptimeNanoseconds
+            }
+            return result
+        }
+        let task = Task { @MainActor in
+            await previous?.value
+            await self.finishRetiring(retired)
+            guard self.lifecycleRequest == request else { discovery.cancel(); throw CancellationError() }
+            self.startupTiming?.previousStoppedAt = DispatchTime.now().uptimeNanoseconds
             do {
-                let resolution = try await targetResolver.resolveTarget(for: selection, on: screen)
-                guard generation == resolvingGeneration else { throw CancellationError() }
-                resolvedTarget = resolution.target
-                self.availableApplications = resolution.candidate.map { [$0] } ?? []
+                let (resolution, preparation) = try await discovery.value
+                guard self.lifecycleRequest == request, self.selectionSuspension == nil else { throw CancellationError() }
+                try await self.startSerial(configuration: configuration, resolution: resolution,
+                    preparation: preparation, request: request)
             } catch {
-                if generation == resolvingGeneration, !(error is CancellationError), SessionFailure.make(error, stage: .capture).permission != .screenCapture {
-                    reportFailure(error, stage: .capture, userInitiated: true)
+                // A superseded or selection-suspended request cannot reset the
+                // window/state belonging to its successor or its frozen view.
+                guard self.lifecycleRequest == request, self.selectionSuspension == nil else { throw CancellationError() }
+                if !(error is CancellationError), SessionFailure.make(error, stage: .capture).permission != .screenCapture {
+                    self.reportFailure(error, stage: .capture, userInitiated: true)
+                }
+                let failed = self.detachSession()
+                await self.finishRetiring(failed)
+                if self.lifecycleRequest == request {
+                    self.sessionState = .idle
+                    if !(error is CancellationError) { self.presentStartFailure(error) }
                 }
                 throw error
             }
-        } else {
-            resolvedTarget = captureTarget
-            self.availableApplications = captureTarget.application.map { [$0] } ?? []
         }
-        self.captureTarget = resolvedTarget
-        diagnostics.update(["lastAttemptTargetBundleID":resolvedTarget.application?.bundleIdentifier ?? "all","lastAttemptSelection":String(describing:selection)])
+        lifecycleTail = Task { _ = await task.result }
+        try await task.value
+    }
+
+    private func startSerial(
+        configuration: StartConfiguration, resolution: CaptureTargetResolution,
+        preparation: CaptureStartPreparation?, request: Int
+    ) async throws {
+        self.captureTarget = resolution.target
+        // Once discovery identifies a target, cancellation restores that exact
+        // target rather than resolving whatever happens to overlap it later.
+        startConfiguration = StartConfiguration(screen: configuration.screen, selection: configuration.selection,
+            docking: configuration.docking, displayMode: configuration.displayMode, updateStyle: configuration.updateStyle,
+            target: resolution.target, benchmarkDiagnostics: configuration.benchmarkDiagnostics, transcript: configuration.transcript)
+        self.availableApplications = resolution.candidate.map { [$0] } ?? []
+        if let mirror { updateTargetControl(mirror) }
+        diagnostics.update(["lastAttemptTargetBundleID":captureTarget.application?.bundleIdentifier ?? "all","lastAttemptSelection":String(describing:selection)])
         refreshDiagnosticState()
         generation += 1
         let activeGeneration = generation
@@ -931,33 +1147,44 @@ final class SessionCoordinator {
         lastRealtimeObservationCount = 0
         stabilityEpoch = 0
         lastRefinementEpoch = nil
-        self.benchmarkDiagnostics = benchmarkDiagnostics
+        self.benchmarkDiagnostics = configuration.benchmarkDiagnostics
         initialComparisonStarted = false
         lastRealtimeOCR = .now - .seconds(2)
         lastMotion = .now
-        self.debugCaptureTranscript = debugCaptureTranscript
+        self.debugCaptureTranscript = configuration.transcript
         captureEpoch += 1
 
         do {
-            try await startCaptureStream(on: screen, epoch: captureEpoch)
-            guard generation == activeGeneration else {
+            try await startCaptureStream(on: configuration.screen, epoch: captureEpoch, preparation: preparation)
+            guard generation == activeGeneration, lifecycleRequest == request, selectionSuspension == nil else {
                 throw CancellationError()
             }
-            if createsOutputWindow {
-                createOutputWindow()
-                observeWorkspace()
+            if createsOutputWindow { observeWorkspace() }
+            sessionState = .running
+            startupTiming?.captureStartedAt = DispatchTime.now().uptimeNanoseconds
+            mirror?.setSessionReady(true)
+            regionBorder?.setInteractionsEnabled(true)
+            mirror?.cancelProcessingStatus()
+            if let timing = startupTiming, let shown = timing.windowPresentedAt,
+               let ready = timing.captureStartedAt {
+                let windowMilliseconds = Double(shown - timing.requestedAt) / 1_000_000
+                let captureMilliseconds = Double(ready - timing.requestedAt) / 1_000_000
+                diagnostics.update([
+                    "startupWindowMilliseconds": String(windowMilliseconds),
+                    "startupCaptureMilliseconds": String(captureMilliseconds)
+                ])
+                logger.debug("Session startup window=\(windowMilliseconds)ms capture=\(captureMilliseconds)ms")
             }
             acceptingFrames = true
+            if selectionTiming?.cancelled == true, selectionTiming?.resumedAt == nil {
+                selectionTiming?.resumedAt = DispatchTime.now().uptimeNanoseconds
+            }
             startWindowTrackingIfNeeded()
             updateWorkspaceVisibility()
-        } catch {
-            if !(error is CancellationError), generation == activeGeneration, SessionFailure.make(error, stage: .capture).permission != .screenCapture { reportFailure(error, stage: .capture, userInitiated: true) }
-            await cleanupFailedStart(activeGeneration: activeGeneration)
-            throw error
         }
     }
 
-    private func startCaptureStream(on screen: NSScreen, epoch: Int) async throws {
+    private func startCaptureStream(on screen: NSScreen, epoch: Int, preparation: CaptureStartPreparation? = nil) async throws {
         guard let displayID = Self.displayID(for: screen) else { throw TranslatorError.noDisplay }
         let streamID = UUID()
         captureStreamID = streamID
@@ -973,10 +1200,11 @@ final class SessionCoordinator {
                 }
             }
         }
+        captureNeedsStop = true
         try await capture.start(
             displayID: displayID, screenFrame: screen.frame,
             backingScale: screen.backingScaleFactor, selection: selection,
-            target: captureTarget, policy: capturePolicy
+            target: captureTarget, policy: capturePolicy, preparation: preparation
         ) { [weak self] image, frameID, receivedAt in
             Task { @MainActor [weak self] in
                 guard let self, self.captureEpoch == epoch, self.captureStreamID == streamID else { return }
@@ -1045,7 +1273,7 @@ final class SessionCoordinator {
         if wasSuspended != shouldSuspendCapture { reconcileCaptureSuspension() }
     }
 
-    private func reconcileCaptureSuspension() {
+    private func reconcileCaptureSuspension(waitForStartup: Bool = false, revalidateTarget: Bool = false) {
         captureEpoch += 1
         let epoch = captureEpoch
         acceptingFrames = false
@@ -1053,17 +1281,29 @@ final class SessionCoordinator {
         pendingModeRefresh = false
         invalidateCapturedContent()
         let previous = captureTransition
+        let startup = waitForStartup ? lifecycleTail : nil
+        let selectionToken = selectionSuspension
         captureTransition = Task { @MainActor [weak self] in
             await previous?.value
+            await startup?.value
             guard let self, self.captureEpoch == epoch else { return }
             defer {
                 if self.captureEpoch == epoch { self.captureTransition = nil }
             }
-            await self.capture.stop()
+            await self.stopCaptureIfNeeded()
+            if let selectionToken, self.selectionTiming?.token == selectionToken,
+               self.selectionTiming?.captureStoppedAt == nil {
+                self.selectionTiming?.captureStoppedAt = DispatchTime.now().uptimeNanoseconds
+                self.diagnostics.event("selection.capture.stopped")
+            }
             guard self.captureEpoch == epoch else { return }
             await self.modeTransition?.value
             guard self.captureEpoch == epoch else { return }
             await self.ax.suspendCollection()
+            guard self.captureEpoch == epoch, self.selectionSuspension == nil else { return }
+            if revalidateTarget, let application = self.captureTarget.application {
+                await self.updateTrackedWindowPosition(application: application)
+            }
             guard self.captureEpoch == epoch, !self.shouldSuspendCapture else { return }
             await self.resumeCapture(epoch: epoch)
         }
@@ -1078,11 +1318,16 @@ final class SessionCoordinator {
                 guard captureEpoch == epoch else { return }
                 if revision != contentRevision || policy != capturePolicy {
                     captureStreamID = nil
-                    await capture.stop()
+                    await stopCaptureIfNeeded()
                     continue
                 }
                 captureSuspended = false
+                lastRealtimeOCR = .now - .seconds(2)
                 acceptingFrames = true
+                if selectionTiming?.cancelled == true, selectionTiming?.resumedAt == nil {
+                    selectionTiming?.resumedAt = DispatchTime.now().uptimeNanoseconds
+                    diagnostics.event("selection.resumed")
+                }
                 return
             } catch {
                 guard captureEpoch == epoch else { return }
@@ -1097,15 +1342,32 @@ final class SessionCoordinator {
         }
     }
 
-    private func cleanupFailedStart(activeGeneration: Int) async {
-        // A newer generation owns the coordinator state after it advances the
-        // generation counter. Only the failed start may tear down its own
-        // session; a concurrent stop or newer start performs its own cleanup.
-        guard generation == activeGeneration else { return }
-        await stop()
+    private func presentStartFailure(_ error: Error) {
+        guard SessionFailure.make(error, stage: .capture).permission != .screenCapture else { return }
+        reusableMirror?.presentSession()
+        reusableMirror?.deactivateSession(hide: false)
+        reusableMirror?.setSessionReady(false)
+        reusableMirror?.showProcessingStatus(.failure(SessionFailure.make(error, stage: .capture)),
+            frameID: 0, origin: .userAction)
     }
 
     func stop() async {
+        selectionSuspension = nil
+        lifecycleRequest += 1
+        let request = lifecycleRequest
+        let previous = lifecycleTail
+        let retired = detachSession()
+        let task = Task { @MainActor in
+            await previous?.value
+            await self.finishRetiring(retired)
+            if self.lifecycleRequest == request { self.sessionState = .idle }
+        }
+        lifecycleTail = task
+        await task.value
+    }
+
+    private func detachSession(preserveDisplay: Bool = false, preservingTranscript: DebugCaptureTextTranscript? = nil) -> RetiredSession {
+        sessionState = .stopping
         clearAXSettle()
         diagnostics.stop()
         modeTransitionID += 1
@@ -1116,9 +1378,9 @@ final class SessionCoordinator {
         imageOCRProcessor.reset()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
-        guard !stopping else { return }
         stopping = true
         captureEpoch += 1
+        captureStreamID = nil
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
             self.workspaceObserver = nil
@@ -1130,8 +1392,9 @@ final class SessionCoordinator {
         returningWindowFrame = nil
         overlayOriginalView = false
         captureSuspended = false
-        let pendingCaptureTransition = captureTransition
+        let retired = RetiredSession(captureTransition: captureTransition, modeTransition: modeTransition)
         captureTransition = nil
+        modeTransition = nil
         defer { stopping = false }
         generation += 1
         cancelPrefetch()
@@ -1148,24 +1411,45 @@ final class SessionCoordinator {
         windowTrackingAnchor = nil
         latestFrame = nil
         latestCapturedFrame = nil
+        lastRealtimeLines = []
+        lastRealtimeObservationCount = 0
+        lastAnalyzedFrameID = nil
+        changes.reset()
+        selectionInteractionActive = false
         pendingAutomaticFrame.clear()
         processingFrames = false
         acceptingFrames = false
-        regionBorder?.close()
-        regionBorder = nil
-        let closingMirror = mirror
+        if preserveDisplay {
+            // Reposition the existing border in the same presentation pass.
+            // Hiding and immediately ordering its panels back in can force a
+            // WindowServer transaction wait while the old stream is running.
+            regionBorder?.setInteractionsEnabled(false)
+        } else {
+            regionBorder?.setSessionActive(false)
+            reusableMirror?.deactivateSession()
+        }
         mirror = nil
-        closingMirror?.closeForSessionStop()
         selectedScreen = nil
         captureTarget = .allContent
         availableApplications = []
         paused = false
-        debugCaptureTranscript?.close()
+        if debugCaptureTranscript !== preservingTranscript { debugCaptureTranscript?.close() }
         debugCaptureTranscript = nil
-        await pendingCaptureTransition?.value
-        await capture.stop()
-        await modeTransition?.value
+        startConfiguration = nil
+        return retired
+    }
+
+    private func finishRetiring(_ retired: RetiredSession) async {
+        await retired.captureTransition?.value
+        await stopCaptureIfNeeded()
+        await retired.modeTransition?.value
         await ax.endSession()
+    }
+
+    private func stopCaptureIfNeeded() async {
+        guard captureNeedsStop else { return }
+        await capture.stop()
+        captureNeedsStop = false
     }
 
     func setMirrorUpdateStyle(_ style: MirrorUpdateStyle) async {
@@ -1382,7 +1666,7 @@ final class SessionCoordinator {
 
     var currentRefreshMode: RefreshMode { refreshMode }
     var isPaused: Bool { paused }
-    var isSessionActive: Bool { selectedScreen != nil }
+    var isSessionActive: Bool { sessionState == .starting || sessionState == .running }
     var isMirrorAlwaysOnTop: Bool { MirrorAlwaysOnTop.load() }
     var isMirrorFollowsSelectionSize: Bool { mirrorFollowsSelectionSize }
 
@@ -1392,7 +1676,8 @@ final class SessionCoordinator {
     func showSearch() { mirror?.showSearch(selectQuery: true) }
     func showApplicationCapturePopup() { mirror?.showApplicationCapturePopup() }
     func isTranslationSessionKeyWindow(_ window: NSWindow?) -> Bool {
-        (mirror?.ownsTranslationSessionWindow(window) ?? false)
+        guard sessionState == .running, selectionSuspension == nil else { return false }
+        return (mirror?.ownsTranslationSessionWindow(window) ?? false)
             || (regionBorder?.ownsInteractionWindow(window) ?? false)
     }
     func performTranslationTextShortcut(_ character: String) -> Bool {
@@ -1538,6 +1823,13 @@ final class SessionCoordinator {
             "screenFrame":String(describing:selectedScreen?.frame),"screenScale":String(describing:selectedScreen?.backingScaleFactor),
             "overlaySettings":String(describing:overlaySettings),"tracking":String(targetApplicationTracking),
             "ocrRealtime":String(describing:ocrSettings[.realtime]),"ocrRefinement":String(describing:ocrSettings[.refinement])]
+        if let timing = startupTiming, let data = try? JSONEncoder().encode(timing) {
+            state["startupTiming"] = String(data: data, encoding: .utf8)
+        }
+        if let timing = selectionTiming, let data = try? JSONEncoder().encode(timing) {
+            state["selectionTiming"] = String(data: data, encoding: .utf8)
+        }
+        state["selectionSuspended"] = String(selectionSuspension != nil)
         if let broker=broker as? TranslationBroker {
             state["translationSessionReady"]=String(broker.isReadyForTranslation)
             state["translationPreparationFailed"]=String(broker.preparationError != nil)
@@ -1616,7 +1908,11 @@ final class SessionCoordinator {
 
     private func display(_ original: MirrorFrame) {
         updateWorkspaceVisibility()
-        guard !captureSuspended else { return }
+        guard !captureSuspended, selectionSuspension == nil else { return }
+        if startupTiming?.firstResultAt == nil {
+            startupTiming?.firstResultAt = DispatchTime.now().uptimeNanoseconds
+            diagnostics.event("session.firstResult")
+        }
         if !original.isAXScrollPreview { scrollPreviewFrameID = nil }
         var frame=original
         let id=diagnostics.find(frameID:frame.frameID,generation:generation,revision:contentRevision)
@@ -1630,6 +1926,7 @@ final class SessionCoordinator {
         _ status: MirrorProcessingStatus, frameID: UInt64,
         origin: MirrorStatusOrigin = .automatic
     ) {
+        guard selectionSuspension == nil else { return }
         diagnostics.update(["processingStatus":String(describing:status)])
         diagnostics.event("processing.status",frame:diagnostics.find(frameID:frameID,generation:generation,revision:contentRevision),["status":String(describing:status),"frameID":String(frameID)])
         mirror?.showProcessingStatus(status, frameID: frameID, origin: origin)
@@ -1671,8 +1968,14 @@ final class SessionCoordinator {
         if regionBorder == nil {
             let border = RegionBorderController(
                 selection: selection, screen: selectedScreen,
-                opacity: overlaySettings.regionBorderOpacity
+                opacity: overlaySettings.regionBorderOpacity, initiallyActive: false
             )
+            regionBorder = border
+        }
+        if let border = regionBorder {
+            border.setScreen(selectedScreen)
+            border.setSelection(selection)
+            border.setSessionActive(true)
             border.onChange = { [weak self] rect, screen, change, finished in
                 guard let self else { return }
                 self.handleInteractiveSelectionChange(
@@ -1696,14 +1999,17 @@ final class SessionCoordinator {
             border.setChromeVisible(displayMode == .mirror)
             updateRegionBorderPresentation()
         }
-        let window = TranslationMirrorWindow(
+        let window = reusableMirror ?? TranslationMirrorWindow(
             selection: selection,
             screen: selectedScreen,
             backgroundOpacity: MirrorBackgroundOpacity.load(),
             displayMode: displayMode,
             overlaySettings: overlaySettings,
-            initialDockingState: mirrorDockingState
+            initialDockingState: mirrorDockingState, initiallyVisible: false
         )
+        reusableMirror = window
+        window.prepareForSession(selection: selection, screen: selectedScreen,
+            displayMode: displayMode, overlaySettings: overlaySettings, docking: mirrorDockingState)
         window.onBackgroundOpacityChange = { opacity in
             MirrorBackgroundOpacity.save(opacity)
         }
@@ -1785,6 +2091,18 @@ final class SessionCoordinator {
         window.setPaused(paused)
         updateTargetControl(window)
         mirror = window
+        let request = startupTiming?.request
+        window.onFirstSessionDraw = { [weak self] in
+            guard let self, self.startupTiming?.request == request else { return }
+            let now = DispatchTime.now().uptimeNanoseconds
+            self.startupTiming?.firstDrawAt = now
+            if let timing = self.startupTiming {
+                self.diagnostics.event("session.window.firstDraw", [
+                    "elapsedMilliseconds": String(Double(now - timing.requestedAt) / 1_000_000)
+                ])
+            }
+        }
+        window.presentSession()
         // The window is created after the border's initial presentation
         // update, so push the current border color onto it now.
         updateRegionBorderPresentation()
@@ -1798,6 +2116,7 @@ final class SessionCoordinator {
         rect: CGRect, screen: NSScreen, change: RegionBorderController.Change,
         finished: Bool, synchronizeBorder: Bool
     ) {
+        guard selectionSuspension == nil, sessionState == .running else { return }
         if !selectionInteractionActive {
             selectionInteractionActive = true
             windowTrackingTask?.cancel()
@@ -1929,6 +2248,7 @@ final class SessionCoordinator {
     }
 
     private func startWindowTrackingIfNeeded() {
+        guard selectionSuspension == nil else { return }
         windowTrackingTask?.cancel()
         windowTrackingTask = nil
         guard case .application(let application) = captureTarget else {
@@ -1997,14 +2317,14 @@ final class SessionCoordinator {
 
     private func updateTrackedWindowPosition(application: CaptureApplication) async {
         updateWorkspaceVisibility()
-        guard !outsideActiveSpace,
+        guard selectionSuspension == nil, !outsideActiveSpace,
               case .application = captureTarget,
               application.processID == captureTarget.application?.processID else {
             return
         }
         guard let runningApplication = NSRunningApplication(processIdentifier: application.processID),
               !runningApplication.isTerminated else {
-            await releaseApplicationTarget()
+            await waitForTerminatedTarget()
             return
         }
         guard let anchor = windowTrackingAnchor else { return }
@@ -2037,7 +2357,7 @@ final class SessionCoordinator {
     }
 
     private func applyTrackedWindowFrame(_ windowFrame: CGRect) async {
-        guard var anchor = windowTrackingAnchor,
+        guard selectionSuspension == nil, var anchor = windowTrackingAnchor,
               let selectedScreen,
               let selectedDisplayID = Self.displayID(for: selectedScreen) else { return }
         let insets = anchor.insets
@@ -2110,12 +2430,14 @@ final class SessionCoordinator {
         return isOnscreen ? .visible(currentFrame) : .unavailable
     }
 
-    private func releaseApplicationTarget() async {
+    private func waitForTerminatedTarget() async {
         guard case .application = captureTarget else { return }
         windowTrackingTask?.cancel()
         windowTrackingTask = nil
-        windowTrackingAnchor = nil
-        await setApplicationCapture(nil)
+        // Keep the explicit target when its process disappears. Falling back
+        // to all-content capture could capture unrelated windows on recovery.
+        setWaitingForTargetWindow(true)
+        mirror?.setWindowTrackingWaiting(true)
     }
 
     private func refreshApplicationList() async {
@@ -2174,7 +2496,11 @@ final class SessionCoordinator {
 
     private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64) {
         updateWorkspaceVisibility()
-        guard acceptingFrames, !captureSuspended else { return }
+        guard acceptingFrames, !captureSuspended, selectionSuspension == nil else { return }
+        if startupTiming?.firstFrameAt == nil {
+            startupTiming?.firstFrameAt = DispatchTime.now().uptimeNanoseconds
+            diagnostics.event("session.firstFrame")
+        }
         let received = FrameEnvelope(image: image, id: frameID, receivedAt: receivedAt)
         latestCapturedFrame = received
         diagnostics.event("capture.received", ["frameID":String(frameID),"receivedAt":String(receivedAt),"width":String(image.width),"height":String(image.height)])

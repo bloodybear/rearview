@@ -96,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var accessibilityPermissionWindow: ScreenCapturePermissionWindowController?
     private var awaitsScreenCaptureConfirmation = false
     private var whatsNewWindow: WhatsNewWindow?
+    private var outputPrewarmTask: Task<Void, Never>?
     private let appVersion: String?
     private let accessibilityTrusted: () -> Bool
     private var permissionCheckTask: Task<Void, Never>?
@@ -195,6 +196,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installStatusItem()
         installHotKey()
         installLocalShortcutMonitor()
+        outputPrewarmTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { return }
+                if self.coordinator.isSessionActive { return }
+                guard !self.selector.isSelecting,
+                      self.whatsNewWindow?.window?.isVisible != true,
+                      self.permissionIntroductionWindow?.window?.isVisible != true,
+                      self.permissionRecoveryWindow?.window?.isVisible != true,
+                      NSApp.modalWindow == nil else { continue }
+                self.coordinator.prewarmOutputWindows()
+                return
+            }
+        }
 #if LST_EXCLUDE_DEBUG_FEATURES
         showWhatsNew(preview: false)
         appUpdater.startIfConfigured()
@@ -273,6 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
 
     func applicationWillTerminate(_ notification: Notification) {
+        outputPrewarmTask?.cancel()
+        coordinator.disposeOutputWindows()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let immediateTranslationHotKeyRef { UnregisterEventHotKey(immediateTranslationHotKeyRef) }
         if let mirrorActivationHotKeyRef { UnregisterEventHotKey(mirrorActivationHotKeyRef) }
@@ -798,6 +815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func beginSelection() {
+        guard !selector.isSelecting else { return }
         guard screenCapturePermissionGranted else {
             presentCurrentPermissionGate()
             return
@@ -814,18 +832,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the region border opacity setting.
         let presentationState: RegionBorderController.PresentationState =
             RefreshMode.load() == .manual ? .manual : .automatic
+        var suspensionToken: UUID?
         self.selector.select(
             displayMode: TranslationDisplayMode.load(),
             dockingShortcuts: dockingShortcuts,
             displayModeShortcut: displayModeShortcut,
             presentationState: presentationState,
-            regionBorderOpacity: RegionBorderOpacity.load()
+            regionBorderOpacity: RegionBorderOpacity.load(),
+            willBegin: { suspensionToken = self.coordinator.suspendForSelection() }
         ) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let selectionResult):
-                self.startSession(selectionResult)
+                self.coordinator.selectionDidFinish(token: suspensionToken, cancelled: false)
+                self.startSession(selectionResult, selectionToken: suspensionToken)
             case .failure(let error):
+                self.coordinator.resumeAfterSelection(token: suspensionToken) { [weak self] error in
+                    if self?.isScreenCapturePermissionError(error) == true { self?.show(error: error) }
+                }
                 if !(error is CancellationError) { self.show(error: error) }
             }
         }
@@ -833,26 +857,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startSession(
         _ selectionResult: ScreenSelectionResult,
+        selectionToken: UUID? = nil,
         debugCaptureTranscript: DebugCaptureTextTranscript? = nil,
         onComplete: ((Error?) -> Void)? = nil
     ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.coordinator.stop()
-            // Start in the display mode the user settled on during selection
-            // (also persists it for the next session).
-            self.coordinator.setDisplayMode(
-                selectionResult.displayMode,
-                focusBehavior: .preserveKeyWindow
-            )
+            // The coordinator presents immediately and serializes capture retirement
+            // separately, so a slow stop cannot hold up the new surface.
             do {
                 try await self.coordinator.start(
                     screen: selectionResult.screen,
                     selection: selectionResult.selection,
                     initialDockingState: selectionResult.initialDockingState,
+                    initialDisplayMode: selectionResult.displayMode,
                     mirrorUpdateStyle: self.mirrorUpdateStyle,
                     captureTarget: selectionResult.application.map(CaptureTarget.application) ?? .allContent,
-                    debugCaptureTranscript: debugCaptureTranscript
+                    debugCaptureTranscript: debugCaptureTranscript, selectionToken: selectionToken
                 )
                 onComplete?(nil)
             } catch {

@@ -99,8 +99,16 @@ final class CaptureApplicationPicker {
         return resolveCaptureTarget(windows: result.windows, intersecting: result.selection)
     }
 
+    func prepareCapture(for selection: CGRect, on screen: NSScreen) async throws
+        -> (CaptureTargetResolution, CaptureStartPreparation?) {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let result = try await visibleWindows(for: selection, on: screen, content: content)
+        return (resolveCaptureTarget(windows: result.windows, intersecting: result.selection),
+                CaptureStartPreparation(content: content))
+    }
+
     private func visibleWindows(
-        for selection: CGRect, on screen: NSScreen
+        for selection: CGRect, on screen: NSScreen, content preparedContent: SCShareableContent? = nil
     ) async throws -> (windows: [(application: CaptureApplication, frame: CGRect)], selection: CGRect) {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
             throw TranslatorError.noDisplay
@@ -109,7 +117,9 @@ final class CaptureApplicationPicker {
         let selectionInCaptureCoordinates = screenCaptureRect(
             for: selection, screenFrame: screen.frame, displayBounds: CGDisplayBounds(displayID)
         )
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content: SCShareableContent
+        if let preparedContent { content = preparedContent }
+        else { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) }
         let orderedWindowIDs = frontToBackWindowIDs()
         let order = Dictionary(uniqueKeysWithValues: orderedWindowIDs.enumerated().map { ($1, $0) })
         let ownPID = getpid()

@@ -53,9 +53,20 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func start(displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget = .allContent, policy: CapturePolicy,
         onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void) async throws {
+        try await start(displayID: displayID, screenFrame: screenFrame,
+            backingScale: backingScale, selection: selection, target: target,
+            policy: policy, preparation: nil, onFrame: onFrame)
+    }
+
+    func start(displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
+        selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
+        preparation: CaptureStartPreparation?,
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void) async throws {
         recovery.begin()
         try await operations.run { [self] in
-            try await startSerial(displayID: displayID, screenFrame: screenFrame, backingScale: backingScale, selection: selection, target: target, policy: policy, onFrame: onFrame)
+            try await startSerial(displayID: displayID, screenFrame: screenFrame,
+                backingScale: backingScale, selection: selection, target: target,
+                policy: policy, preparation: preparation, onFrame: onFrame)
         }
     }
 
@@ -66,6 +77,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         selection: CGRect,
         target: CaptureTarget = .allContent,
         policy: CapturePolicy,
+        preparation: CaptureStartPreparation? = nil,
         onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
     ) async throws {
         if screenObserver == nil {
@@ -77,7 +89,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.onFrame = onFrame
         currentPolicy = policy
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let content: SCShareableContent
+            if let preparation { content = preparation.content }
+            else { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw TranslatorError.noDisplay
             }

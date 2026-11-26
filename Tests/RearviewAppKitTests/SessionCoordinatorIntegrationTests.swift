@@ -44,7 +44,9 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     private(set) var stopCount = 0
     private(set) var startedSelection: CGRect?
     private(set) var startedTarget: CaptureTarget?
-    let startError: Error?
+    var startGate: TestGate?
+    var stopGate: TestGate?
+    var startError: Error?
     let stillImage: CGImage?
     private var onFrame: (@Sendable (CGImage, UInt64, UInt64) -> Void)?
 
@@ -59,6 +61,7 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
         onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
     ) async throws {
         startCount += 1
+        if let startGate { await startGate.wait() }
         startedSelection = selection
         startedTarget = target
         if let startError { throw startError }
@@ -76,6 +79,7 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
 
     func stop() async {
         stopCount += 1
+        if let stopGate { await stopGate.wait() }
         onFrame = nil
     }
 
@@ -90,12 +94,20 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
 
 @MainActor
 private final class TestTargetResolver: SessionTargetResolver {
+    var error: Error?
+    var gate: TestGate?
+    private(set) var calls = 0
+    var resolution = CaptureTargetResolution(target: .allContent, candidate: nil)
+
     func applications(for selection: CGRect, on screen: NSScreen) async throws -> [CaptureApplication] {
         []
     }
 
     func resolveTarget(for selection: CGRect, on screen: NSScreen) async throws -> CaptureTargetResolution {
-        CaptureTargetResolution(target: .allContent, candidate: nil)
+        calls += 1
+        if let gate { await gate.wait() }
+        if let error { throw error }
+        return resolution
     }
 }
 
@@ -273,6 +285,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         for coordinator in coordinatorsUnderTest.reversed() {
             await coordinator.stop()
         }
+        for coordinator in coordinatorsUnderTest { coordinator.disposeOutputWindows() }
         coordinatorsUnderTest.removeAll()
         try await super.tearDown()
     }
@@ -996,8 +1009,9 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         coordinatorsUnderTest.append(coordinator)
         let (screen,selection)=try makeScreenAndSelection()
         await coordinator.setTextExtractionMode(.ax)
+        // Keep the injected target alive while the real target-liveness timer runs.
         try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
-            CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
+            CaptureApplication(processID:ProcessInfo.processInfo.processIdentifier,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
         await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 100))
         coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
         let first=expectation(description:"image result"),latest=expectation(description:"new image result")
@@ -1159,9 +1173,8 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
         XCTAssertFalse(coordinator.isSessionActive)
         XCTAssertEqual(capture.startCount, 1)
-        // start() stops the previous generation first, then cleanupFailedStart
-        // stops the failed generation as well.
-        XCTAssertEqual(capture.stopCount, 2)
+        // No empty-stream stop is needed; only the failed capture is retired.
+        XCTAssertEqual(capture.stopCount, 1)
         XCTAssertTrue(output.frames.isEmpty)
         let diagnostic=coordinator.diagnosticSnapshot()
         XCTAssertTrue(diagnostic.frames.isEmpty)
@@ -1497,6 +1510,541 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         coordinatorsUnderTest.append(coordinator)
         coordinator.setRefreshMode(.automatic)
         coordinator.setPaused(false)
+        return coordinator
+    }
+
+    func testPrewarmedWindowsAreHiddenAndReusedAcrossSessionReplacement() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        coordinator.prewarmOutputWindows()
+        let window = try XCTUnwrap(coordinator.reusableMirror)
+        let count = NSApp.windows.count
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(window.sessionPresentationActive)
+        XCTAssertFalse(coordinator.isSessionActive)
+        XCTAssertEqual(capture.startCount, 0)
+        coordinator.prewarmOutputWindows()
+        XCTAssertEqual(NSApp.windows.count, count)
+        try await coordinator.start(screen: screen, selection: selection)
+        XCTAssertTrue(coordinator.reusableMirror === window)
+        await coordinator.stop()
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(window.sessionPresentationActive)
+        try await coordinator.start(screen: screen, selection: selection.offsetBy(dx: 25, dy: 25))
+        XCTAssertTrue(coordinator.reusableMirror === window)
+        try await coordinator.start(screen: screen, selection: selection)
+        XCTAssertTrue(coordinator.reusableMirror === window)
+        XCTAssertEqual(coordinator.sessionState, .running)
+        XCTAssertEqual(capture.startCount, 3)
+        let windowCount = NSApp.windows.count
+        for index in 0..<10 {
+            await coordinator.stop()
+            try await coordinator.start(screen: screen,
+                selection: selection.offsetBy(dx: CGFloat(index), dy: 0),
+                initialDisplayMode: index.isMultiple(of: 2) ? .mirror : .overlay)
+            XCTAssertTrue(coordinator.reusableMirror === window)
+        }
+        XCTAssertEqual(NSApp.windows.count, windowCount)
+    }
+
+    func testWindowIsPresentedBeforeCaptureCompletesAndCloseCancelsStart() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let gate = TestGate()
+        capture.startGate = gate
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let starting = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        let window = try XCTUnwrap(coordinator.reusableMirror)
+        XCTAssertTrue(window.sessionPresentationActive)
+        XCTAssertNotNil(coordinator.startupTiming?.windowPresentedAt)
+        XCTAssertNil(coordinator.startupTiming?.captureStartedAt)
+        XCTAssertEqual(coordinator.sessionState, .starting)
+        window.close()
+        // The close callback enqueues stop on the main actor.
+        for _ in 0..<10 { await Task.yield() }
+        await gate.release()
+        do { try await starting.value; XCTFail("Closed startup must be cancelled") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        await coordinator.stop()
+        XCTAssertFalse(coordinator.isSessionActive)
+        XCTAssertFalse(window.sessionPresentationActive)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testNewestStartWinsWhenCapturePreparationIsInFlight() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let gate = TestGate()
+        capture.startGate = gate
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let first = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        let secondSelection = selection.offsetBy(dx: 40, dy: 15)
+        let second = Task { try await coordinator.start(screen: screen, selection: secondSelection) }
+        for _ in 0..<10 { await Task.yield() }
+        await gate.release()
+        do { try await first.value; XCTFail("Superseded startup must be cancelled") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        try await second.value
+        XCTAssertEqual(capture.startedSelection, secondSelection)
+        XCTAssertEqual(coordinator.sessionState, .running)
+    }
+
+    func testFailedStartLeavesErrorSurfaceInactiveAndAllowsRetry() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(startError: TestSessionError.captureStart)
+        let coordinator = makeWindowCoordinator(capture: capture)
+        do { try await coordinator.start(screen: screen, selection: selection, initialDisplayMode: .mirror); XCTFail("Expected failure") }
+        catch { XCTAssertTrue(error is TestSessionError) }
+        XCTAssertEqual(coordinator.sessionState, .idle)
+        XCTAssertFalse(coordinator.isSessionActive)
+        XCTAssertFalse(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
+        XCTAssertTrue(try XCTUnwrap(coordinator.reusableMirror).sessionSurfaceIsOnActiveSpace)
+        let window = coordinator.reusableMirror
+        // A failed startup has no active session to recover automatically.
+        // Keep its explanation visible beyond the normal transient-error timeout.
+        try await Task.sleep(for: .milliseconds(5300))
+        func visibleLabels(_ view: NSView) -> [String] {
+            guard !view.isHiddenOrHasHiddenAncestor else { return [] }
+            return (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(visibleLabels)
+        }
+        let errorMessage = SessionFailure.make(TestSessionError.captureStart, stage: .capture).message
+        XCTAssertTrue(try XCTUnwrap(window?.contentView).subviews.flatMap(visibleLabels).contains(errorMessage))
+        capture.startError = nil
+        try await coordinator.start(screen: screen, selection: selection)
+        XCTAssertTrue(coordinator.reusableMirror === window)
+        XCTAssertEqual(coordinator.sessionState, .running)
+        await coordinator.stop()
+        XCTAssertFalse(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
+    }
+
+    func testReplacementKeepsWindowVisibleWhileOldCaptureStopsAndClearsOutput() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        try await coordinator.start(screen: screen, selection: selection, initialDisplayMode: .mirror)
+        let window = try XCTUnwrap(coordinator.reusableMirror)
+        window.display(MirrorFrame(image: makeImage(gray: 80), translatedItems: [], frameID: 123))
+        func translationViews(_ view: NSView) -> [NativeTranslationMirrorView] {
+            (view as? NativeTranslationMirrorView).map { [$0] } ?? view.subviews.flatMap(translationViews)
+        }
+        let view = try XCTUnwrap(window.contentView.flatMap { translationViews($0).first })
+        XCTAssertNotNil(view.frameSnapshot)
+        let gate = TestGate()
+        capture.stopGate = gate
+        let replacement = Task { try await coordinator.start(screen: screen,
+            selection: selection.offsetBy(dx: 30, dy: 20), initialDisplayMode: .mirror) }
+        await gate.waitUntilStarted()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(window.sessionPresentationActive)
+        XCTAssertNotNil(coordinator.startupTiming?.windowPresentedAt)
+        XCTAssertNil(coordinator.startupTiming?.captureStartedAt)
+        XCTAssertNil(view.frameSnapshot)
+        await gate.release()
+        try await replacement.value
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(window.sessionPresentationActive)
+        XCTAssertNil(view.frameSnapshot)
+    }
+
+    func testTargetResolutionFailureCleansUpAndRetryReusesTheWindow() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let resolver = TestTargetResolver()
+        resolver.error = TestSessionError.captureStart
+        let coordinator = makeWindowCoordinator(capture: capture, resolver: resolver)
+        do {
+            try await coordinator.start(screen: screen, selection: selection)
+            XCTFail("Expected target resolution failure")
+        } catch {
+            XCTAssertTrue(error is TestSessionError)
+        }
+        let window = try XCTUnwrap(coordinator.reusableMirror)
+        XCTAssertEqual(capture.startCount, 0)
+        XCTAssertFalse(coordinator.isSessionActive)
+        XCTAssertFalse(window.sessionPresentationActive)
+        resolver.error = nil
+        try await coordinator.start(screen: screen, selection: selection)
+        XCTAssertTrue(coordinator.reusableMirror === window)
+        XCTAssertEqual(capture.startCount, 1)
+    }
+
+    func testStopWhileResolvingTargetNeverStartsCapture() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let resolver = TestTargetResolver()
+        let gate = TestGate()
+        resolver.gate = gate
+        let coordinator = makeWindowCoordinator(capture: capture, resolver: resolver)
+        let starting = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        XCTAssertTrue(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
+        XCTAssertEqual(capture.startCount, 0)
+        let stopping = Task { await coordinator.stop() }
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
+        await gate.release()
+        do {
+            try await starting.value
+            XCTFail("Stopped target resolution must be cancelled")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        await stopping.value
+        XCTAssertEqual(capture.startCount, 0)
+        XCTAssertEqual(coordinator.sessionState, .idle)
+    }
+
+    private func waitFor(_ condition: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(condition(), file: file, line: line)
+    }
+
+    func testSelectionSuspendsImmediatelyKeepsResultsAndResumesWithoutDuplicateStop() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let previousMode = TranslationDisplayMode.load()
+        defer { previousMode.save() }
+        for mode in [TranslationDisplayMode.mirror, .overlay] {
+            let capture = TestCaptureProvider()
+            let coordinator = makeWindowCoordinator(capture: capture)
+            try await coordinator.start(screen: screen, selection: selection, initialDisplayMode: mode)
+            let window = try XCTUnwrap(coordinator.reusableMirror)
+            window.display(MirrorFrame(image: makeImage(gray: 80), translatedItems: [], frameID: 123))
+            let frame = window.frame
+            func views(_ root: NSView) -> [NativeTranslationMirrorView] {
+                (root as? NativeTranslationMirrorView).map { [$0] } ?? root.subviews.flatMap(views)
+            }
+            let view = try XCTUnwrap(window.contentView.flatMap { views($0).first })
+            let snapshot = view.frameSnapshot
+            let gate = TestGate()
+            capture.stopGate = gate
+            let token = try XCTUnwrap(coordinator.suspendForSelection())
+            XCTAssertNil(coordinator.suspendForSelection())
+            XCTAssertTrue(coordinator.isSessionSuspendedForSelection)
+            // A mouse-up queued by an older border/overlay drag must not
+            // move the frozen session after the picker has taken over.
+            let frozenSelection = coordinator.diagnosticSnapshot().state["selection"]
+            window.onOverlaySelectionDrag?(selection.offsetBy(dx: 80, dy: 40), screen, .move(delta: CGPoint(x: 80, y: 40)), true)
+            XCTAssertEqual(coordinator.diagnosticSnapshot().state["selection"], frozenSelection)
+            XCTAssertEqual(window.frame, frame)
+            XCTAssertEqual(view.frameSnapshot?.frameID, snapshot?.frameID)
+            await gate.waitUntilStarted()
+            coordinator.resumeAfterSelection(token: token)
+            XCTAssertFalse(coordinator.isSessionSuspendedForSelection)
+            XCTAssertEqual(capture.startCount, 1)
+            await gate.release()
+            try await waitFor { capture.startCount == 2 }
+            XCTAssertEqual(capture.stopCount, 1)
+            XCTAssertEqual(capture.startedSelection, selection)
+            XCTAssertTrue(coordinator.reusableMirror === window)
+            XCTAssertEqual(view.frameSnapshot?.frameID, snapshot?.frameID)
+            await coordinator.stop()
+        }
+    }
+
+    func testSelectionCancellationPreservesRefreshPauseAndApplicationTarget() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let previousRefresh = RefreshMode.load()
+        defer { previousRefresh.save() }
+        let target = CaptureTarget.application(.init(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "test.app", name: "Test App"))
+        for mode in [RefreshMode.automatic, .manual] {
+            for paused in [false, true] {
+                let capture = TestCaptureProvider(), output = TestOutputSink()
+                let coordinator = SessionCoordinator(broker: TestTranslationProvider(translations: [:]),
+                    capture: capture, targetResolver: TestTargetResolver(),
+                    ocr: TestOCRProvider(batch: makeBatch(lines: [])), outputSink: output, createsOutputWindow: false)
+                coordinatorsUnderTest.append(coordinator)
+                try await coordinator.start(screen: screen, selection: selection, captureTarget: target)
+                coordinator.setRefreshMode(mode)
+                coordinator.setPaused(paused)
+                let token = try XCTUnwrap(coordinator.suspendForSelection())
+                try await waitFor { coordinator.selectionTiming?.captureStoppedAt != nil }
+                coordinator.resumeAfterSelection(token: token)
+                try await waitFor { coordinator.selectionTiming?.resumedAt != nil }
+                XCTAssertEqual(coordinator.currentRefreshMode, mode)
+                XCTAssertEqual(coordinator.isPaused, paused)
+                XCTAssertEqual(capture.startedTarget, target)
+                XCTAssertEqual(capture.startedSelection, selection)
+                XCTAssertTrue(output.frames.isEmpty)
+                await coordinator.stop()
+            }
+        }
+    }
+
+    func testSelectionDiscardsLateTranslationAndFramesUntilResume() async throws {
+        let gate = TestGate(), capture = TestCaptureProvider(), output = TestOutputSink()
+        let coordinator = try await makeCoordinator(capture: capture,
+            ocr: TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")])),
+            translator: TestTranslationProvider(translations: ["設定": "설정"], gate: gate), output: output)
+        capture.emit(makeImage(gray: 60), frameID: 1)
+        await gate.waitUntilStarted()
+        let count = output.frames.count
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        capture.emit(makeImage(gray: 70), frameID: 2)
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(output.frames.count, count)
+        coordinator.resumeAfterSelection(token: token)
+        try await waitFor { coordinator.selectionTiming?.resumedAt != nil }
+        let displayed = expectation(description: "New frame after cancellation")
+        output.onDisplay = { if $0.frameID == 3 { displayed.fulfill() } }
+        capture.emit(makeImage(gray: 90), frameID: 3)
+        await fulfillment(of: [displayed], timeout: 3)
+    }
+
+    func testReplacementPresentsAndDiscoversTargetWhileOldCaptureIsStopping() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), resolver = TestTargetResolver()
+        let coordinator = makeWindowCoordinator(capture: capture, resolver: resolver)
+        try await coordinator.start(screen: screen, selection: selection)
+        let gate = TestGate()
+        capture.stopGate = gate
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        await gate.waitUntilStarted()
+        let replacement = Task { try await coordinator.start(screen: screen,
+            selection: selection.offsetBy(dx: 30, dy: 20), selectionToken: token) }
+        try await waitFor { resolver.calls == 2 }
+        XCTAssertNotNil(coordinator.startupTiming?.windowPresentedAt)
+        XCTAssertNil(coordinator.startupTiming?.captureStartedAt)
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertTrue(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
+        await gate.release()
+        try await replacement.value
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(capture.startCount, 2)
+        XCTAssertLessThan(try XCTUnwrap(coordinator.startupTiming?.windowPresentedAt),
+                          try XCTUnwrap(coordinator.startupTiming?.previousStoppedAt))
+    }
+
+    func testSelectionDuringPendingCaptureCanCancelAndRestoreStartup() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), gate = TestGate()
+        capture.startGate = gate
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let starting = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        coordinator.resumeAfterSelection(token: token)
+        await gate.release()
+        do { try await starting.value; XCTFail("Suspended startup must be cancelled") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        try await waitFor { coordinator.sessionState == .running }
+        XCTAssertEqual(capture.startCount, 2)
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(capture.startedSelection, selection)
+    }
+
+    func testCancellationDuringStartupPreservesTheAlreadyResolvedTarget() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), resolver = TestTargetResolver(), gate = TestGate()
+        let app = CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "test.app", name: "Test App")
+        resolver.resolution = CaptureTargetResolution(target: .application(app), candidate: app)
+        capture.startGate = gate
+        let coordinator = makeWindowCoordinator(capture: capture, resolver: resolver)
+        let starting = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        resolver.resolution = CaptureTargetResolution(target: .allContent, candidate: nil)
+        coordinator.resumeAfterSelection(token: token)
+        await gate.release()
+        do { try await starting.value; XCTFail("Suspended startup must be cancelled") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        try await waitFor { coordinator.sessionState == .running }
+        XCTAssertEqual(capture.startedTarget, .application(app))
+        XCTAssertEqual(resolver.calls, 1)
+    }
+
+    func testSelectionDuringPendingDiscoveryCanBeReplaced() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), resolver = TestTargetResolver(), gate = TestGate()
+        resolver.gate = gate
+        let coordinator = makeWindowCoordinator(capture: capture, resolver: resolver)
+        let starting = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        resolver.gate = nil
+        let replacement = Task { try await coordinator.start(screen: screen,
+            selection: selection.offsetBy(dx: 35, dy: 10), selectionToken: token) }
+        await gate.release()
+        do { try await starting.value; XCTFail("Superseded discovery must be cancelled") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        try await replacement.value
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertEqual(capture.startedSelection, selection.offsetBy(dx: 35, dy: 10))
+    }
+
+    func testStopInvalidatesSelectionCancellationAndCompletion() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        try await coordinator.start(screen: screen, selection: selection)
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        await coordinator.stop()
+        coordinator.resumeAfterSelection(token: token)
+        do {
+            try await coordinator.start(screen: screen, selection: selection, selectionToken: token)
+            XCTFail("A closed session must reject its stale selection")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertEqual(coordinator.sessionState, .idle)
+    }
+
+    func testStaleSelectionCancellationDoesNotResumeNewerSelection() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        try await coordinator.start(screen: screen, selection: selection)
+        let first = try XCTUnwrap(coordinator.suspendForSelection())
+        coordinator.resumeAfterSelection(token: first)
+        let second = try XCTUnwrap(coordinator.suspendForSelection())
+        coordinator.resumeAfterSelection(token: first)
+        XCTAssertTrue(coordinator.isSessionSuspendedForSelection)
+        try await waitFor { coordinator.selectionTiming?.captureStoppedAt != nil }
+        XCTAssertEqual(capture.startCount, 1)
+        coordinator.resumeAfterSelection(token: second)
+        try await waitFor { capture.startCount == 2 }
+    }
+
+    func testSelectionCancellationDoesNotLiftOtherSuspensionReasons() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = SessionCoordinator(broker: TestTranslationProvider(translations: [:]),
+            capture: capture, targetResolver: TestTargetResolver(), createsOutputWindow: false)
+        coordinatorsUnderTest.append(coordinator)
+        try await coordinator.start(screen: screen, selection: selection)
+        coordinator.setOutsideActiveSpace(true)
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        coordinator.resumeAfterSelection(token: token)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(capture.startCount, 1)
+        coordinator.setOutsideActiveSpace(false)
+        try await waitFor { capture.startCount == 2 }
+    }
+
+    func testSelectionControllerCallsSuspensionOnlyWhenAccepted() throws {
+        _ = try makeScreenAndSelection()
+        let selector = ScreenSelectionController(targetResolver: TestTargetResolver())
+        defer { selector.cancel() }
+        var begins = 0, completions = 0
+        func select() -> Bool {
+            selector.select(displayMode: .mirror, dockingShortcuts: [:], displayModeShortcut: nil,
+                presentationState: .automatic, regionBorderOpacity: 1,
+                willBegin: { begins += 1 }) { _ in completions += 1 }
+        }
+        XCTAssertTrue(select())
+        XCTAssertFalse(select())
+        XCTAssertEqual(begins, 1)
+        selector.cancel()
+        selector.cancel()
+        XCTAssertEqual(completions, 1)
+    }
+
+    func testSelectionDiscardsLateAXAndResumesSameBoundTarget() async throws {
+        let gate = TestGate(), ax = TestAXProvider(gate: gate)
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let coordinator = SessionCoordinator(broker: TestTranslationProvider(translations: [:]), capture: capture,
+            targetResolver: TestTargetResolver(), ocr: TestOCRProvider(batch: makeBatch(lines: [])),
+            ax: ax, outputSink: output, createsOutputWindow: false, translatesAXParagraphs: false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen, selection) = try makeScreenAndSelection()
+        let target = CaptureTarget.application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame))
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen: screen, selection: selection, captureTarget: target)
+        coordinator.setRefreshMode(.automatic)
+        coordinator.setPaused(false)
+        capture.emit(makeImage(gray: 40), frameID: 1)
+        await gate.waitUntilStarted()
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(coordinator.latestAXSnapshot)
+        coordinator.resumeAfterSelection(token: token)
+        try await waitFor { coordinator.selectionTiming?.resumedAt != nil }
+        let done = expectation(description: "AX resumes on new frame")
+        coordinator.onAXExtraction = { _, _, id in if id == 2 { done.fulfill() } }
+        capture.emit(makeImage(gray: 50), frameID: 2)
+        await fulfillment(of: [done], timeout: 2)
+        XCTAssertEqual(capture.startedTarget, target)
+    }
+
+    func testSelectionCancellationPreservesOriginalViewSuspension() async throws {
+        let capture = TestCaptureProvider()
+        let coordinator = try await makeCoordinator(capture: capture, ocr: TestOCRProvider(batch: makeBatch(lines: [])),
+            translator: TestTranslationProvider(translations: [:]), output: TestOutputSink())
+        let previousMode = TranslationDisplayMode.load()
+        defer { previousMode.save() }
+        coordinator.setDisplayMode(.overlay)
+        coordinator.toggleOverlayOriginalView()
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        coordinator.resumeAfterSelection(token: token)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(coordinator.overlayOriginalView)
+        XCTAssertEqual(capture.startCount, 1)
+        coordinator.toggleOverlayOriginalView()
+        try await waitFor { capture.startCount == 2 }
+    }
+
+    func testUnavailableTargetOnCancellationNeverFallsBackToAllContent() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let target = CaptureTarget.application(.init(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "test.app", name: "Test App"))
+        try await coordinator.start(screen: screen, selection: selection, captureTarget: target)
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        try await waitFor { coordinator.selectionTiming?.captureStoppedAt != nil }
+        capture.startError = TranslatorError.captureApplicationUnavailable("Test App")
+        let failure = expectation(description: "Resume failure is retained in result surface")
+        coordinator.onFailure = { _ in failure.fulfill() }
+        coordinator.resumeAfterSelection(token: token)
+        await fulfillment(of: [failure], timeout: 2)
+        XCTAssertEqual(capture.startedTarget, target)
+        XCTAssertEqual(capture.startCount, 2)
+        capture.startError = nil
+    }
+
+    func testTerminatedTargetOnCancellationRemainsScopedWithoutRestartingCapture() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let target = CaptureTarget.application(.init(processID: Int32.max,
+            bundleIdentifier: "test.terminated", name: "Terminated App"))
+        try await coordinator.start(screen: screen, selection: selection, captureTarget: target)
+        let token = try XCTUnwrap(coordinator.suspendForSelection())
+        try await waitFor { coordinator.selectionTiming?.captureStoppedAt != nil }
+        coordinator.resumeAfterSelection(token: token)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertEqual(coordinator.diagnosticSnapshot().state["targetBundleID"], "test.terminated")
+        XCTAssertEqual(coordinator.diagnosticSnapshot().state["acceptingFrames"], "false")
+        XCTAssertTrue(coordinator.isSessionActive)
+    }
+
+    func testSelectionWithNoSessionLeavesIdleAndStartsNoCapture() async throws {
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        coordinator.prewarmOutputWindows()
+        XCTAssertNil(coordinator.suspendForSelection())
+        coordinator.resumeAfterSelection(token: nil)
+        XCTAssertEqual(coordinator.sessionState, .idle)
+        XCTAssertEqual(capture.startCount, 0)
+        XCTAssertEqual(capture.stopCount, 0)
+        XCTAssertFalse(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
+    }
+
+    private func makeWindowCoordinator(
+        capture: TestCaptureProvider, resolver: TestTargetResolver = TestTargetResolver()
+    ) -> SessionCoordinator {
+        let coordinator = SessionCoordinator(broker: TestTranslationProvider(translations: [:]),
+            capture: capture, targetResolver: resolver,
+            ocr: TestOCRProvider(batch: makeBatch(lines: [])))
+        coordinatorsUnderTest.append(coordinator)
         return coordinator
     }
 

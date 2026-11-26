@@ -863,6 +863,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private var followsSelectionSize = MirrorFollowsSelectionSize.load()
     private var mirrorDocking = MirrorDockingState.load()
     private var embeddedInMirrorToolbar = false
+    private weak var presentedMenu: NSMenu?
+    private var sessionActive = true
     private var commandHoldMonitor: Any?
     private var commandHoldWorkItem: DispatchWorkItem?
     private var shortcutHintPanels: [OverlayControlBarHintPanel] = []
@@ -1676,6 +1678,46 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         return image.withSymbolConfiguration(configuration) ?? image
     }
 
+    func setSessionReady(_ ready: Bool) {
+        for id in OverlayControlBarItemID.allCases { control(for: id).isEnabled = ready }
+        overflowButton.isEnabled = ready
+        if ready {
+            updateAllPresentation()
+            setCopyImageEnabled(false)
+        }
+    }
+
+    func setSessionActive(_ active: Bool, hide: Bool = true) {
+        sessionActive = active
+        if !active {
+            presentedMenu?.cancelTrackingWithoutAnimation()
+            applicationPopup.menu?.cancelTrackingWithoutAnimation()
+            presentedMenu = nil
+            opacityPopover?.close()
+            opacityPopover = nil
+            dragging = false
+            dragStartSelection = nil
+            dragStartPoint = nil
+            pointerInsideControlBar = false
+        }
+        cancelCommandHoldHints()
+        dismissHoverToolTip()
+        if let commandHoldMonitor {
+            NSEvent.removeMonitor(commandHoldMonitor)
+            self.commandHoldMonitor = nil
+        }
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didResignActiveNotification, object: nil)
+        if active {
+            configureAppActiveObservers()
+            configureCommandHoldHints()
+        } else if hide {
+            self.hide()
+        }
+    }
+
     func show() {
         guard let panel else { return }
         updateFrame(display: false)
@@ -2437,6 +2479,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     @objc private func toggleFollowSelectionSize() { onFollowSelectionSizeToggle?() }
     @objc private func showDockingMenu(_ sender: NSButton) {
         let menu = makeDockingMenu()
+        presentedMenu = menu
+        defer { presentedMenu = nil }
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
 
@@ -2467,6 +2511,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     @objc private func showOverflowMenu(_ sender: NSButton) {
         onApplicationListRequest?()
         let menu = makeOverflowMenu()
+        presentedMenu = menu
+        defer { presentedMenu = nil }
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
 
@@ -2732,6 +2778,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     private func presentOpacityPopover(relativeTo anchor: NSView) {
+        guard sessionActive else { return }
         opacityPopover?.close()
         let popover = NSPopover()
         popover.behavior = .transient

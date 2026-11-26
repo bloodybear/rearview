@@ -350,6 +350,7 @@ func mirrorClipboardText(items: [MirrorItem]) -> String {
 }
 
 enum MirrorProcessingStatus: Equatable {
+    case preparing
     case recognizing
     case translating(completed: Int, total: Int)
     case prefetching(completed: Int, total: Int)
@@ -359,6 +360,8 @@ enum MirrorProcessingStatus: Equatable {
 
     var title: String {
         switch self {
+        case .preparing:
+            return L10n.text("번역 준비 중")
         case .recognizing:
             return L10n.text("텍스트 인식 중")
         case .translating(let completed, let total):
@@ -382,7 +385,7 @@ enum MirrorProcessingStatus: Equatable {
 
     var isProcessing: Bool {
         switch self {
-        case .recognizing, .translating, .prefetching: true
+        case .preparing, .recognizing, .translating, .prefetching: true
         case .completed, .axCompleted, .failure: false
         }
     }
@@ -940,6 +943,21 @@ final class TranslationOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    func setSessionActive(_ active: Bool) {
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didResignActiveNotification, object: nil)
+        if active {
+            NotificationCenter.default.addObserver(self,
+                selector: #selector(updateOpacityForApplicationState),
+                name: NSApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self,
+                selector: #selector(updateOpacityForApplicationState),
+                name: NSApplication.didResignActiveNotification, object: nil)
+        }
+    }
+
     func refreshInteractionState() {
         updateInteraction()
     }
@@ -971,7 +989,7 @@ final class TranslationOverlayPanel: NSPanel {
     }
 
     func setSelectionFrame(_ selection: CGRect) {
-        setFrame(selection, display: true)
+        if frame != selection { setFrame(selection, display: false) }
     }
 
 
@@ -1132,11 +1150,16 @@ fileprivate final class MirrorDockPreviewPanel: NSPanel {
         }
     }
 
-    func hide() {
+    func hide(immediately: Bool = false) {
         hideGeneration += 1
         let generation = hideGeneration
         hideCompletionTimer?.invalidate()
         hideCompletionTimer = nil
+        if immediately {
+            orderOut(nil)
+            alphaValue = 1
+            return
+        }
         guard isVisible else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.12
@@ -1372,7 +1395,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         selection: CGRect, screen: NSScreen, backgroundOpacity: CGFloat,
         displayMode: TranslationDisplayMode,
         overlaySettings: OverlayPresentationSettings,
-        initialDockingState: MirrorDockingState = .undocked
+        initialDockingState: MirrorDockingState = .undocked,
+        initiallyVisible: Bool = true
     ) {
         originalContentSize = selection.size
         selectionFrame = selection
@@ -1423,6 +1447,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
+        sessionPresentationActive = initiallyVisible
+        isReleasedWhenClosed = false
         title = L10n.text("번역 미러")
         titleVisibility = .hidden
         titlebarAppearsTransparent = false
@@ -1683,14 +1709,143 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             }
         }
         controlBars.forEach { $0.setMirrorDocking(dockingState) }
-        orderFrontRegardless()
+        if initiallyVisible {
+            orderFrontRegardless()
+            applyDisplayMode(displayMode, notify: false)
+        } else {
+            deactivateSession()
+        }
+    }
+
+    private(set) var sessionPresentationActive = true
+
+    func prepareForSession(
+        selection: CGRect, screen: NSScreen, displayMode: TranslationDisplayMode,
+        overlaySettings: OverlayPresentationSettings, docking: MirrorDockingState
+    ) {
+        deactivateSession(hide: false)
+        refreshLocalization()
+        selectionFrame = selection
+        originalContentSize = selection.size
+        latestImagePixelSize = nil
+        hasAppliedNativeContentSize = false
+        dockingState = docking
+        dockingAnchor = docking == .undocked ? nil
+            : .alignment(MirrorDockAlignment.shortcutDefault(for: docking))
+        self.displayMode = displayMode
+        setOverlayPresentationSettings(overlaySettings)
+        overlayPanel.setSelectionFrame(selection)
+        overlaySearchPanel.setSelectionFrame(selection)
+        controlBars.forEach { $0.setSelectionFrame(selection) }
+        let contentFrame = defaultMirrorContentFrame(
+            selectionSize: selection.size, visibleFrame: screen.visibleFrame
+        )
+        isApplyingDockingFrame = true
+        var targetFrame = frameRect(forContentRect: NSRect(origin: .zero, size: contentFrame.size))
+        targetFrame.origin = NSPoint(x: screen.visibleFrame.midX - targetFrame.width / 2,
+                                     y: screen.visibleFrame.midY - targetFrame.height / 2)
+        if frame != targetFrame { setFrame(targetFrame, display: false) }
+        isApplyingDockingFrame = false
+        if dockingState != .undocked, !applyDockingFrame(for: dockingState, notifyFailure: false) {
+            dockingState = .undocked
+            dockingAnchor = nil
+        }
+        controlBars.forEach { $0.setMirrorDocking(dockingState) }
+    }
+
+    var onFirstSessionDraw: (() -> Void)?
+
+    func setSessionReady(_ ready: Bool) {
+        controlBars.forEach { $0.setSessionReady(ready) }
+    }
+
+    func presentSession() {
+        let previousKeyWindow = NSApp.keyWindow
+        if isMiniaturized { deminiaturize(nil) }
+        defer {
+            if isKeyWindow, previousKeyWindow !== self {
+                if let previousKeyWindow { previousKeyWindow.makeKey() }
+                else { resignKey() }
+            }
+        }
+        sessionPresentationActive = true
+        controlBars.forEach { $0.setSessionActive(true) }
+        overlayPanel.setSessionActive(true)
+        let firstDraw: () -> Void = { [weak self] in
+            guard let self, self.sessionPresentationActive else { return }
+            let callback = self.onFirstSessionDraw
+            self.onFirstSessionDraw = nil
+            callback?()
+        }
+        mirrorView.onFirstDraw = firstDraw
+        overlayPanel.translationView.onFirstDraw = firstDraw
         applyDisplayMode(displayMode, notify: false)
+    }
+
+    func deactivateSession(hide: Bool = true) {
+        sessionPresentationActive = false
+        onFirstSessionDraw = nil
+        statusDismissal?.cancel()
+        statusDismissal = nil
+        transientStatusDismissal?.cancel()
+        transientStatusDismissal = nil
+        zoomBadgeDismissal?.cancel()
+        zoomBadgeDismissal = nil
+        stopDragReleasePolling()
+        wasDraggingWindow = false
+        dockPreview.hide(immediately: true)
+        closeSearch()
+        searchBars.forEach {
+            $0.field.stringValue = ""
+            $0.caseSensitiveButton.state = .off
+            $0.regexButton.state = .off
+            $0.countLabel.stringValue = ""
+        }
+        setSelectionModeActive(false, notifySelectionBegin: false)
+        mirrorView.resetForSession()
+        overlayPanel.translationView.resetForSession()
+        statusFrameID = nil
+        currentProcessingStatus = nil
+        isProcessingStatusVisible = false
+        isTransientStatusVisible = false
+        transientSavedURL = nil
+        originalView = false
+        awaitingOriginalViewResult = false
+        ocrInspector.stringValue = ""
+        ocrInspector.isHidden = true
+        hideStatusOnAllSurfaces(animated: false)
+        saveRevealButton.isHidden = true
+        overlayPanel.showSaveRevealButton(false)
+        setPaused(false)
+        setWindowTrackingWaiting(false)
+        zoomBadge.hide()
+        overlayPanel.resetInteractionState()
+        overlayPanel.setSessionActive(false)
+        if hide { overlayPanel.orderOut(nil) }
+        overlaySearchPanel.orderOut(nil)
+        controlBars.forEach {
+            $0.setOriginalView(false)
+            $0.setCopyAllEnabled(false)
+            $0.setCopyImageEnabled(false)
+            $0.setSessionActive(false, hide: hide)
+        }
+        if hide { orderOut(nil) }
+    }
+
+    override func close() {
+        if closingForSessionStop {
+            super.close()
+        } else {
+            deactivateSession()
+            onUserClose?()
+        }
     }
 
     private var closingForSessionStop = false
     private var auxiliaryWindowsClosed = false
 
     func closeForSessionStop() {
+        deactivateSession()
         closingForSessionStop = true
         close()
     }
@@ -1714,6 +1869,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
+        guard sessionPresentationActive else { return }
         // The window callback is the reliable boundary for the cached
         // composite used during live resize.
         mirrorView.finishLiveResize()
@@ -1787,6 +1943,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
+        guard sessionPresentationActive else { return }
         guard !isApplyingDockingFrame else { return }
         let dragging = NSEvent.pressedMouseButtons & 1 != 0
         if dragging {
@@ -1812,6 +1969,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     private func beginWindowDragSession() {
+        guard sessionPresentationActive else { return }
         wasDraggingWindow = true
         startDragReleasePolling()
     }
@@ -2162,6 +2320,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         if !isTransientStatusVisible { showStatusOnActiveSurface(status) }
         guard !status.isProcessing else { return }
         statusDismissal?.cancel()
+        statusDismissal = nil
+        guard sessionPresentationActive else { return }
         statusDismissal = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(status.isFailure ? 5000 : 500))
             guard !Task.isCancelled, self?.statusFrameID == frameID,
@@ -2678,6 +2838,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     private func applyDisplayMode(_ mode: TranslationDisplayMode, notify: Bool) {
+        guard sessionPresentationActive else { displayMode = mode; return }
         let searchWasVisible = isSearchVisible
         setSelectionModeActive(false, notifySelectionBegin: false)
         let changed = displayMode != mode
