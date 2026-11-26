@@ -68,7 +68,7 @@ enum AppDefaults {
         case .search:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_F), modifiers: command, keyLabel: "F", isEnabled: true)
         case .applicationCapture:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_1), modifiers: command, keyLabel: "1", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_E), modifiers: command, keyLabel: "E", isEnabled: true)
         case .displayMode:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_2), modifiers: command, keyLabel: "2", isEnabled: true)
         case .protectNonSourceText:
@@ -94,7 +94,7 @@ enum AppDefaults {
         case .zoomIn:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_Equal), modifiers: command, keyLabel: "=", isEnabled: true)
         case .extractionMode:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_7), modifiers: command, keyLabel: "7", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_1), modifiers: command, keyLabel: "1", isEnabled: true)
         case .translationDirection:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_3), modifiers: command, keyLabel: "3", isEnabled: true)
         case .refreshMode:

@@ -70,7 +70,7 @@ When you run a translation for the first time, you may see a notice that the Jap
 
 **Tip**
 
-- To capture only a specific app, specify the target in **Choose Capture App** (`⌘1`) on the toolbar.
+- To capture only a specific app, specify the target in **Choose Capture App** (`⌘E`) on the toolbar.
 
 ## 4. Using Mirror and Overlay
 
@@ -121,7 +121,7 @@ The default is **Automatic Refresh**. When a screen change is detected, the curr
 
 ### Choose Capture App
 
-You can specify an app in **Choose Capture App** (`⌘1`) on the toolbar to use it as the translation target. Only apps behind the selected area can be selected.
+You can specify an app in **Choose Capture App** (`⌘E`) on the toolbar to use it as the translation target. Only apps behind the selected area can be selected.
 
 ### Track Target App Window
 
@@ -212,7 +212,8 @@ Shortcuts can be changed in `Settings → Shortcuts`. The table below shows the 
 | --- | --- |
 | **Open Settings** | `⌘,` |
 | **Stop Translation** | `⌘W` |
-| **Choose Capture App** | `⌘1` |
+| **Choose Capture App** | `⌘E` |
+| **Toggle AX/OCR Mode** | `⌘1` |
 | **Switch Mirror/Overlay Mode** | `⌘2` |
 | **Switch Translation Direction** | `⌘3` |
 | **Toggle Non-Source Text Protection** | `⌘4` |
