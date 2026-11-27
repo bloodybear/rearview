@@ -3,6 +3,9 @@
 
 import argparse
 import json
+import math
+import statistics
+from collections import defaultdict
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -13,13 +16,112 @@ MAX_BYTES = 160 * 1024 * 1024
 MAX_ENTRIES = 20_000
 
 
+def performance_summary(document):
+    if document.get("schemaVersion") != 1:
+        return {"status": "unsupported_performance_schema"}
+    records = document.get("records", [])
+    frames, stages = defaultdict(list), defaultdict(list)
+    model_batches, reasons, slow_calls = set(), defaultdict(int), []
+    readiness_reasons = defaultdict(int)
+    api_totals, counters, ax_requests = {}, defaultdict(int), set()
+    capture_times = {}
+    inflight = []
+    for record in records:
+        fields, name = record.get("fields", {}), record.get("name", "")
+        frame = record.get("frame")
+        if frame:
+            frames[frame].append(record)
+        if name == "capture.received":
+            capture_times[fields.get("frameID")] = record["uptime"]
+        if name == "ax.inflight" and fields.get("stage") not in (None,"finished"):
+            started, observed = fields.get("startedNanoseconds"),fields.get("observedNanoseconds")
+            inflight.append(dict(frame=frame,stage=fields.get("stage"),stageAgeMs=(int(observed)-int(started))/1e6 if started and observed else None))
+        if name == "ax.incomplete_reasons":
+            for key, value in fields.items():
+                if key != "processingFrameID":
+                    reasons[key] += int(value)
+        if name.startswith("translation.") and (name.endswith(".hit") or name.endswith(".miss") or name.endswith(".join") or name == "translation.segment.cache_hit"):
+            counters[name] += 1
+        if name == "ax.access":
+            request = fields.get("ax.requestID")
+            if request is not None and request in ax_requests:
+                continue
+            if request is not None:
+                ax_requests.add(request)
+            if "ax.queueWaitSeconds" in fields:
+                stages["ax.queue"].append(float(fields["ax.queueWaitSeconds"])*1000)
+            for key, value in fields.items():
+                if key.startswith("ax.api."):
+                    _, _, api, metric = key.split(".",3)
+                    aggregate=api_totals.setdefault(api,dict(count=0,totalMs=0,maxMs=0,slowCount=0,errors={}))
+                    if metric == "count": aggregate["count"] += int(value)
+                    elif metric == "seconds": aggregate["totalMs"] += float(value)*1000
+                    elif metric == "maxSeconds": aggregate["maxMs"] = max(aggregate["maxMs"],float(value)*1000)
+                    elif metric == "slowCount": aggregate["slowCount"] += int(value)
+                    elif metric.startswith("error"):
+                        code=metric[5:].replace("Negative","-")
+                        aggregate["errors"][code]=aggregate["errors"].get(code,0)+int(value)
+                if key.startswith("ax.readinessReason."):
+                    readiness_reasons[key.removeprefix("ax.readinessReason.")] += int(value)
+                if key.startswith("ax.stage.") and key.endswith(".seconds"):
+                    stages[key].append(float(value)*1000)
+                if key.startswith("ax.slow.") and key.endswith(".seconds"):
+                    prefix = key[:-len("seconds")]
+                    slow_calls.append({"frame":frame,"milliseconds":float(value)*1000,
+                                       "api":fields.get(prefix+"api"),"stage":fields.get(prefix+"stage"),
+                                       "result":fields.get(prefix+"result")})
+        if "seconds" in fields and name in ("ax.prefetch.read", "ocr.recognition", "ocr.finished", "ocr.language_filter", "capture.conversion", "ax.finished", "render.paragraph", "render.composition", "render.native_composition", "render.native_draw", "translation.queue.finished", "translation.model.end"):
+            batch = fields.get("modelBatch")
+            if name == "translation.model.end" and batch in model_batches:
+                continue
+            if name == "translation.model.end":
+                model_batches.add(batch)
+            stages[name].append(float(fields["seconds"])*1000)
+        if "queueSeconds" in fields:
+            stages[name+".queue"].append(float(fields["queueSeconds"])*1000)
+    summaries = {}
+    for stage, values in stages.items():
+        values = sorted(v for v in values if math.isfinite(v) and v >= 0)
+        if not values:
+            continue
+        summaries[stage] = dict(samples=len(values),p50Ms=statistics.median(values),
+                                p95Ms=values[math.ceil(.95*len(values))-1] if len(values)>=20 else None,
+                                maxMs=max(values),p95Note=None if len(values)>=20 else "insufficient_samples")
+    timelines = []
+    for frame, events in frames.items():
+        start = next((r for r in events if r["name"] == "processing.start"),None)
+        completed = next((r for r in events if r["name"] == "processing.phase" and r.get("fields",{}).get("phase")=="completed"),None)
+        drawn = next((r for r in events if completed and r["name"]=="display.drawn" and r["uptime"]>=completed["uptime"] and r.get("fields",{}).get("axScrollPreview") == "false"),None)
+        number = start.get("fields",{}).get("processingFrameID") if start else None
+        capture = capture_times.get(number)
+        mode = start.get("fields",{}).get("mode") if start else None
+        names = {r["name"] for r in events}
+        extracted = next((r for r in events if r["name"] == "ax.extracted"),None)
+        translating = next((r for r in events if r["name"] == "processing.phase" and r.get("fields",{}).get("phase")=="translating"),None)
+        image_jobs = None
+        if extracted and translating:
+            image_jobs = max(0,int(translating["fields"]["total"])-int(extracted["fields"]["paragraphs"]))
+        availability = dict(
+            ax="not_applicable" if mode=="ocr" else "recorded" if "ax.finished" in names else "not_observed",
+            ocr="recorded" if "ocr.finished" in names or "ocr.recognition" in names else "not_scheduled" if mode=="ax" and image_jobs==0 else "not_observed",
+            translationModel="recorded" if "translation.model.start" in names else "cache_or_shared_request" if "translation.cache.hit" in names or "translation.inflight.join" in names else "not_requested" if completed and "translation.request" not in names else "not_observed")
+        timelines.append(dict(frame=frame,mode=mode,stageAvailability=availability,
+            processingToFinalDrawMs=(drawn["uptime"]-start["uptime"])*1000 if start and drawn else None,
+            captureToProcessingMs=(start["uptime"]-capture)*1000 if start and capture is not None else None,
+            finalDrawObserved=drawn is not None,missingFinalReason=None if drawn else "no_completed_formal_draw_in_retained_history"))
+    return dict(status="available",droppedRecords=document.get("droppedRecords",0),recordCount=len(records),
+                coverageStart=records[0].get("date") if records else None,coverageEnd=records[-1].get("date") if records else None,
+                stages=summaries,slowestFrames=sorted(timelines,key=lambda r:r["processingToFinalDrawMs"] or -1,reverse=True)[:10],
+                axAPIs=api_totals,counters=dict(counters),inProgressAX=inflight,readinessReasons=dict(readiness_reasons),incompleteReasons=dict(reasons),slowestAXCalls=sorted(slow_calls,key=lambda r:r["milliseconds"],reverse=True)[:16])
+
+
 def inspect(read, names):
     manifest = json.loads(read("manifest.json"))
     if manifest.get("schemaVersion") != 1:
         raise ValueError("Unsupported diagnostic schema")
     roles = {key: manifest.get(key) for key in ("current", "displayed", "failed")}
     counts = {}
-    for line in read("events.jsonl").splitlines():
+    for line in (read("events.jsonl").splitlines() if "events.jsonl" in names else []):
         if line.strip():
             event = json.loads(line)
             key = event.get("frame")
@@ -40,7 +142,12 @@ def inspect(read, names):
         })
     summary = {key: manifest.get(key) for key in
                ("schemaVersion", "session", "symptom", "contentIncluded", "state", "omissions")}
-    return dict(summary, roles=roles, frames=frames, unscopedEventCounts=counts.get(None, {})), wanted
+    performance_file = manifest.get("performanceFile")
+    performance = {"status":"not_recorded_by_this_build"}
+    if performance_file == "performance.json" and performance_file in names:
+        performance = performance_summary(json.loads(read(performance_file)))
+        wanted.add(performance_file)
+    return dict(summary, roles=roles, frames=frames, eventsAvailable="events.jsonl" in names, performance=performance, unscopedEventCounts=counts.get(None, {})), wanted
 
 
 def inspect_zip(path, extract):

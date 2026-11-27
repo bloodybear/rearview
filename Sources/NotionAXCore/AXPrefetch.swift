@@ -12,8 +12,8 @@ package enum AXPrefetch {
             guard calls < 32 else { return nil }
             calls += 1
             var value: CFTypeRef?
-            let status = argument.map { AXUIElementCopyParameterizedAttributeValue(node, name as CFString, $0, &value) }
-                ?? AXUIElementCopyAttributeValue(node, name as CFString, &value)
+            let status = argument.map { timedAXParameter(node, name as CFString, $0, &value) }
+                ?? timedAXAttribute(node, name as CFString, &value)
             try cancellation.check()
             return status == .success ? value : nil
         }

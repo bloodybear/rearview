@@ -19,7 +19,7 @@ package final class Queries {
  func get(_ e:AXUIElement,_ k:String,_ input:CFTypeRef?=nil)->CFTypeRef? {
  guard !investigator.cancellation.isCancelled, Date()<investigator.deadline,investigator.calls<investigator.maxCalls else{investigator.limitReached=true;return nil}
  recordAXQuery();investigator.calls+=1;var value:CFTypeRef?
- let err=input.map{AXUIElementCopyParameterizedAttributeValue(e,k as CFString,$0,&value)} ?? AXUIElementCopyAttributeValue(e,k as CFString,&value)
+ let err=input.map{timedAXParameter(e,k as CFString,$0,&value)} ?? timedAXAttribute(e,k as CFString,&value)
  recordAXResult(k,err)
  return err == .success ? value:nil
  }

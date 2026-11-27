@@ -543,6 +543,7 @@ final class SessionCoordinator {
                         let start = DispatchTime.now().uptimeNanoseconds
                         guard let source = try await ax.nextPrefetchSource(requestID: requestID) else { break }
                         PerformanceProfiler.shared.recordElapsed(.axPrefetchRead, startedAt: start)
+                        self?.diagnostics.event("ax.prefetch.read",["requestID":requestID.uuidString,"seconds":String(Double(DispatchTime.now().uptimeNanoseconds-start)/1e9)])
                         try Task.checkCancellation()
                         if source.isEmpty {
                             PerformanceProfiler.shared.increment("ax.prefetchSkipped")
@@ -865,12 +866,13 @@ final class SessionCoordinator {
                 }
                 let request = collectionRequest
                 try Task.checkCancellation()
-                let axStarted=Date()
+                let axStarted=DispatchTime.now().uptimeNanoseconds
+                self.diagnostics.event("ax.requested",frame:diagnosticID)
                 let result = try await self.ax.collect(request)
                 self.recordAXDiagnostic(result,id:diagnosticID)
-                let access=await self.ax.diagnosticSnapshot()
+                let access=await self.ax.diagnosticSnapshot(for:request.diagnosticRequestID)
                 self.recordAXAccessDiagnostic(access,requestID:request.diagnosticRequestID,id:diagnosticID)
-                self.diagnostics.mark("ax.finished",id:diagnosticID,["seconds":String(Date().timeIntervalSince(axStarted)),"status":result.status.rawValue])
+                self.diagnostics.mark("ax.finished",id:diagnosticID,["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-axStarted)/1e9),"status":result.status.rawValue])
                 guard !Task.isCancelled, self.generation == activeGeneration,
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                 if result.status == .failed { throw SessionCollectionFailure.failed }
@@ -913,7 +915,7 @@ final class SessionCoordinator {
                     let processor = self.imageOCRProcessor, ocr = self.ocr, broker = self.broker
                     let (events, continuation) = AsyncThrowingStream<AXWorkResult, Error>.makeStream()
                     guard let capturedFrame = self.latestAXFrame else { return }
-                    let rendering = AXLineRendering.Session()
+                    let rendering = AXLineRendering.Session(diagnostic:diagnosticContext)
                     var completedArtwork: AXRenderArtwork?
                     let entries = try await withThrowingTaskGroup(of:Void.self) { producers in
                         producers.addTask {
@@ -1026,7 +1028,7 @@ final class SessionCoordinator {
                     self.showProcessingStatus(.axCompleted(translationFailures:0, imageFailures:0, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
                 }
             } catch {
-                if let requestID=diagnosticRequestID { self.recordAXAccessDiagnostic(await self.ax.diagnosticSnapshot(),requestID:requestID,id:diagnosticID) }
+                if let requestID=diagnosticRequestID { self.recordAXAccessDiagnostic(await self.ax.diagnosticSnapshot(for:requestID),requestID:requestID,id:diagnosticID) }
                 self.diagnostics.error(error,stage:"ax",id:diagnosticID)
                 self.updateWorkspaceVisibility()
                 if !Task.isCancelled, self.generation == activeGeneration,
@@ -1201,6 +1203,11 @@ final class SessionCoordinator {
         let streamID = UUID()
         captureStreamID = streamID
         if let engine = capture as? ScreenCaptureEngine {
+            engine.onPerformanceFrame = { [weak self] frameID,started,ended in
+                Task { @MainActor in
+                    self?.diagnostics.event("capture.conversion",["frameID":String(frameID),"startedNanoseconds":String(started),"endedNanoseconds":String(ended),"seconds":String(Double(ended-started)/1e9)])
+                }
+            }
             engine.onDiagnosticEvent = { [weak self] name in
                 Task { @MainActor in self?.diagnostics.event("capture." + name) }
             }
@@ -1797,6 +1804,7 @@ final class SessionCoordinator {
 
     func diagnosticSnapshot() -> DiagnosticSnapshot {
         refreshDiagnosticState()
+        diagnostics.event("ax.inflight",frame:diagnostics.current,ax.performanceProgress())
         var code:SecCode?
         if SecCodeCopySelf([], &code)==errSecSuccess,let code {
             var info:CFDictionary?
@@ -1872,7 +1880,10 @@ final class SessionCoordinator {
             diagnostics.omit("ax-access:superseded_request",to:id);return
         }
         diagnostics.add("ax-access.json",document:.init(access,estimatedBytes:16384),to:id)
-        diagnostics.mark("ax.access",id:id,access.fields.mapKeysWithAXPrefix())
+        // Structural timing survives payload eviction and stale-result discard.
+        if diagnostics.matches(id) { diagnostics.mark("ax.access",id:id,access.fields.mapKeysWithAXPrefix()) }
+        else { diagnostics.event("ax.access",frame:id,access.fields.mapKeysWithAXPrefix()) }
+        diagnostics.event("ax.api_results",frame:id,access.queryResults.reduce(into:[:]) { $0[$1.key.replacingOccurrences(of:":",with:".").replacingOccurrences(of:"-",with:"Negative")] = String($1.value) })
     }
     private func recordAXDiagnostic(_ result:AXExtractionSnapshot,id:UUID?) {
         for (name,data) in [("ax-nodes.json",result.nodes),("ax-selected.json",result.selected),("ax-paragraphs.json",result.paragraphs),("ax-metadata.json",result.metadata)] {
@@ -1880,10 +1891,33 @@ final class SessionCoordinator {
         }
         if let metadata=(try? JSONSerialization.jsonObject(with:result.metadata)) as? [String:Any] {
             var counts:[String:String]=[:]
-            for key in ["totalAXCalls","rangeCalls","rangeElapsed","rangeLimitReached","truncated","elapsed","initializationSeconds","windowMappingSeconds"] {
+            for key in ["totalAXCalls","rangeCalls","rangeElapsed","rangeLimitReached","truncated","elapsed","initializationSeconds","windowMappingSeconds","traversalSeconds","visibleSearchElapsed","colorQuerySeconds","codeRangeSeconds","documentSurfaceSeconds","popupOcclusionSeconds","prefetchAXWaitSeconds","activationObservationDelaySeconds","treeVisitedNodes","treePrunedBranches"] {
                 if let value=metadata[key] as? NSNumber { counts[key]=value.stringValue }
             }
             diagnostics.mark("ax.counts",id:id,counts)
+            var reasons: [String:Int] = [:]
+            for paragraph in result.paragraphUnits where paragraph.lineRangeStatus != "complete_unverified" {
+                reasons[paragraph.lineRangeStatus ?? "unavailable", default:0] += 1
+            }
+            for p in result.paragraphUnits {
+                for part in p.inlineContent ?? [] where part.kind == "text" && part.lineRangeStatus != "complete_unverified" && part.lineRangeStatus != "nonrendering_text" {
+                    reasons[part.lineRangeStatus ?? "unavailable",default:0] += 1
+                }
+            }
+            counts["incompleteParagraphs"] = String(result.paragraphUnits.filter { $0.lineRangeStatus != "complete_unverified" }.count)
+            counts["lines"] = String(result.paragraphUnits.reduce(0){$0+$1.lineRanges.count})
+            counts["readinessAttempts"] = String((metadata["activationReadinessAttempts"] as? [Any])?.count ?? 0)
+            let rawParagraphs = (try? JSONSerialization.jsonObject(with:result.paragraphs)) as? [String:Any]
+            let codePartial = (rawParagraphs?["units"] as? [[String:Any]] ?? []).filter { p in
+                (p["codeSegments"] as? [[String:Any]] ?? []).contains { $0["status"] as? String == "partial" }
+            }.count
+            reasons["code_partial"] = codePartial
+            if (metadata["activationReadinessReasons"] as? [String] ?? []).contains("document_webarea_unavailable") { reasons["document_webarea_unavailable"] = 1 }
+            for (key,value) in metadata["collectionStopReasons"] as? [String:Int] ?? [:] { reasons[key,default:0] += value }
+            for key in ["truncated","rangeLimitReached"] where (metadata[key] as? Bool) == true { reasons[key,default:0] += 1 }
+            diagnostics.event("ax.work_counts",frame:id,counts)
+            diagnostics.event("ax.incomplete_reasons", frame:id, reasons.mapValues(String.init))
+
             if let records = metadata["scrollCoordinateProbe"] as? [[String: Any]] {
                 let grouped = Dictionary(grouping: records, by: { $0["source"] as? String ?? "unknown" })
                 diagnostics.event("ax.scroll_coordinate_probe", frame: id,
@@ -1940,6 +1974,16 @@ final class SessionCoordinator {
     ) {
         guard selectionSuspension == nil else { return }
         diagnostics.update(["processingStatus":String(describing:status)])
+        var performanceStatus: [String:String] = ["frameID":String(frameID)]
+        switch status {
+        case .preparing: performanceStatus["phase"] = "preparing"
+        case .recognizing: performanceStatus["phase"] = "recognizing"
+        case let .translating(completed,total): performanceStatus = ["phase":"translating","completed":String(completed),"total":String(total),"frameID":String(frameID)]
+        case .prefetching: performanceStatus["phase"] = "prefetch"
+        case .completed, .axCompleted: performanceStatus["phase"] = "completed"
+        case .failure: performanceStatus["phase"] = "failed"
+        }
+        diagnostics.event("processing.phase",frame:diagnostics.find(frameID:frameID,generation:generation,revision:contentRevision),performanceStatus)
         diagnostics.event("processing.status",frame:diagnostics.find(frameID:frameID,generation:generation,revision:contentRevision),["status":String(describing:status),"frameID":String(frameID)])
         mirror?.showProcessingStatus(status, frameID: frameID, origin: origin)
         outputSink?.showProcessingStatus(status, frameID: frameID)
@@ -2842,19 +2886,21 @@ final class SessionCoordinator {
     private func performOCR(
         _ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?, purpose: OCRDiagnosticPurpose, diagnosticID:UUID? = nil
     ) async throws -> OCRService.RecognitionBatch {
-        let diagnosticStart=Date()
+        let diagnosticStart=DispatchTime.now().uptimeNanoseconds
         let stage: ProfileStage = mode == .realtime ? .ocrRealtime : .ocrRefinement
         let span = PerformanceProfiler.shared.begin(
             stage, frameID: frame.id, mode: mode.rawValue
         )
         do {
             let settings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
-            let batch = try await ocr.recognize(
-                image: frame.image, mode: mode, regionOfInterest: roi,
-                includeRejectedAlternatives: benchmarkDiagnostics && purpose == .initialComparison,
-                settings: settings, direction: translationDirection
-            )
-            recordOCRDiagnostic(batch,mode:mode,roi:roi,purpose:purpose,id:diagnosticID,seconds:Date().timeIntervalSince(diagnosticStart))
+            let batch = try await DiagnosticTaskScope.$context.withValue(diagnosticID.map { DiagnosticFrameContext(diagnostics,id:$0) }) {
+                try await ocr.recognize(
+                    image: frame.image, mode: mode, regionOfInterest: roi,
+                    includeRejectedAlternatives: benchmarkDiagnostics && purpose == .initialComparison,
+                    settings: settings, direction: translationDirection
+                )
+            }
+            recordOCRDiagnostic(batch,mode:mode,roi:roi,purpose:purpose,id:diagnosticID,seconds:Double(DispatchTime.now().uptimeNanoseconds-diagnosticStart)/1e9)
             PerformanceProfiler.shared.end(span)
             PerformanceProfiler.shared.increment("ocr.rawObservations", by: batch.rawObservationCount)
             PerformanceProfiler.shared.increment("ocr.missingCandidate", by: batch.missingCandidateCount)
@@ -2936,6 +2982,7 @@ final class SessionCoordinator {
         }
         var debugItems = batch.debugItems
 
+        let languageStarted = DispatchTime.now().uptimeNanoseconds
         let languageSpan = PerformanceProfiler.shared.begin(
             .languageFiltering, frameID: frame.id, itemCount: recognized.count,
             characterCount: recognized.reduce(0) { $0 + $1.sourceText.count }
@@ -2944,6 +2991,7 @@ final class SessionCoordinator {
             LanguageProtector.containsSourceLanguage($0.sourceText, direction: translationDirection)
         }
         PerformanceProfiler.shared.end(languageSpan)
+        diagnostics.event("ocr.language_filter",frame:diagnosticID,["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-languageStarted)/1e9)])
         PerformanceProfiler.shared.increment("ocr.observations", by: recognized.count)
         PerformanceProfiler.shared.increment("ocr.sourceLanguageLines", by: lines.count)
         if mode == .realtime {

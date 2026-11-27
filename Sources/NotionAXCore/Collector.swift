@@ -9,7 +9,7 @@ package func get(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
     if (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled == true { return nil }
     recordAXQuery()
     var value: CFTypeRef?
-    let result=AXUIElementCopyAttributeValue(e, key as CFString, &value)
+    let result=timedAXAttribute(e, key as CFString, &value)
     recordAXResult(key,result)
     return result == .success ? value : nil
 }
@@ -77,12 +77,13 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         var bounds: CFTypeRef?
         try cancellation.check()
         recordAXQuery()
-        let error = AXUIElementCopyParameterizedAttributeValue(node,"AXBoundsForRange" as CFString,AXValueCreate(.cfRange,&range)!,&bounds)
+        let error = timedAXParameter(node,"AXBoundsForRange" as CFString,AXValueCreate(.cfRange,&range)!,&bounds)
         recordAXResult("AXBoundsForRange",error)
         row["boundsForFullRangeError"] = error.rawValue
         if let bounds, CFGetTypeID(bounds) == AXValueGetTypeID() { var r = CGRect.zero; if AXValueGetValue(bounds as! AXValue,.cgRect,&r) { row["boundsForFullRange"] = rect(r) } }
     }
     let omitUnusedAttributes = !request.collectParentTextDiagnostics
+    enterAXStage("tree")
     let traversalStarted = ContinuousClock.now
     let controlRoles = ["AXButton", "AXPopUpButton", "AXRadioButton"]
     var deferredValues: [Int] = []
@@ -118,10 +119,11 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         if role == "AXGroup" {
             // One metadata request replaces the old class-only request. Cache
             // the real subrole; an advertised attribute name is not its value.
-            var metadata: CFArray?
+            enterAXStage("metadata")
+    var metadata: CFArray?
             try cancellation.check()
             recordAXQuery()
-            let metadataResult=AXUIElementCopyMultipleAttributeValues(node, ["AXDOMClassList", "AXSubrole"] as CFArray, [], &metadata)
+            let metadataResult=timedAXMultiple(node, ["AXDOMClassList", "AXSubrole"] as CFArray, [], &metadata)
             recordAXResult("AXDOMClassList+AXSubrole",metadataResult)
             if metadataResult == .success,
                let values = metadata as? [Any], values.count == 2 {
@@ -299,6 +301,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     // sidecar. It handles ancestor clipping (gallery previews, menus), but not
     // sibling occlusion; the timeline-specific rule below remains necessary.
     // Retain the existing 1pt guard: onscreen control slivers still exist.
+    enterAXStage("visibility")
     let visibleSearchStarted = Date()
     var visibleSearches: [[String:Any]] = []
     var visibleRoots: [Int:(all:AXElementMembership, visible:AXElementMembership)] = [:]
@@ -311,7 +314,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             let start = Date()
             try cancellation.check()
             recordAXQuery()
-            let error = AXUIElementCopyParameterizedAttributeValue(elements[rootID],"AXUIElementsForSearchPredicate" as CFString,predicate as CFDictionary,&found)
+            let error = timedAXParameter(elements[rootID],"AXUIElementsForSearchPredicate" as CFString,predicate as CFDictionary,&found)
             recordAXResult("AXUIElementsForSearchPredicate",error)
             guard error == .success, let matches = found as? [AXUIElement], matches.count < 10000 else {
                 // An incomplete search must not masquerade as successful filtering.
@@ -572,6 +575,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     // Lines belong to native translation units, parallel to original AX nodes.
     // Match the same nearest native boundary as render_ax_report.build_paragraphs.
     // Reuse this traversal's handles; never reacquire IDs from a different tree.
+    enterAXStage("paragraph_lines")
     let units = AXParagraphBuilder.build(nodes: rows, selected: candidates, popupOcclusion:nil)
     let groups = Dictionary(uniqueKeysWithValues: units.map { ($0["node"] as! Int, $0["members"] as! [Int]) })
     var childrenByParent:[Int:[Int]]=[:]
@@ -732,10 +736,12 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             rows[id]["popupVisibleOnly"] = !AXVisibleSelection.excludes(discovered:membership.all.contains(elements[id]),visible:membership.visible.contains(elements[id]))
         }
     }
+    enterAXStage("occlusion")
     let popupStarted=Date()
     let popupOcclusion = PopupOcclusion(rows:rows)
     let popupDetectionSeconds=Date().timeIntervalSince(popupStarted)
     var paragraphs = AXParagraphBuilder.build(nodes: rows, selected: candidates, popupOcclusion:popupOcclusion)
+    enterAXStage("foreground_style")
     let colorStarted = Date()
     var colorCalls = 0
     var attributedCache: [Int:NSAttributedString] = [:]
@@ -748,7 +754,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             if cancellation.isCancelled || Date() > deadline { return nil }
             var result: CFTypeRef?
             colorCalls += 1; recordAXQuery()
-            let error=AXUIElementCopyParameterizedAttributeValue(elements[n],key as CFString,argument,&result)
+            let error=timedAXParameter(elements[n],key as CFString,argument,&result)
             recordAXResult(key,error)
             return error == .success ? result : nil
         }
@@ -778,6 +784,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             rows[n]["foregroundColorStatus"] = "uniform"
         }
     }
+    enterAXStage("code_ranges")
     let codeStarted = Date(), codeCallsBefore = investigator.calls
     for i in paragraphs.indices where paragraphs[i]["isCodeBlock"] as? Bool == true {
         try cancellation.check()
@@ -792,6 +799,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     let missingDocumentTree = !truncated && AXActivationReadiness.documentTreeMissing(rows:rows)
     let readinessReasons = AXActivationReadiness.reasons(paragraphs:paragraphs,truncated:truncated) + (missingDocumentTree ? ["document_webarea_unavailable"] : [])
     let partial = missingDocumentTree || codePartial || truncated || paragraphs.contains { ($0["lineRangeStatus"] as? String ?? "unavailable") != "complete_unverified" }
+    enterAXStage("image_regions")
     let imageRegions = imageViewer.map { [$0.region(in: captureViewport)] } ?? ImageRegionBuilder.build(rows:rows,selection:request.selectionRegion,
         viewport:{ id in
             var viewport = selectionViewport(rows[id])
@@ -823,6 +831,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
                   !([id]+ancestorIDs(id)).contains(root) else { return menuMasks + sidebarMasks }
             return menuMasks + sidebarMasks + [panel]
         })
+    enterAXStage("document_surfaces")
     let surfaceStarted=Date()
     let documentSurfaces=AXDocumentSurfaceBuilder.build(rows:rows)
     let surfaceSeconds=Date().timeIntervalSince(surfaceStarted)
@@ -831,6 +840,10 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         "codeRangeQueries":investigator.calls-codeCallsBefore,"codeRangeSeconds":codeSeconds,
         "parentValueQueries":request.collectParentTextDiagnostics ? rows.filter { $0["role"] as? String == "AXTextArea" }.count : 0,
         "totalAXCalls":Thread.current.threadDictionary["rearview.ax.queryCount"] as? Int ?? 0,"rangeCalls":investigator.calls,"rangeElapsed":investigator.elapsed,"rangeLimitReached":investigator.limitReached,
+        "collectionStopReasons":["node_limit":rows.count >= 3500 && !stack.isEmpty ? 1 : 0,
+            "depth_limit":rows.filter { $0["depthLimitReached"] as? Bool == true }.count,
+            "query_limit":investigator.calls >= investigator.maxCalls ? 1 : 0,
+            "deadline":Date() > deadline ? 1 : 0],
         "activationReadinessReasons":readinessReasons,
         "truncated":truncated,"parkedDocumentCount":parkedDocumentCount,"coverageLimitations":coverageLimitations,"visibleSearches":visibleSearches,
         "visibleSearchElapsed":visibleSearchElapsed,"traversalSeconds":traversalSeconds,
@@ -974,6 +987,8 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             })
         }
     }
+    (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.resolveSlowNodes(elements)
+    enterAXStage("serialization")
     return try AXExtractionSnapshot(nodes: rows, selected: candidates, paragraphs: paragraphs, metadata: metadata)
 }
 }

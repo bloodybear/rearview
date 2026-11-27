@@ -369,7 +369,8 @@ import NotionAXReportSupport
                 }
                 let snapshot=coordinator.diagnosticSnapshot()
                 _=try await Task.detached(priority:.utility) {
-                    try DiagnosticBundleWriter.write(snapshot,options:.init(),destination:output.appendingPathComponent("diagnostics.zip"))
+                    _ = try DiagnosticBundleWriter.write(snapshot,options:.init(),destination:output.appendingPathComponent("diagnostics.zip"))
+                    return try DiagnosticBundleWriter.write(snapshot,options:.init(includesContent:false),destination:output.appendingPathComponent("diagnostics-content-free.zip"))
                 }.value
             }
             await coordinator.stop()

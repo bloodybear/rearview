@@ -22,6 +22,7 @@ func pixelAlignedCaptureRect(
 
 final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let operations = CaptureOperationQueue()
+    var onPerformanceFrame: (@Sendable (UInt64,UInt64,UInt64) -> Void)?
     var onDiagnosticEvent: (@Sendable (String) -> Void)?
     private let recovery = CaptureStreamRecovery()
     private var screenObserver: NSObjectProtocol?
@@ -282,6 +283,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             return
         }
         PerformanceProfiler.shared.end(conversion)
+        onPerformanceFrame?(frameID,receivedAt,DispatchTime.now().uptimeNanoseconds)
         onFrame?(cgImage, frameID, receivedAt)
     }
 

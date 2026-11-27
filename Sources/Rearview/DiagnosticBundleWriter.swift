@@ -18,6 +18,7 @@ struct DiagnosticManifest: Codable, Sendable {
         let omissions: [String]
         let files: [String]
     }
+    var performanceFile: String? = nil
     let schemaVersion: Int
     let createdAt: Date
     let session: UUID
@@ -110,7 +111,13 @@ enum DiagnosticBundleWriter {
             } else { omissions.append("content_excluded_by_user") }
             exported.append(.init(id:frame.id,session:frame.session,frameID:frame.frameID,generation:frame.generation,revision:frame.revision,task:frame.task,receivedAt:frame.receivedAt,createdAt:frame.createdAt,summary:frame.summary,omissions:omissions,files:files))
         }
-        let manifest=DiagnosticManifest(schemaVersion:snapshot.schemaVersion,createdAt:snapshot.createdAt,session:snapshot.session,
+        var performance = snapshot.performance
+        if !includesRecentLogs {
+            let selected = Set((displayed?.scopedEvents ?? []).map(\.sequence))
+            performance.records = performance.records.filter { selected.contains($0.sequence) || $0.frame == displayed?.id && displayed != nil }
+        }
+        try encoder.encode(performance).write(to:folder.appendingPathComponent("performance.json"),options:.atomic)
+        let manifest=DiagnosticManifest(performanceFile:"performance.json",schemaVersion:snapshot.schemaVersion,createdAt:snapshot.createdAt,session:snapshot.session,
             contentIncluded:options.includesContent,recentLogsIncluded:includesRecentLogs,
             symptom:options.symptom,description:options.description,state:includesRecentLogs ? snapshot.state : [:],
             contentEnvironment:includesRecentLogs && options.includesContent ? snapshot.contentEnvironment : nil,
@@ -126,6 +133,7 @@ enum DiagnosticBundleWriter {
             let eventEncoder=JSONEncoder();eventEncoder.outputFormatting=[.sortedKeys];eventEncoder.dateEncodingStrategy = .iso8601
             for event in entries.sorted(by: { $0.sequence < $1.sequence }) where written.insert(event.sequence).inserted { events.append(try eventEncoder.encode(event));events.append(10) }
             try events.write(to:folder.appendingPathComponent("events.jsonl"),options:.atomic)
+
         }
         let scope = includesRecentLogs
             ? "수집 항목: 실행 환경, 설정, 최근 이벤트, 선택한 경우 화면·추출·번역·렌더링 결과."

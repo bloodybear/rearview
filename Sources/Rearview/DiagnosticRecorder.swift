@@ -41,6 +41,7 @@ struct DiagnosticFrameRecord: @unchecked Sendable {
     }
 }
 struct DiagnosticSnapshot: @unchecked Sendable {
+    var performance = DiagnosticPerformance()
     let schemaVersion = 1
     let createdAt: Date
     let session: UUID
@@ -66,6 +67,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     private(set) var current: UUID?
     private(set) var displayed: UUID?
     private(set) var failed: UUID?
+    private var performanceHistory = DiagnosticPerformanceHistory()
     private var sequence: UInt64 = 0
     private var omissions: [String] = []
     private(set) var stopped = true
@@ -73,6 +75,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     init(byteLimit: Int = maximumBytes) { self.byteLimit=byteLimit }
     func begin() {
         guard enabled else { return }
+        performanceHistory = DiagnosticPerformanceHistory()
         session=UUID(); frames=[:];events=[];omissions=[];current=nil;displayed=nil;failed=nil
         state=[:];contentEnvironment=[:];stopped=false
         event("session.start")
@@ -87,6 +90,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
         var fields = fields
         if let frame, let record = frames[frame] { fields["processingFrameID"] = String(record.frameID) }
         let entry = DiagnosticEvent(sequence:sequence,date:now,uptime:ProcessInfo.processInfo.systemUptime,name:name,frame:frame,fields:fields)
+        performanceHistory.append(entry)
         events.append(entry)
         if let frame, frames[frame] != nil {
             frames[frame]?.scopedEvents.append(entry)
@@ -172,7 +176,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     func submitted(_ frame:MirrorFrame, id:UUID?) {
         guard enabled,let id,matches(id) else { return }
         displayed=id
-        mark("display.submitted",id:id,["items":String(frame.translatedItems.count)])
+        mark("display.submitted",id:id,["items":String(frame.translatedItems.count),"axScrollPreview":String(frame.isAXScrollPreview)])
         let textBytes=frame.translatedItems.reduce(0) { $0+$1.translatedText.utf8.count*4+2048 }
         // Reuse the saved-image layer format for exact OCR geometry and presentation flags.
         let layer=AXImageOCRLayer(image:frame.image,pixelBox:CGRect(x:0,y:0,width:frame.image.width,height:frame.image.height),items:frame.translatedItems,debugItems:frame.ocrDebugItems)
@@ -208,7 +212,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     func snapshot(now:Date = Date()) -> DiagnosticSnapshot {
         // Prune by time even when no new events arrive (e.g. a stalled session).
         let recent=events.filter { $0.date >= now.addingTimeInterval(-300) }
-        return .init(createdAt:now,session:session,state:state,contentEnvironment:contentEnvironment,
+        return .init(performance:performanceHistory.snapshot(now:now),createdAt:now,session:session,state:state,contentEnvironment:contentEnvironment,
                      events:recent,frames:frames.values.sorted { $0.createdAt<$1.createdAt },current:current,displayed:displayed,failed:failed,omissions:omissions+(frames.isEmpty ? ["no_frame_captured"] : []))
     }
 }
@@ -218,6 +222,9 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     weak var recorder: DiagnosticRecorder?
     let id: UUID
     init(_ recorder:DiagnosticRecorder,id:UUID) { self.recorder=recorder;self.id=id }
+    func recordTiming(_ stage:String,started:UInt64,entered:UInt64,ended:UInt64) {
+        recorder?.event(stage,frame:id,["queueSeconds":String(Double(entered-started)/1e9),"seconds":String(Double(ended-entered)/1e9),"startedNanoseconds":String(started),"endedNanoseconds":String(ended)])
+    }
 }
 
 struct DiagnosticNativeLayout: Codable {

@@ -94,11 +94,13 @@ final class TranslationBroker: ObservableObject {
     func translate(_ source: String, options: TranslationRequestOptions) async throws -> String {
         guard let context=DiagnosticTaskScope.context,context.recorder?.enabled == true else { return try await performTranslate(source,options:options) }
         let requestID=UUID(),started=Date()
+        let performanceStarted = DispatchTime.now().uptimeNanoseconds
         var record=["source":source,"context":options.context,"protectsNonSourceText":String(options.protectsNonSourceText),"preservesCodeSyntax":String(options.preservesCodeSyntax),"direction":direction.rawValue]
         record["status"]="pending"
         context.recorder?.event("translation.request",frame:context.id,["request":requestID.uuidString])
         context.recorder?.add("request-\(requestID).json",document:.init(record,estimatedBytes:source.utf8.count*4+1024),to:context.id)
         defer {
+            context.recorder?.event("translation.request.finished",frame:context.id,["request":requestID.uuidString,"seconds":String(Double(DispatchTime.now().uptimeNanoseconds-performanceStarted)/1e9),"status":record["status"] ?? "unknown"])
             record["seconds"]=String(Date().timeIntervalSince(started))
             context.recorder?.add("request-\(requestID).json",document:.init(record,estimatedBytes:record.values.reduce(0) { $0+$1.utf8.count*4 }+512),to:context.id)
         }
@@ -114,7 +116,10 @@ final class TranslationBroker: ObservableObject {
         // Preserve AX text exactly; the legacy OCR API keeps its trimming behavior.
         let text = options.context == "ocr" ? source.trimmingCharacters(in: .whitespacesAndNewlines) : source
         let key = RequestKey(source: text, direction: direction, options: options)
+        let diagnostic = DiagnosticTaskScope.context
+        func metric(_ name:String) { (diagnostic?.recorder ?? diagnosticRecorder)?.event("translation."+name,frame:diagnostic?.id,["kind":TranslationPrefetch.current != nil ? "prefetch" : TranslationScheduling.isFollowUp ? "followup" : "foreground"]) }
         if let cached = cache[key] {
+            metric("cache.hit")
             if TranslationPrefetch.current == nil, prefetchedKeys.remove(key) != nil {
                 PerformanceProfiler.shared.increment("translation.prefetchReused")
             }
@@ -122,6 +127,7 @@ final class TranslationBroker: ObservableObject {
             PerformanceProfiler.shared.increment("translation.completed")
             return cached
         }
+        metric("cache.miss")
         PerformanceProfiler.shared.increment("translation.cacheMiss")
         guard sessionReady else { throw TranslatorError.translationSessionUnavailable }
         let prefetch = TranslationPrefetch.current
@@ -139,6 +145,7 @@ final class TranslationBroker: ObservableObject {
                 }
                 let requestID: UUID
                 if let existing = requests[key] {
+                    metric("inflight.join")
                     requestID = existing
                     if prefetch == nil, runningPrefetchIDs.contains(existing) {
                         PerformanceProfiler.shared.increment("translation.prefetchJoined")
@@ -236,12 +243,15 @@ final class TranslationBroker: ObservableObject {
                 var missing: [RequestKey] = [], seen = Set<RequestKey>()
                 // Keep batch results alive even when inserting a miss evicts a hit used below.
                 var batchResults: [RequestKey: String] = [:]
+                let modelBatchID = UUID()
                 for pending in batch {
+                    pending.diagnosticContext?.recorder?.event("translation.queue.finished",frame:pending.diagnosticContext?.id,["modelBatch":modelBatchID.uuidString,"seconds":String(Double(DispatchTime.now().uptimeNanoseconds-pending.enqueuedAt)/1e9),"kind":pending.prefetch != nil ? "prefetch" : pending.isFollowUp ? "followup" : "foreground"])
                     PerformanceProfiler.shared.recordElapsed(.translationQueue, startedAt: pending.enqueuedAt,
                         itemCount: 1, characterCount: pending.plan.translatableCharacterCount)
                     for segment in pending.plan.segments where segment.kind == .translate {
                         let key = RequestKey(source: segment.text, direction: pending.key.direction, options: pending.key.options)
                         if let cached = segmentCache.value(for: key) {
+                            pending.diagnosticContext?.recorder?.event("translation.segment.cache_hit",frame:pending.diagnosticContext?.id)
                             batchResults[key] = cached
                             PerformanceProfiler.shared.increment("translation.segmentCacheHit")
                         } else if seen.insert(key).inserted {
@@ -278,8 +288,22 @@ final class TranslationBroker: ObservableObject {
                     PerformanceProfiler.shared.increment("translation.modelCall")
                     PerformanceProfiler.shared.increment("translation.modelBatchSegments", by: missing.count)
                     var output = Array(repeating: "", count: missing.count)
+                    let performanceModelStarted = DispatchTime.now().uptimeNanoseconds
+                    var firstResponse = true
+                    let contexts = batch.compactMap(\.diagnosticContext)
+                    var linked = Set<UUID>()
+                    let uniqueContexts = contexts.filter { linked.insert($0.id).inserted }
+                    func modelEvent(_ name:String,_ fields:[String:String]) {
+                        var values=fields
+                        values["modelBatch"]=modelBatchID.uuidString
+                        values["kind"]=batch.first?.prefetch != nil ? "prefetch" : "foreground"
+                        if uniqueContexts.isEmpty { diagnosticRecorder?.event(name,values) }
+                        else { for context in uniqueContexts { context.recorder?.event(name,frame:context.id,values) } }
+                    }
+                    modelEvent("translation.model.start",["count":String(missing.count)])
+                    defer { modelEvent("translation.model.end",["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-performanceModelStarted)/1e9)]) }
                     var received = Set<Int>()
-                    let diagnosticModelID=UUID(),modelStarted=Date()
+                    let diagnosticModelID=modelBatchID,modelStarted=Date()
                     let runningPrefetch = batch.first.flatMap { $0.prefetch == nil ? nil : $0.id }
                     if let runningPrefetch { runningPrefetchIDs.insert(runningPrefetch) }
                     defer { if let runningPrefetch { runningPrefetchIDs.remove(runningPrefetch) } }
@@ -291,11 +315,18 @@ final class TranslationBroker: ObservableObject {
                                 self.diagnosticRecorder?.event("translation.response.invalid", ["index":String(index)])
                                 throw TranslatorError.translationSessionUnavailable
                             }
+                            if firstResponse {
+                                firstResponse = false
+                                modelEvent("translation.model.first_response",["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-performanceModelStarted)/1e9)])
+                            }
                             let key = missing[index]
                             output[index] = text
                             self.segmentCache.insert(text, for: key)
                             batchResults[key] = text
                             PerformanceProfiler.shared.increment("translation.segmentTranslated")
+                            if received.count == missing.count {
+                                modelEvent("translation.model.last_response",["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-performanceModelStarted)/1e9)])
+                            }
                             finishReady()
                         }
                         guard received.count == missing.count else { throw TranslatorError.translationSessionUnavailable }

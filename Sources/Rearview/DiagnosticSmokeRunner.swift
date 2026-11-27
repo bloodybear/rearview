@@ -45,6 +45,7 @@ import AppKit
             try await Task.sleep(for:.milliseconds(150)) // Let the submitted frame's actual AppKit draw finish.
             let snapshot=c.diagnosticSnapshot()
             let manifest=try await Task.detached { try DiagnosticBundleWriter.write(snapshot,options:.init(),destination:destination) }.value
+            _ = try await Task.detached { try DiagnosticBundleWriter.write(snapshot,options:.init(includesContent:false),destination:destination.deletingPathExtension().appendingPathExtension("content-free.zip")) }.value
             await c.stop();worker?.cancel();installed.cancel()
             guard output.finished,manifest.frames.contains(where: { $0.files.contains("composite.png") }) else { throw CocoaError(.coderValueNotFound) }
             print(destination.path);return 0

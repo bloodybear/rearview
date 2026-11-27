@@ -12,7 +12,7 @@ package class AXTextAccess {
         recordAXQuery()
         queryCount += 1
         var value: CFTypeRef?
-        let result=AXUIElementCopyAttributeValue(e, name as CFString, &value)
+        let result=timedAXAttribute(e, name as CFString, &value)
         recordAXResult(name,result)
         return result == .success ? value : nil
     }
@@ -23,7 +23,7 @@ package class AXTextAccess {
         recordAXQuery()
         queryCount += 1
         var value: CFTypeRef?
-        let result = AXUIElementCopyParameterizedAttributeValue(e, name as CFString, input, &value)
+        let result = timedAXParameter(e, name as CFString, input, &value)
         lastParameterizedResult = result.rawValue
         recordAXResult(name,result)
         return result == .success ? value : nil
@@ -50,7 +50,7 @@ package class AXTextAccess {
         recordAXQuery()
         queryCount += 1
         var raw: CFArray?
-        let result=AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw)
+        let result=timedAXMultiple(element, names as CFArray, [], &raw)
         recordAXResult("multipleAttributes",result)
         guard result == .success,
               let values = raw as? [Any] else { return [:] }

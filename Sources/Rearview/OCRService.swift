@@ -122,8 +122,12 @@ final class OCRService: @unchecked Sendable {
         includeRejectedAlternatives: Bool, settings: OCRSettings,
         direction: TranslationDirection
     ) async throws -> RecognitionBatch {
-        try await withCheckedThrowingContinuation { continuation in
+        let diagnostic = DiagnosticTaskScope.context
+        let timing = OCRDiagnosticTiming()
+        let result: RecognitionBatch
+        do { result = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                timing.entered = DispatchTime.now().uptimeNanoseconds
                 autoreleasepool {
                     let preparedImage = ocrScaledImage(image, by: settings.imageScale)
                     guard preparedImage.width > 2, preparedImage.height > 2 else {
@@ -174,7 +178,12 @@ final class OCRService: @unchecked Sendable {
                     ))
                 }
             }
+        } } catch {
+            await diagnostic?.recordTiming("ocr.recognition",started:timing.queued,entered:timing.entered,ended:DispatchTime.now().uptimeNanoseconds)
+            throw error
         }
+        await diagnostic?.recordTiming("ocr.recognition",started:timing.queued,entered:timing.entered,ended:DispatchTime.now().uptimeNanoseconds)
+        return result
     }
 
     @available(macOS 26.0, *)
@@ -437,4 +446,10 @@ enum ColorSampler {
             : RGBAColor(red: 0.96, green: 0.96, blue: 0.96, alpha: 1)
         return (background, foreground)
     }
+}
+
+/// Written before continuation delivery; the measured work includes worker-result delivery.
+private final class OCRDiagnosticTiming: @unchecked Sendable {
+    let queued = DispatchTime.now().uptimeNanoseconds
+    var entered: UInt64 = 0
 }

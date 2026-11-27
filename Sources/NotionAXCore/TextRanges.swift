@@ -72,8 +72,8 @@ package final class RangeInvestigator {
             calls += 1
             var output: CFTypeRef?
             let error: AXError
-            if let input { error = AXUIElementCopyParameterizedAttributeValue(element, key as CFString, input, &output) }
-            else { error = AXUIElementCopyAttributeValue(element, key as CFString, &output) }
+            if let input { error = timedAXParameter(element, key as CFString, input, &output) }
+            else { error = timedAXAttribute(element, key as CFString, &output) }
             recordAXResult(key,error)
             return error == .success ? output : nil
         }

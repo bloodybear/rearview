@@ -1,0 +1,67 @@
+import XCTest
+import AppKit
+@testable import Rearview
+
+final class DiagnosticPerformanceTests:XCTestCase {
+    func event(_ frame:UUID? = nil, fields:[String:String] = [:], date:Date = Date()) -> DiagnosticEvent {
+        .init(sequence:1,date:date,uptime:1,name:"ax.access",frame:frame,fields:fields)
+    }
+    func testPerformanceBoundaryExcludesContentAndRetainsNumbers() {
+        let value=DiagnosticPerformanceHistory.sanitized(event(fields:["seconds":"0.35","title":"MY_SECRET","url":"https://secret","rawError":"MY_SECRET","ax.stage.tree.seconds":"0.1"]))!
+        XCTAssertEqual(value.fields,["seconds":"0.35","ax.stage.tree.seconds":"0.1"])
+    }
+    func testHistorySurvivesPayloadEvictionAndHasFrameTimeLimits() {
+        var history=DiagnosticPerformanceHistory()
+        let date=Date()
+        for _ in 0..<600 { history.append(event(UUID(),fields:["seconds":"1"],date:date)) }
+        let snapshot=history.snapshot(now:date)
+        XCTAssertEqual(snapshot.records.count,512);XCTAssertEqual(snapshot.droppedRecords,88)
+        XCTAssertTrue(history.snapshot(now:date.addingTimeInterval(301)).records.isEmpty)
+    }
+    func testHistoryHasIndependentByteLimit() throws {
+        var history=DiagnosticPerformanceHistory()
+        let fields=Dictionary(uniqueKeysWithValues:(0..<1000).map { ("metric\($0)","1234567890") })
+        for _ in 0..<400 { history.append(event(fields:fields)) }
+        let snapshot=history.snapshot(now:Date())
+        XCTAssertGreaterThan(snapshot.droppedRecords,0)
+        XCTAssertLessThan(snapshot.records.count,400)
+    }
+    @MainActor func testContentExcludedExportContainsPerformanceAndNoPayload() throws {
+        let recorder=DiagnosticRecorder(byteLimit:1);recorder.begin()
+        let context=CGContext(data:nil,width:2,height:2,bitsPerComponent:8,bytesPerRow:8,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let id=recorder.startFrame(image:context.makeImage()!,frameID:1,receivedAt:1,generation:1,revision:1,task:1,mode:"ax")!
+        recorder.add("private.json",document:.init(["source":"MY_SECRET"],estimatedBytes:20),to:id)
+        recorder.event("ax.finished",frame:id,["seconds":"0.5","status":"partial"])
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let manifest=try DiagnosticBundleWriter.writeFolder(recorder.snapshot(),options:.init(includesContent:false),to:root)
+        XCTAssertEqual(manifest.performanceFile,"performance.json")
+        XCTAssertTrue(manifest.frames.allSatisfy { $0.files.isEmpty })
+        let data=try Data(contentsOf:root.appendingPathComponent("performance.json"))
+        XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("MY_SECRET"))
+        let decoder=JSONDecoder();decoder.dateDecodingStrategy = .iso8601
+        let performance=try decoder.decode(DiagnosticPerformance.self,from:data)
+        XCTAssertTrue(performance.records.contains { $0.name=="ax.finished" })
+    }
+    @MainActor func testCurrentScreenPerformanceIncludesReferenceButNotUnrelatedFrame() throws {
+        let recorder=DiagnosticRecorder();recorder.begin()
+        let context=CGContext(data:nil,width:2,height:2,bitsPerComponent:8,bytesPerRow:8,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let image=context.makeImage()!
+        func start(_ number:UInt64)->UUID { recorder.startFrame(image:image,frameID:number,receivedAt:number,generation:1,revision:1,task:number,mode:"ax")! }
+        let a=start(1);recorder.event("ax.finished",frame:a,["seconds":"0.1"])
+        recorder.submitted(MirrorFrame(image:image,translatedItems:[],frameID:1),id:a)
+        let b=start(2);recorder.recordReference(frameID:1,to:b)
+        recorder.submitted(MirrorFrame(image:image,translatedItems:[],frameID:2),id:b)
+        let c=start(3);recorder.event("ax.finished",frame:c,["seconds":"0.3"])
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        _=try DiagnosticBundleWriter.writeFolder(recorder.snapshot(),options:.init(includesContent:false,includesRecentLogs:false),to:root)
+        let decoder=JSONDecoder();decoder.dateDecodingStrategy = .iso8601
+        let data=try Data(contentsOf:root.appendingPathComponent("performance.json"))
+        let performance=try decoder.decode(DiagnosticPerformance.self,from:data)
+        XCTAssertTrue(performance.records.contains { $0.frame==a })
+        XCTAssertTrue(performance.records.contains { $0.frame==b })
+        XCTAssertFalse(performance.records.contains { $0.frame==c })
+    }
+
+}

@@ -658,6 +658,17 @@ enum AXLineRendering {
     /// One captured frame owns this state. No coordinates, colors, or layouts
     /// survive into the next capture. All storage is confined to the layout queue.
     final class Session: @unchecked Sendable {
+        private let diagnostic: DiagnosticFrameContext?
+        init(diagnostic:DiagnosticFrameContext? = nil) { self.diagnostic = diagnostic }
+        private final class Timing: @unchecked Sendable {
+            let queued = DispatchTime.now().uptimeNanoseconds
+            var entered:UInt64 = 0, ended:UInt64 = 0
+        }
+        private func report(_ timing:Timing,stage:String) async {
+            guard let diagnostic, timing.entered > 0 else { return }
+            await diagnostic.recordTiming(stage,started:timing.queued,entered:timing.entered,ended:timing.ended)
+        }
+
         private var prepared: [Int:AXPreparedArtwork] = [:]
         private var preparedCount = 0
         private var frameID: UInt64?
@@ -673,28 +684,34 @@ enum AXLineRendering {
         }
 
         func prepare(_ value: SessionCoordinator.AXTranslatedFrame, node: Int) async {
+            let timing = Timing()
             let cancellation = AXLayoutCancellation()
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     queue.async {
+                        timing.entered = DispatchTime.now().uptimeNanoseconds
                         if !cancellation.cancelled {
                             self.selectFrame(value.frame)
-                            guard let paragraph = self.paragraphs[node] else { continuation.resume(); return }
+                            guard let paragraph = self.paragraphs[node] else { timing.ended = DispatchTime.now().uptimeNanoseconds; continuation.resume(); return }
                             let result = AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,
                                 isCancelled:{ cancellation.cancelled })
                             if !cancellation.cancelled { self.prepared[node] = result; self.preparedCount += 1 }
                         }
+                        timing.ended = DispatchTime.now().uptimeNanoseconds
                         continuation.resume()
                     }
                 }
             } onCancel: { cancellation.cancel() }
+            await report(timing,stage:"render.paragraph")
         }
 
         func render(_ value: SessionCoordinator.AXTranslatedFrame) async -> AXRenderArtwork {
+            let timing = Timing()
             let cancellation = AXLayoutCancellation()
-            return await withTaskCancellationHandler {
+            let result: AXRenderArtwork = await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     queue.async {
+                        timing.entered = DispatchTime.now().uptimeNanoseconds
                         self.selectFrame(value.frame)
                         let visible = Set(value.entries.map(\.node))
                         let parts = value.frame.snapshot.paragraphUnits.map { paragraph in
@@ -702,11 +719,14 @@ enum AXLineRendering {
                             return AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,isCancelled:{ cancellation.cancelled })
                         }
                         let artwork = compose(parts,image:value.frame.image)
-                        continuation.resume(returning:artwork.adding(value.retainedBody,
-                            size:CGSize(width:value.frame.image.width,height:value.frame.image.height)))
+                        let final = artwork.adding(value.retainedBody,size:CGSize(width:value.frame.image.width,height:value.frame.image.height))
+                        timing.ended = DispatchTime.now().uptimeNanoseconds
+                        continuation.resume(returning:final)
                     }
                 }
             } onCancel: { cancellation.cancel() }
+            await report(timing,stage:"render.composition")
+            return result
         }
 
         func preparationCount() async -> Int {

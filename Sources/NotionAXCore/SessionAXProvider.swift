@@ -93,7 +93,9 @@ struct AXScrollAnchors {
 
 public protocol SessionAXProvider: Sendable {
     func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot
+    func performanceProgress() -> [String:String]
     func diagnosticSnapshot() async -> AXCollectionDiagnostics?
+    func diagnosticSnapshot(for requestID:UUID) async -> AXCollectionDiagnostics?
     func endSession() async
     func suspendCollection() async
     func nextPrefetchSource(requestID: UUID) async throws -> String?
@@ -101,7 +103,12 @@ public protocol SessionAXProvider: Sendable {
 }
 public extension SessionAXProvider {
     func suspendCollection() async { await endSession() }
+    func performanceProgress() -> [String:String] { [:] }
     func diagnosticSnapshot() async -> AXCollectionDiagnostics? { nil }
+    func diagnosticSnapshot(for requestID:UUID) async -> AXCollectionDiagnostics? {
+        guard let result=await diagnosticSnapshot(), result.fields["requestID"] == nil || result.fields["requestID"] == requestID.uuidString else { return nil }
+        return result
+    }
     func nextPrefetchSource(requestID: UUID) async throws -> String? { nil }
     func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion? { nil }
 }
@@ -237,9 +244,17 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
 
     private var activationFacts: [String:String] = [:]
     private var lastDiagnostic: AXCollectionDiagnostics?
+    private var recentDiagnostics: [(UUID,AXCollectionDiagnostics)] = []
+    public func diagnosticSnapshot(for requestID:UUID) async -> AXCollectionDiagnostics? {
+        await withCheckedContinuation { continuation in queue.async {
+            continuation.resume(returning:self.recentDiagnostics.last(where:{$0.0==requestID})?.1)
+        } }
+    }
     public func diagnosticSnapshot() async -> AXCollectionDiagnostics? {
         await withCheckedContinuation { continuation in queue.async { continuation.resume(returning:self.lastDiagnostic) } }
     }
+    private let progress = AXCollectionProgress()
+    public func performanceProgress() -> [String:String] { progress.snapshot() }
     private let queue = DispatchQueue(label: "rearview.ax-extraction", qos: .userInitiated)
     // Accessed exclusively on queue. Ending a session leaves target AX activation enabled.
     private var activation: (pid_t, AXUIElement)?
@@ -284,6 +299,8 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         await withCheckedContinuation { continuation in queue.async { self.clearSessionActivation(); continuation.resume() } }
     }
     public func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot {
+        let queuedAt = DispatchTime.now().uptimeNanoseconds
+        progress.update(request:request.diagnosticRequestID,stage:"queue",started:queuedAt)
         let waitStart = prefetchReadInFlight() ? ProcessInfo.processInfo.systemUptime : nil
         let cancellation = AXCancellation()
         return try await withTaskCancellationHandler {
@@ -291,13 +308,13 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 queue.async {
                     self.setActiveCancellation(cancellation)
                     defer { self.setActiveCancellation(nil) }
-                    do { continuation.resume(returning: try self.collect(request, cancellation, prefetchWait: waitStart.map { ProcessInfo.processInfo.systemUptime - $0 })) }
+                    do { continuation.resume(returning: try self.collect(request, cancellation, prefetchWait: waitStart.map { ProcessInfo.processInfo.systemUptime - $0 }, queueWait:Double(DispatchTime.now().uptimeNanoseconds-queuedAt)/1e9)) }
                     catch { continuation.resume(throwing: error) }
                 }
             }
         } onCancel: { cancellation.cancel() }
     }
-    private func collect(_ request: AXExtractionRequest, _ cancellation: AXCancellation, prefetchWait: TimeInterval?) throws -> AXExtractionSnapshot {
+    private func collect(_ request: AXExtractionRequest, _ cancellation: AXCancellation, prefetchWait: TimeInterval?, queueWait:Double) throws -> AXExtractionSnapshot {
         candidates = []; prefetchID = nil
         scrollAnchors = nil
         let previousCoordinates = coordinateReference.flatMap { id, previous, coordinates in
@@ -308,12 +325,19 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         coordinateReference = nil
         let started=Date()
         let queries=AXQueryDiagnostics()
+        queries.onStage = { [progress] stage,started in progress.update(request:request.diagnosticRequestID,stage:stage,started:started) }
+        queries.enter("request")
         var diagnostic=AXCollectionDiagnostics(fields:["requestID":request.diagnosticRequestID.uuidString,"stage":"request","processID":String(request.processID),"windowID":String(request.windowID)])
+        diagnostic.fields["queueWaitSeconds"] = String(queueWait)
         Thread.current.threadDictionary["rearview.ax.diagnostics"]=queries
         defer {
+            queries.enter("finished")
             diagnostic.fields["elapsedSeconds"]=String(Date().timeIntervalSince(started))
             diagnostic.queryResults=queries.counts
+            diagnostic.fields.merge(queries.timingFields) { _,new in new }
             self.lastDiagnostic=diagnostic
+            self.recentDiagnostics.append((request.diagnosticRequestID,diagnostic))
+            if self.recentDiagnostics.count > 16 { self.recentDiagnostics.removeFirst() }
             Thread.current.threadDictionary.removeObject(forKey:"rearview.ax.diagnostics")
         }
         try cancellation.check()
@@ -325,17 +349,18 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         guard AXIsProcessTrusted() else { throw AXExtractionError.permissionDenied }
         guard let process = NSRunningApplication(processIdentifier: request.processID), !process.isTerminated,
               process.bundleIdentifier == "notion.id" else { throw AXExtractionError.targetTerminated }
+        enterAXStage("initialization")
         let initializationStarted = Date()
         var initialized = false
         if activation?.0 != request.processID {
             clearSessionActivation()
             let app = AXUIElementCreateApplication(request.processID)
-            AXUIElementSetMessagingTimeout(app, 0.35)
+            _ = timedAXTimeout(app, 0.35)
             diagnostic.fields["stage"]="activation"
             let prior = get(app, "AXManualAccessibility")
             diagnostic.fields["previousManualAccessibility"]=(prior as? Bool).map(String.init) ?? "unavailable"
             activatedAt = ProcessInfo.processInfo.systemUptime
-            let setResult=AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            let setResult=timedAXSet(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             diagnostic.fields["manualAccessibilitySetResult"]=String(setResult.rawValue)
             diagnostic.fields["manualAccessibilityReadback"]=(get(app,"AXManualAccessibility") as? Bool).map(String.init) ?? "unavailable"
             activationFacts=diagnostic.fields.filter { ["previousManualAccessibility","manualAccessibilitySetResult","manualAccessibilityReadback"].contains($0.key) }
@@ -358,6 +383,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             diagnostic.fields["matchingWindows"] = nil
             diagnostic.fields["matchingVisibleWindows"] = nil
             diagnostic.fields["windowMatchMethod"] = nil
+            enterAXStage("window_mapping")
             let mappingStarted = Date()
             if boundWindow?.id != request.windowID { boundWindow = nil }
             let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], request.windowID) as? [[String: Any]] ?? []
@@ -444,6 +470,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 pendingError = error
                 reasons = ["visibility_search_unavailable"]
             }
+            for reason in reasons { diagnostic.fields["readinessReason."+reason] = "1" }
             let elapsed = ProcessInfo.processInfo.systemUptime - activatedAt
             attempts.append(["startedAfterActivationSeconds":attemptStarted,
                 "elapsedSeconds":elapsed-attemptStarted,"reasons":reasons,
@@ -463,6 +490,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 break
             }
             diagnostic.fields["stage"]="activation_readiness_wait"
+            enterAXStage("readiness_wait")
             totalWait += try AXActivationReadiness.wait(delay,cancellation:cancellation)
         }
         var metadata = try JSONSerialization.jsonObject(with: snapshot.metadata) as! [String: Any]
@@ -473,6 +501,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         metadata["activationObservationDelaySeconds"] = totalWait
         metadata["activationReadinessAttempts"] = attempts
         metadata["activationReadinessExit"] = diagnostic.fields["activationReadinessExit"]
+        enterAXStage("provider_serialization")
         snapshot = try AXExtractionSnapshot(nodes: JSONSerialization.jsonObject(with:snapshot.nodes) as! [[String:Any]], selected: JSONSerialization.jsonObject(with:snapshot.selected) as! [[String:Any]], paragraphs: (JSONSerialization.jsonObject(with:snapshot.paragraphs) as! [String:Any])["units"] as! [[String:Any]], metadata: metadata)
         diagnostic.fields["stage"]="finished"
         diagnostic.fields["status"]=snapshot.status.rawValue

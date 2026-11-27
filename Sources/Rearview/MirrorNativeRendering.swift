@@ -1139,6 +1139,8 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             dirtyRect.fill(using: .copy)
         }
         guard let snapshot = frameSnapshot else { return }
+        let diagnosticDrawStart = DispatchTime.now().uptimeNanoseconds
+        defer { snapshot.diagnosticContext?.recordTiming("render.native_draw",started:diagnosticDrawStart,entered:diagnosticDrawStart,ended:DispatchTime.now().uptimeNanoseconds) }
         let imageRect = imageRect(for: CGSize(width: snapshot.image.width, height: snapshot.image.height))
         guard imageRect.width > 0, imageRect.height > 0 else { return }
         let imageToDraw = window?.inLiveResize == true ? liveResizeCompositeImage : renderer.image
@@ -1214,7 +1216,9 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             .mirrorComposite, frameID: snapshot.frameID,
             itemCount: snapshot.translatedItems.count
         )
+        let diagnosticRenderStart = DispatchTime.now().uptimeNanoseconds
         renderer.render(frame: snapshot, backgroundOpacity: backgroundOpacity)
+        snapshot.diagnosticContext?.recordTiming("render.native_composition",started:diagnosticRenderStart,entered:diagnosticRenderStart,ended:DispatchTime.now().uptimeNanoseconds)
         if let context=snapshot.diagnosticContext,let recorder=context.recorder,recorder.enabled,recorder.matches(context.id) {
             recorder.mark(renderer.image == nil ? "render.failed":"render.composited",id:context.id,["backgroundOpacity":String(Double(backgroundOpacity))])
             recorder.image("composite.png",renderer.image,to:context.id)
