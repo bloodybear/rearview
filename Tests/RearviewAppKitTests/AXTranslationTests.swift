@@ -5,12 +5,13 @@ import XCTest
 
 @MainActor private final class AXTestTranslator: SessionTranslationProvider {
     var calls: [(String, TranslationRequestOptions)] = []
+    var followUps: [Bool] = []
     var action: (String) throws -> String = { $0 }
     func setDirection(_ direction: TranslationDirection) {}
     func setProtectsNonSourceText(_ enabled: Bool) {}
     func translate(_ source: String) async throws -> String { try action(source) }
     func translate(_ source: String, options: TranslationRequestOptions) async throws -> String {
-        calls.append((source, options)); return try action(source)
+        calls.append((source, options)); followUps.append(TranslationScheduling.isFollowUp); return try action(source)
     }
 }
 
@@ -245,6 +246,151 @@ import XCTest
         XCTAssertFalse(broker.isReadyForTranslation)
         XCTAssertTrue(broker.preparationError?.contains("model-unavailable") == true)
     }
+    func testStreamingCompletesRequestsBeforeBatchEndsAndKeepsPartialSuccess() async throws {
+        let broker = TranslationBroker(direction:.japaneseToKorean,protectsNonSourceText:false)
+        var release: CheckedContinuation<Void,Never>?
+        var calls = 0
+        let worker = Task { await broker.runStreaming(prepare:{},model:{ sources, receive in
+            calls += 1
+            if calls == 1 {
+                let fast = try XCTUnwrap(sources.firstIndex(of:"日本語"))
+                try receive(fast,"먼저 완료")
+                await withCheckedContinuation { release = $0 }
+                throw NSError(domain:"partial-batch",code:1)
+            }
+            for (index,source) in sources.enumerated() { try receive(index,"완료:"+source) }
+        }) }
+        defer { worker.cancel(); release?.resume() }
+        try await ready(broker)
+        let fast = Task { try await broker.translate("日本語") }
+        let slow = Task { try await broker.translate("長い文章") }
+        let actual = try await fast.value
+        XCTAssertEqual(actual,"먼저 완료")
+        let cached = try await broker.translate("日本語")
+        XCTAssertEqual(cached,actual)
+        let continuation = try XCTUnwrap(release)
+        release = nil; continuation.resume()
+        do { _ = try await slow.value; XCTFail("Unfinished request must fail") } catch {}
+        let recovered = try await broker.translate("長い文章")
+        XCTAssertEqual(recovered,"완료:長い文章")
+        XCTAssertEqual(calls,2)
+    }
+
+    func testStreamingReorderedSegmentsAssembleOnlyWhenComplete() async throws {
+        let broker = TranslationBroker(direction:.japaneseToKorean,protectsNonSourceText:true)
+        let worker = Task { await broker.runStreaming(prepare:{},model:{ sources,receive in
+            for index in sources.indices.reversed() { try receive(index,"번역:"+sources[index]) }
+        }) }
+        defer { worker.cancel() }
+        try await ready(broker)
+        let output = try await broker.translate("  x = \"保存\"; y = \"確認\"",options:.init(
+            protectsNonSourceText:true,context:"stream-code",preservesCodeSyntax:true))
+        XCTAssertEqual(output,"  x = \"번역:保存\"; y = \"번역:確認\"")
+    }
+
+    func testStreamingMissingAndInvalidResponsesFailWithoutHanging() async throws {
+        for invalid in [false,true] {
+            let broker = TranslationBroker(direction:.japaneseToKorean)
+            let worker = Task { await broker.runStreaming(prepare:{},model:{ sources,receive in
+                if invalid { try receive(sources.count,"잘못된 결과") }
+            }) }
+            try await ready(broker)
+            do { _ = try await broker.translate("日本語"); XCTFail("Must reject invalid/missing response") } catch {}
+            worker.cancel(); await worker.value
+        }
+    }
+
+    func testDuplicateStreamingResponseFailsOnlyUnfinishedRequests() async throws {
+        let broker = TranslationBroker(direction:.japaneseToKorean,protectsNonSourceText:false)
+        let worker = Task { await broker.runStreaming(prepare:{},model:{ sources,receive in
+            let index = try XCTUnwrap(sources.firstIndex(of:"日本語"))
+            try receive(index,"완료")
+            try receive(index,"중복")
+        }) }
+        defer { worker.cancel() }
+        try await ready(broker)
+        let first=Task { try await broker.translate("日本語") }
+        let second=Task { try await broker.translate("説明") }
+        let translated=try await first.value
+        XCTAssertEqual(translated,"완료")
+        do { _ = try await second.value;XCTFail("Duplicate response must fail the unfinished request") } catch {}
+        let cached=try await broker.translate("日本語")
+        XCTAssertEqual(cached,"완료")
+    }
+
+    func testStreamingPolicyChangeDiscardsLaterResponsesAndCachedPartialSuccess() async throws {
+        let broker = TranslationBroker(direction:.japaneseToKorean,protectsNonSourceText:true)
+        var release: CheckedContinuation<Void,Never>?
+        var calls=0
+        let worker=Task { await broker.runStreaming(prepare:{},model:{ sources,receive in
+            calls += 1
+            if calls == 1 {
+                let index=try XCTUnwrap(sources.firstIndex(of:"日本語"))
+                try receive(index,"이전 정책")
+                await withCheckedContinuation { release = $0 }
+                for i in sources.indices where i != index { try receive(i,"늦은 응답") }
+            } else {
+                for i in sources.indices { try receive(i,"새 정책") }
+            }
+        }) }
+        defer { worker.cancel();release?.resume() }
+        try await ready(broker)
+        let first=Task { try await broker.translate("日本語") }
+        let second=Task { try await broker.translate("説明") }
+        _ = try await first.value
+        let continuation=try XCTUnwrap(release)
+        broker.setProtectsNonSourceText(false)
+        do { _ = try await second.value;XCTFail("Policy change must fail pending requests") } catch {}
+        let replacement=Task { try await broker.translate("日本語") }
+        release=nil;continuation.resume()
+        let actual=try await replacement.value
+        XCTAssertEqual(actual,"새 정책")
+        XCTAssertEqual(calls,2)
+    }
+
+    func testOnlyMarkerFallbackRequestsReceiveFollowUpPriority() async throws {
+        for math in [false,true] {
+            let broker = AXTestTranslator()
+            broker.action = { _ in "표식 없는 결과" }
+            let input = try math ? request("日本語",parts:[.init(kind:.text,text:"日本語"),.init(kind:.math,text:nil),.init(kind:.text,text:"説明")])
+                : request("日本語\n説明")
+            _ = try await AXParagraphTranslator(broker:broker,direction:.japaneseToKorean).translate(input,node:1)
+            XCTAssertEqual(broker.followUps,[false,true,true])
+        }
+        let broker = AXTestTranslator()
+        _ = try await AXParagraphTranslator(broker:broker,direction:.japaneseToKorean,newlineContext:false)
+            .translate(request("日本語\n説明"),node:1)
+        XCTAssertEqual(broker.followUps,[false,false])
+    }
+
+    func testFollowUpIsScheduledBeforeQueuedInitialRequests() async throws {
+        let broker = TranslationBroker(direction:.japaneseToKorean,protectsNonSourceText:false)
+        var release: CheckedContinuation<Void,Never>?
+        var batches: [[String]] = []
+        let worker = Task { await broker.run(prepare:{},model:{ sources in
+            batches.append(sources)
+            if batches.count == 1 { await withCheckedContinuation { release = $0 } }
+            return sources.map { "번역:"+$0 }
+        }) }
+        defer { worker.cancel();release?.resume() }
+        try await ready(broker)
+        let first = Task { try await broker.translate("日本語開始") }
+        for _ in 0..<1000 where release == nil { try await Task.sleep(for:.milliseconds(1)) }
+        let continuation = try XCTUnwrap(release)
+        let queued = (0..<24).map { index in Task { try await broker.translate("日本語\(index)") } }
+        let followUp = Task { try await TranslationScheduling.$isFollowUp.withValue(true) {
+            try await broker.translate("日本語追加")
+        } }
+        for _ in 0..<30 { await Task.yield() }
+        release = nil; continuation.resume()
+        _ = try await first.value; _ = try await followUp.value
+        for task in queued { _ = try await task.value }
+        XCTAssertEqual(batches[1].first,"日本語追加")
+        let calls=batches.count
+        _ = try await broker.translate("日本語追加")
+        XCTAssertEqual(batches.count,calls,"Scheduling priority must not change cache identity")
+    }
+
     func testDirectionIsPartOfRequestIdentity() {
         let options = TranslationRequestOptions(protectsNonSourceText:false,context:"ax")
         XCTAssertNotEqual(TranslationBroker.RequestKey(source:"text",direction:.japaneseToKorean,options:options),

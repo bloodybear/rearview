@@ -12,6 +12,8 @@ enum ProfileStage: String, Codable, CaseIterable, Sendable {
     case translationPrefetchForegroundWait
     case translationQueue
     case translationModel
+    case axParagraphPreparation
+    case axComposition
     case mirrorUpdate
     case mirrorComposite
     case mirrorDraw
@@ -27,6 +29,8 @@ enum ProfileStage: String, Codable, CaseIterable, Sendable {
         case .translationPrefetchForegroundWait: "선행 번역 호출 대기"
         case .translationQueue: L10n.text("번역 큐 대기")
         case .translationModel: L10n.text("번역 모델")
+        case .axParagraphPreparation: "AX 문단 배치 준비"
+        case .axComposition: "AX 최종 합성"
         case .mirrorUpdate: L10n.text("미러 프레임 교체")
         case .mirrorComposite: L10n.text("미러 네이티브 합성")
         case .mirrorDraw: L10n.text("미러 그리기")

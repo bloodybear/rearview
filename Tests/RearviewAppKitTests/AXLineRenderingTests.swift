@@ -119,7 +119,51 @@ final class AXLineRenderingTests: XCTestCase {
         XCTAssertFalse(masked.clipRects.isEmpty)
         XCTAssertTrue(masked.clipRects.allSatisfy { !$0.intersects(CGRect(x:35,y:0,width:20,height:300)) })
     }
+    func testPreparedParagraphsMatchWholeFrameAndAreReused() async throws {
+        let variants = [
+            try renderFrame(clip:true,axRed:true,expansionRight:220),
+            try renderFrame(math:true),
+            try renderFrame(source:"日本語\n説明",translation:"한국어\n설명",logical:true),
+            try renderFrame(hidden:true)
+        ]
+        for frame in variants {
+            let reference = AXLineRendering.build(frame)
+            let session = AXLineRendering.Session()
+            await session.prepare(frame,node:1)
+            let actual = await session.render(frame)
+            let again = await session.render(frame)
+            let count = await session.preparationCount()
+            XCTAssertEqual(count,1)
+            for (a,b) in [(reference.background,actual.background),(reference.text,actual.text),(reference.debug,actual.debug),
+                          (actual.text,again.text)] {
+                XCTAssertEqual(a?.dataProvider?.data as Data?,b?.dataProvider?.data as Data?)
+            }
+            XCTAssertEqual(reference.fragments.map(\.text),actual.fragments.map(\.text))
+            XCTAssertEqual(reference.fragments.map(\.rect),actual.fragments.map(\.rect))
+            XCTAssertEqual(reference.clipRects,actual.clipRects)
+            XCTAssertEqual(reference.selectionClipRects,actual.selectionClipRects)
+            XCTAssertEqual(reference.items.map(\.translatedText),actual.items.map(\.translatedText))
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            XCTAssertEqual(try encoder.encode(reference.diagnostics),try encoder.encode(actual.diagnostics))
+            XCTAssertEqual(reference.fullTextHover.map(\.text),actual.fullTextHover.map(\.text))
+        }
+    }
+
+    func testPreparationCannotLeakAcrossCaptureFrames() async throws {
+        let first = try renderFrame(translation:"이전 결과")
+        let second = try renderFrame(translation:"새로운 결과")
+        let newFrame = SessionCoordinator.AXTranslatedFrame(frame:.init(snapshot:second.frame.snapshot,image:second.frame.image,
+            frameID:2,receivedAt:0),entries:second.entries)
+        let session = AXLineRendering.Session()
+        await session.prepare(first,node:1)
+        let actual = await session.render(newFrame)
+        XCTAssertEqual(actual.items.first?.translatedText,"새로운 결과")
+    }
+
     private func render(source: String = "日本語", translation: String = "한국어 👩‍💻 가나다라", heights: [Double] = [18,18], widths: [Double] = [60,60], clip: Bool = false, math: Bool = false, lineStatus: String? = nil, hidden: Bool = false, axRed: Bool = false, pixelScale: Double = 1, logical: Bool = false, expansionRight: Double? = nil, displayRight: Double? = nil, occlusion: CGRect? = nil) throws -> AXRenderArtwork {
+        AXLineRendering.build(try renderFrame(source:source,translation:translation,heights:heights,widths:widths,clip:clip,math:math,lineStatus:lineStatus,hidden:hidden,axRed:axRed,pixelScale:pixelScale,logical:logical,expansionRight:expansionRight,displayRight:displayRight,occlusion:occlusion))
+    }
+    private func renderFrame(source: String = "日本語", translation: String = "한국어 👩‍💻 가나다라", heights: [Double] = [18,18], widths: [Double] = [60,60], clip: Bool = false, math: Bool = false, lineStatus: String? = nil, hidden: Bool = false, axRed: Bool = false, pixelScale: Double = 1, logical: Bool = false, expansionRight: Double? = nil, displayRight: Double? = nil, occlusion: CGRect? = nil) throws -> SessionCoordinator.AXTranslatedFrame {
         let canvasHeight = max(200,heights.count*25+40)
         let ctx = CGContext(data:nil,width:300,height:canvasHeight,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.setFillColor(NSColor.white.cgColor);ctx.fill(CGRect(x:0,y:0,width:300,height:canvasHeight))
@@ -160,7 +204,7 @@ final class AXLineRenderingTests: XCTestCase {
         if math { payload["segments"] = [["id":0,"source":"日本語","status":"translated","translation":translation]] }
         let entry = try JSONDecoder().decode(AXParagraphTranslation.self,from:JSONSerialization.data(withJSONObject:payload))
         let restored = try AXExtractionSnapshot(nodes:snapshot.nodes,selected:snapshot.selected,paragraphs:snapshot.paragraphs,metadata:snapshot.metadata)
-        return AXLineRendering.build(.init(frame:.init(snapshot:restored,image:ctx.makeImage()!,frameID:1,receivedAt:0),entries:[entry]))
+        return .init(frame:.init(snapshot:restored,image:ctx.makeImage()!,frameID:1,receivedAt:0),entries:[entry])
     }
     private func renderCode(hidden:Bool = false, geometry:Bool = true, failed:Bool = false, wraps:Bool = false, decorated:Bool = false) throws -> AXRenderArtwork {
         let source = "  x = \"日本語\";\n\n"

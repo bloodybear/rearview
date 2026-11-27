@@ -21,6 +21,10 @@ final class TranslationPrefetch {
     var cancelled = false
 }
 
+enum TranslationScheduling {
+    @TaskLocal static var isFollowUp = false
+}
+
 @MainActor
 final class TranslationBroker: ObservableObject {
     struct RequestKey: Hashable {
@@ -35,6 +39,7 @@ final class TranslationBroker: ObservableObject {
         let key: RequestKey
         let plan: TranslationPlan
         let prefetch: TranslationPrefetch?
+        let isFollowUp: Bool
         let enqueuedAt: UInt64
     }
     private struct Waiter {
@@ -147,7 +152,7 @@ final class TranslationBroker: ObservableObject {
                         plan: LanguageProtector.makeTranslationPlan(for: text, direction: direction,
                             protectNonSourceText: options.protectsNonSourceText,
                             preserveCodeSyntax: options.preservesCodeSyntax),
-                        prefetch: prefetch, enqueuedAt: DispatchTime.now().uptimeNanoseconds))
+                        prefetch: prefetch, isFollowUp: TranslationScheduling.isFollowUp, enqueuedAt: DispatchTime.now().uptimeNanoseconds))
                 }
                 waiters[requestID, default: []].append(Waiter(id: waiterID, continuation: continuation))
             }
@@ -170,23 +175,31 @@ final class TranslationBroker: ObservableObject {
         } else { waiters[requestID] = values }
     }
     func run(session: TranslationSession) async {
-        await run(prepare: { try await session.prepareTranslation() }, model: { sources in
+        await runStreaming(prepare: { try await session.prepareTranslation() }, model: { sources, receive in
             nonisolated(unsafe) let requests = sources.enumerated().map {
                 TranslationSession.Request(sourceText: $1, clientIdentifier: String($0))
             }
-            let responses = try await session.translations(from: requests)
-            var result: [String?] = Array(repeating: nil, count: sources.count)
-            for response in responses {
-                if let id = response.clientIdentifier, let index = Int(id), result.indices.contains(index) {
-                    result[index] = response.targetText
+            var received = Set<Int>()
+            for try await response in session.translate(batch: requests) {
+                guard let id = response.clientIdentifier, let index = Int(id),
+                      sources.indices.contains(index), received.insert(index).inserted else {
+                    throw TranslatorError.translationSessionUnavailable
                 }
+                try receive(index, response.targetText)
             }
-            guard result.allSatisfy({ $0 != nil }) else { throw TranslatorError.translationSessionUnavailable }
-            return result.map { $0! }
+            guard received.count == sources.count else { throw TranslatorError.translationSessionUnavailable }
         })
     }
-    /// Shared worker seam also used by deterministic cache/cancellation tests.
+    /// Array adapter retained for deterministic cache/cancellation tests.
     func run(prepare: () async throws -> Void, model: ([String]) async throws -> [String]) async {
+        await runStreaming(prepare: prepare, model: { sources, receive in
+            let output = try await model(sources)
+            guard output.count == sources.count else { throw TranslatorError.translationSessionUnavailable }
+            for (index, text) in output.enumerated() { try receive(index, text) }
+        })
+    }
+    func runStreaming(prepare: () async throws -> Void,
+        model: @MainActor ([String], @MainActor (Int, String) throws -> Void) async throws -> Void) async {
         let activeGeneration = sessionGeneration
         preparationError = nil
         diagnosticRecorder?.event("translation.prepare.start")
@@ -213,7 +226,8 @@ final class TranslationBroker: ObservableObject {
             for pending in cancelled { finish(pending, result: .failure(CancellationError())) }
             queue.removeAll { $0.prefetch?.cancelled == true }
             let foreground = prefetchRequests.isEmpty ? queue : queue.filter { $0.prefetch == nil }
-            let batch = foreground.isEmpty ? Array(queue.prefix(1)) : Array(foreground.prefix(24))
+            let prioritized = foreground.filter(\.isFollowUp) + foreground.filter { !$0.isFollowUp }
+            let batch = foreground.isEmpty ? Array(queue.prefix(1)) : Array(prioritized.prefix(24))
             let ids = Set(batch.map(\.id))
             queue.removeAll { ids.contains($0.id) }
             guard !batch.isEmpty else { continue }
@@ -235,21 +249,61 @@ final class TranslationBroker: ObservableObject {
                         } else { PerformanceProfiler.shared.increment("translation.segmentBatchDuplicate") }
                     }
                 }
+                func finishReady() {
+                    for pending in batch {
+                        // An orphaned old request cannot complete newly queued waiters for the same key.
+                        guard requests[pending.key] == pending.id else { continue }
+                        guard pending.plan.segments.allSatisfy({ segment in
+                            segment.kind == .preserve || batchResults[RequestKey(source: segment.text, direction: pending.key.direction, options: pending.key.options)] != nil
+                        }) else { continue }
+                        var output = ""
+                        for segment in pending.plan.segments {
+                            if segment.kind == .preserve { output += segment.text }
+                            else if let text = batchResults[RequestKey(source: segment.text,
+                                direction: pending.key.direction, options: pending.key.options)] { output += text }
+                            else { continue }
+                        }
+                        let willTrim = cache.count >= 512
+                        trimCacheIfNeeded(&cache, maximumCount: 512, removalCount: 128)
+                        cache[pending.key] = output
+                        if pending.prefetch != nil { prefetchedKeys.insert(pending.key) }
+                        if willTrim, !prefetchedKeys.isEmpty { prefetchedKeys = prefetchedKeys.filter { cache[$0] != nil } }
+                        finish(pending, result: .success(output))
+                    }
+                }
+                finishReady()
                 if !missing.isEmpty {
                     let token = PerformanceProfiler.shared.begin(.translationModel, itemCount: missing.count,
                         characterCount: missing.reduce(0) { $0 + $1.source.count })
                     PerformanceProfiler.shared.increment("translation.modelCall")
                     PerformanceProfiler.shared.increment("translation.modelBatchSegments", by: missing.count)
-                    let output: [String]
+                    var output = Array(repeating: "", count: missing.count)
+                    var received = Set<Int>()
                     let diagnosticModelID=UUID(),modelStarted=Date()
                     let runningPrefetch = batch.first.flatMap { $0.prefetch == nil ? nil : $0.id }
                     if let runningPrefetch { runningPrefetchIDs.insert(runningPrefetch) }
                     defer { if let runningPrefetch { runningPrefetchIDs.remove(runningPrefetch) } }
                     do {
-                        output = try await model(missing.map(\.source)); PerformanceProfiler.shared.end(token)
+                        try await model(missing.map(\.source)) { index, text in
+                            guard Self.canCommitResults(activeGeneration: activeGeneration, currentGeneration: self.sessionGeneration,
+                                isCancelled: Task.isCancelled), activePolicy == self.policyGeneration else { return }
+                            guard missing.indices.contains(index), received.insert(index).inserted else {
+                                self.diagnosticRecorder?.event("translation.response.invalid", ["index":String(index)])
+                                throw TranslatorError.translationSessionUnavailable
+                            }
+                            let key = missing[index]
+                            output[index] = text
+                            self.segmentCache.insert(text, for: key)
+                            batchResults[key] = text
+                            PerformanceProfiler.shared.increment("translation.segmentTranslated")
+                            finishReady()
+                        }
+                        guard received.count == missing.count else { throw TranslatorError.translationSessionUnavailable }
+                        PerformanceProfiler.shared.end(token)
                         recordModelBatch(batch,id:diagnosticModelID,sources:missing.map(\.source),outputs:output,error:nil,started:modelStarted)
                     } catch {
-                        recordModelBatch(batch,id:diagnosticModelID,sources:missing.map(\.source),outputs:[],error:error,started:modelStarted)
+                        recordModelBatch(batch,id:diagnosticModelID,sources:missing.map(\.source),outputs:[],error:error,started:modelStarted,
+                            receivedOutputs:Dictionary(uniqueKeysWithValues:received.map { ($0,output[$0]) }))
                         PerformanceProfiler.shared.end(token);throw error
                     }
                     if batch.first?.prefetch != nil {
@@ -260,30 +314,6 @@ final class TranslationBroker: ObservableObject {
                     guard Self.canCommitResults(activeGeneration: activeGeneration, currentGeneration: sessionGeneration,
                         isCancelled: Task.isCancelled) else { return }
                     guard activePolicy == policyGeneration else { continue }
-                    guard output.count == missing.count else { throw TranslatorError.translationSessionUnavailable }
-                    for (key, text) in zip(missing, output) {
-                        segmentCache.insert(text, for: key)
-                        batchResults[key] = text
-                        PerformanceProfiler.shared.increment("translation.segmentTranslated")
-                    }
-                }
-                guard activePolicy == policyGeneration else { continue }
-                for pending in batch {
-                    // An orphaned old request cannot complete newly queued waiters for the same key.
-                    guard requests[pending.key] == pending.id else { continue }
-                    var output = ""
-                    for segment in pending.plan.segments {
-                        if segment.kind == .preserve { output += segment.text }
-                        else if let text = batchResults[RequestKey(source: segment.text,
-                            direction: pending.key.direction, options: pending.key.options)] { output += text }
-                        else { throw TranslatorError.translationSessionUnavailable }
-                    }
-                    let willTrim = cache.count >= 512
-                    trimCacheIfNeeded(&cache, maximumCount: 512, removalCount: 128)
-                    cache[pending.key] = output
-                    if pending.prefetch != nil { prefetchedKeys.insert(pending.key) }
-                    if willTrim, !prefetchedKeys.isEmpty { prefetchedKeys = prefetchedKeys.filter { cache[$0] != nil } }
-                    finish(pending, result: .success(output))
                 }
             } catch {
                 guard activePolicy == policyGeneration else { continue }
@@ -291,8 +321,8 @@ final class TranslationBroker: ObservableObject {
             }
         }
     }
-    private func recordModelBatch(_ batch:[Pending],id:UUID,sources:[String],outputs:[String],error:Error?,started:Date) {
-        let data=DiagnosticModelBatch(id:id,sources:sources,outputs:outputs,error:error.map { String(describing:$0) },seconds:Date().timeIntervalSince(started))
+    private func recordModelBatch(_ batch:[Pending],id:UUID,sources:[String],outputs:[String],error:Error?,started:Date,receivedOutputs:[Int:String]? = nil) {
+        let data=DiagnosticModelBatch(id:id,sources:sources,outputs:outputs,error:error.map { String(describing:$0) },seconds:Date().timeIntervalSince(started),receivedOutputs:receivedOutputs)
         var recorded=Set<UUID>()
         for request in batch {
             guard let context=request.diagnosticContext,recorded.insert(context.id).inserted else { continue }
@@ -359,4 +389,5 @@ private struct DiagnosticModelBatch:Codable {
     let sources,outputs:[String]
     let error:String?
     let seconds:Double
+    let receivedOutputs: [Int:String]?
 }

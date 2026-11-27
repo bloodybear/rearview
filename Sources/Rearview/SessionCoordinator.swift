@@ -912,6 +912,9 @@ final class SessionCoordinator {
                     let direction = self.translationDirection
                     let processor = self.imageOCRProcessor, ocr = self.ocr, broker = self.broker
                     let (events, continuation) = AsyncThrowingStream<AXWorkResult, Error>.makeStream()
+                    guard let capturedFrame = self.latestAXFrame else { return }
+                    let rendering = AXLineRendering.Session()
+                    var completedArtwork: AXRenderArtwork?
                     let entries = try await withThrowingTaskGroup(of:Void.self) { producers in
                         producers.addTask {
                             do {
@@ -949,7 +952,11 @@ final class SessionCoordinator {
                             finished += 1
                             let imageCompleted: Bool
                             switch entry {
-                            case let .paragraph(index,value): completed.append((index,value)); imageCompleted = false
+                            case let .paragraph(index,value):
+                                let prepared = AXTranslatedFrame(frame:capturedFrame,entries:[value])
+                                await rendering.prepare(prepared,node:value.node)
+                                try Task.checkCancellation()
+                                completed.append((index,value)); imageCompleted = false
                             case let .images(value):
                                 images[value.index] = value.result
                                 let ordered = images.keys.sorted().compactMap { images[$0] }
@@ -967,29 +974,34 @@ final class SessionCoordinator {
                                     (artwork == nil || ContinuousClock.now-lastPresentation >= .milliseconds(50))) {
                                     let visible = AXTranslatedFrame(frame:captured,entries:visibleEntries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
                                     if artwork == nil || renderedParagraphs != visibleEntries.count {
-                                        artwork = await AXLineRendering.render(visible)
+                                        artwork = await rendering.render(visible)
                                         renderedParagraphs = visibleEntries.count
                                     }
                                     try Task.checkCancellation()
                                     guard self.generation == activeGeneration, self.contentRevision == activeRevision,
                                           self.ocrTaskSequence == sequence else { throw CancellationError() }
-                                    let presentation = self.axPresentation(visible,artwork:artwork!)
-                                    self.latestAXRenderedFrame = presentation
-                                    self.display(presentation)
-                                    self.onAXPresentation?(visible)
-                                    lastPresentation = .now
+                                    if finished < total {
+                                        let presentation = self.axPresentation(visible,artwork:artwork!)
+                                        self.latestAXRenderedFrame = presentation
+                                        self.display(presentation)
+                                        self.onAXPresentation?(visible)
+                                        lastPresentation = .now
+                                    }
                                 }
                             }
                             self.showProcessingStatus(.translating(completed:finished,total:total),frameID:frame.id,origin:origin)
                         }
                         try await producers.waitForAll()
+                        completedArtwork = artwork
                         return completed.sorted { $0.0 < $1.0 }.map { $0.1 }
                     }
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence,
                           let captured = self.latestAXFrame else { return }
                     let translated = AXTranslatedFrame(frame:captured,entries:entries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
-                    let artwork = await AXLineRendering.render(translated)
+                    let artwork: AXRenderArtwork
+                    if let completedArtwork { artwork = completedArtwork }
+                    else { artwork = await rendering.render(translated) }
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                     let rendered = self.axPresentation(translated,artwork:artwork)

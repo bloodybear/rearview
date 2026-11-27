@@ -42,6 +42,14 @@ struct AXRenderArtwork: @unchecked Sendable {
     var fullTextHover: [AXFullTextHover] = []
 }
 
+// CoreText lines and drawing closures are immutable after preparation. The
+// incremental session accesses them only on AXLineRendering.queue.
+private struct AXPreparedArtwork: @unchecked Sendable {
+    let background: [(CGContext) -> Void]
+    let text: [(CGContext) -> Void]
+    let metadata: AXRenderArtwork
+}
+
 // No AX handles or UI objects cross this queue. Native geometry stays immutable;
 // plain text blocks may provide a wider, separately recorded layout capacity.
 private final class AXLayoutCancellation: @unchecked Sendable {
@@ -72,13 +80,36 @@ struct AXFullTextHover: Codable, Sendable {
         return !clips.reduce([inner]) { rest, clip in rest.flatMap { AXBodyRetention.subtract($0,clip) } }.isEmpty
     }
 }
+private struct AXRenderContext {
+    struct ProbeLine: Decodable {
+        let node: Int
+        let rangeStart, rangeLength: Int?
+        let dy: CGFloat
+        let corrected: AXBox
+    }
+    struct ProbeMetadata: Decodable {
+        let scrollCoordinateProbe: [ProbeLine]?
+        let scrollCoordinateViewport: AXBox?
+        let scrollCoordinateExclusions: [AXBox]?
+    }
+    let observations: [Int:AXNode]
+    let metadata: [String:Any]?
+    let probe: ProbeMetadata?
+    init(_ frame: SessionCoordinator.AXFrameSnapshot) {
+        observations = Dictionary(uniqueKeysWithValues:frame.snapshot.observations.map { ($0.id,$0) })
+        metadata = (try? JSONSerialization.jsonObject(with:frame.snapshot.metadata)) as? [String:Any]
+        probe = frame.appliesScrollCoordinateCorrection
+            ? try? JSONDecoder().decode(ProbeMetadata.self,from:frame.snapshot.metadata) : nil
+    }
+}
+
 enum AXLineRendering {
     static func layoutBox(_ box: CGRect, expansionRight: Double?) -> CGRect {
         guard let right = expansionRight, right.isFinite else { return box }
         return CGRect(x:box.minX,y:box.minY,width:max(box.width,CGFloat(right)-box.minX),height:box.height)
     }
 
-    private static let queue = DispatchQueue(label: "Rearview.ax.layout", qos: .userInitiated)
+    fileprivate static let queue = DispatchQueue(label: "Rearview.ax.layout", qos: .userInitiated)
     static func scrollProbeClips(line: CGRect, regions: [CGRect], delta: CGFloat,
                                  viewport: CGRect, exclusions: [CGRect]) -> [CGRect] {
         regions.flatMap { region -> [CGRect] in
@@ -105,34 +136,30 @@ enum AXLineRendering {
         } onCancel: { cancellation.cancel() }
     }
     static func build(_ value: SessionCoordinator.AXTranslatedFrame, appliesScrollProbe: Bool = true, isCancelled: () -> Bool = { false }) -> AXRenderArtwork {
+        compose([prepare(value, appliesScrollProbe: appliesScrollProbe, isCancelled: isCancelled)],
+                image: value.frame.image)
+    }
+
+    private static func prepare(_ value: SessionCoordinator.AXTranslatedFrame,
+                                paragraphs: [AXParagraph]? = nil, context suppliedContext: AXRenderContext? = nil, appliesScrollProbe: Bool = true,
+                                isCancelled: () -> Bool = { false }) -> AXPreparedArtwork {
         let start = CFAbsoluteTimeGetCurrent()
+        let token = PerformanceProfiler.shared.begin(.axParagraphPreparation,frameID:value.frame.frameID,itemCount:paragraphs?.count ?? value.frame.snapshot.paragraphUnits.count)
+        defer { PerformanceProfiler.shared.end(token) }
         let image = value.frame.image, width = image.width, height = image.height
-        func context() -> CGContext? {
-            CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:0,
-                space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
-        }
-        let bg = context(), fg = context(), debug = context()
+        var backgroundCommands: [(CGContext) -> Void] = []
+        var textCommands: [(CGContext) -> Void] = []
         var selectionClips: [CGRect] = []
         var clipRects: [CGRect] = []
         var diagnostics: [AXRenderDiagnostic] = [], items: [MirrorItem] = [], fragments: [NativeMirrorRenderedFragment] = []
-        let observations = Dictionary(uniqueKeysWithValues:value.frame.snapshot.observations.map { ($0.id,$0) })
-        let metadata = (try? JSONSerialization.jsonObject(with:value.frame.snapshot.metadata)) as? [String:Any]
-        struct ProbeLine: Decodable {
-            let node: Int
-            let rangeStart, rangeLength: Int?
-            let dy: CGFloat
-            let corrected: AXBox
-        }
-        struct ProbeMetadata: Decodable {
-            let scrollCoordinateProbe: [ProbeLine]?
-            let scrollCoordinateViewport: AXBox?
-            let scrollCoordinateExclusions: [AXBox]?
-        }
-        let probeLines: [Int: [ProbeLine]]
+        let context = suppliedContext ?? AXRenderContext(value.frame)
+        let observations = context.observations
+        let metadata = context.metadata
+        let probeLines: [Int: [AXRenderContext.ProbeLine]]
         let probeViewport: CGRect?
         let probeExclusions: [CGRect]
         if appliesScrollProbe, value.frame.appliesScrollCoordinateCorrection,
-           let probe = try? JSONDecoder().decode(ProbeMetadata.self, from: value.frame.snapshot.metadata) {
+           let probe = context.probe {
             probeLines = Dictionary(grouping: (probe.scrollCoordinateProbe ?? []).filter {
                 $0.rangeStart != nil && $0.dy != 0
             }, by: \.node)
@@ -160,7 +187,7 @@ enum AXLineRendering {
         }
         var hover: [AXFullTextHover] = []
         var itemNodes: [UUID:Int] = [:]
-        for paragraph in value.frame.snapshot.paragraphUnits {
+        for paragraph in paragraphs ?? value.frame.snapshot.paragraphUnits {
             var sourceLines = paragraph.lineRanges
             var displayRegions = paragraph.displayRegions.map(\.cgRect)
             if let observations = probeLines[paragraph.node], let probeViewport,
@@ -444,9 +471,11 @@ enum AXLineRendering {
                     let area = allowed.reduce(CGFloat(0)) { $0+$1.width*$1.height }
                     clipped = clipped || area+0.01 < rect.width*rect.height
                     for clip in allowed {
-                        bg?.setFillColor(colors.background.nsColor.cgColor)
                         let sourceMask = clip.intersection(originalRects[index])
-                        if !sourceMask.isNull && !sourceMask.isEmpty { bg?.fill(sourceMask) }
+                        if !sourceMask.isNull && !sourceMask.isEmpty {
+                            let color = colors.background.nsColor.cgColor
+                            backgroundCommands.append { context in context.setFillColor(color); context.fill(sourceMask) }
+                        }
                     }
                     // Consume exactly one ordinary space at a soft-wrapped line start.
                     // Keep the original string/UTF-16 offsets; additional spaces, tabs and
@@ -493,33 +522,38 @@ enum AXLineRendering {
                     let painted = CGRect(x:rect.minX,y:rect.minY,width:min(rect.width,natural*scale),height:rect.height)
                     for clip in allowed {
                         let translatedMask = clip.intersection(painted)
-                        if !translatedMask.isNull && !translatedMask.isEmpty { bg?.fill(translatedMask) }
+                        if !translatedMask.isNull && !translatedMask.isEmpty {
+                            let color = colors.background.nsColor.cgColor
+                            backgroundCommands.append { context in context.setFillColor(color); context.fill(translatedMask) }
+                        }
                     }
                     scales.append(Double(scale/common))
                     var ascent: CGFloat = 0, descent: CGFloat = 0
                     _ = CTLineGetTypographicBounds(ctLine,&ascent,&descent,nil)
                     let baseline = rect.midY-(ascent-descent)/2
-                    fg?.saveGState()
-                    if let fg, !allowed.isEmpty {
-                        fg.addRects(allowed); fg.clip()
-                        fg.translateBy(x:rect.minX,y:baseline); fg.scaleBy(x:scale,y:1)
-                        fg.setFillColor(colors.foreground.nsColor.cgColor)
-                        fg.textPosition = .zero; CTLineDraw(ctLine,fg)
-                        if part.code?.style.underline == true || part.code?.style.strikethrough == true {
-                            fg.setStrokeColor(colors.foreground.nsColor.cgColor)
-                            fg.setLineWidth(max(0.5,CTFontGetUnderlineThickness(font)))
-                            if part.code?.style.underline == true {
-                                let y = CTFontGetUnderlinePosition(font)
-                                fg.move(to:CGPoint(x:0,y:y));fg.addLine(to:CGPoint(x:natural,y:y))
+                    if !allowed.isEmpty {
+                        textCommands.append { fg in
+                            fg.saveGState()
+                            fg.addRects(allowed); fg.clip()
+                            fg.translateBy(x:rect.minX,y:baseline); fg.scaleBy(x:scale,y:1)
+                            fg.setFillColor(colors.foreground.nsColor.cgColor)
+                            fg.textPosition = .zero; CTLineDraw(ctLine,fg)
+                            if part.code?.style.underline == true || part.code?.style.strikethrough == true {
+                                fg.setStrokeColor(colors.foreground.nsColor.cgColor)
+                                fg.setLineWidth(max(0.5,CTFontGetUnderlineThickness(font)))
+                                if part.code?.style.underline == true {
+                                    let y = CTFontGetUnderlinePosition(font)
+                                    fg.move(to:CGPoint(x:0,y:y));fg.addLine(to:CGPoint(x:natural,y:y))
+                                }
+                                if part.code?.style.strikethrough == true {
+                                    let y = CTFontGetXHeight(font)*0.5
+                                    fg.move(to:CGPoint(x:0,y:y));fg.addLine(to:CGPoint(x:natural,y:y))
+                                }
+                                fg.strokePath()
                             }
-                            if part.code?.style.strikethrough == true {
-                                let y = CTFontGetXHeight(font)*0.5
-                                fg.move(to:CGPoint(x:0,y:y));fg.addLine(to:CGPoint(x:natural,y:y))
-                            }
-                            fg.strokePath()
+                            fg.restoreGState()
                         }
                     }
-                    fg?.restoreGState()
                     var offset = location
                     while offset < end {
                         let character = string.rangeOfComposedCharacterSequence(at:offset)
@@ -571,6 +605,25 @@ enum AXLineRendering {
                 }
             }
         }
+        let artworkMetadata = AXRenderArtwork(background:nil,text:nil,debug:nil,items:items,fragments:fragments,clipRects:clipRects,diagnostics:diagnostics,elapsed:CFAbsoluteTimeGetCurrent()-start,selectionClipRects:selectionClips,itemNodes:itemNodes,fullTextHover:hover)
+        return AXPreparedArtwork(background: backgroundCommands, text: textCommands, metadata: artworkMetadata)
+    }
+
+    private static func compose(_ prepared: [AXPreparedArtwork], image: CGImage) -> AXRenderArtwork {
+        let started = CFAbsoluteTimeGetCurrent()
+        let token = PerformanceProfiler.shared.begin(.axComposition)
+        defer { PerformanceProfiler.shared.end(token) }
+        func context() -> CGContext? {
+            CGContext(data:nil,width:image.width,height:image.height,bitsPerComponent:8,bytesPerRow:0,
+                space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        }
+        let bg = context(), fg = context(), debug = context()
+        for part in prepared {
+            if let bg { for command in part.background { command(bg) } }
+            if let fg { for command in part.text { command(fg) } }
+        }
+        let diagnostics = prepared.flatMap { $0.metadata.diagnostics }
+        let clipRects = prepared.flatMap { $0.metadata.clipRects }
         for d in diagnostics {
             let color: NSColor
             switch d.status {
@@ -592,6 +645,72 @@ enum AXLineRendering {
         }
         debug?.setStrokeColor(NSColor.orange.cgColor)
         for box in clipRects { debug?.stroke(box) }
-        return AXRenderArtwork(background:bg?.makeImage(),text:fg?.makeImage(),debug:debug?.makeImage(),items:items,fragments:fragments,clipRects:clipRects,diagnostics:diagnostics,elapsed:CFAbsoluteTimeGetCurrent()-start,selectionClipRects:selectionClips,itemNodes:itemNodes,fullTextHover:hover)
+
+        return AXRenderArtwork(background:bg?.makeImage(),text:fg?.makeImage(),debug:debug?.makeImage(),
+            items:prepared.flatMap { $0.metadata.items },fragments:prepared.flatMap { $0.metadata.fragments },
+            clipRects:clipRects,diagnostics:diagnostics,
+            elapsed:prepared.reduce(0) { $0 + $1.metadata.elapsed } + CFAbsoluteTimeGetCurrent()-started,
+            selectionClipRects:prepared.flatMap { $0.metadata.selectionClipRects },
+            itemNodes:prepared.reduce(into:[:]) { $0.merge($1.metadata.itemNodes) { first,_ in first } },
+            fullTextHover:prepared.flatMap { $0.metadata.fullTextHover })
+    }
+
+    /// One captured frame owns this state. No coordinates, colors, or layouts
+    /// survive into the next capture. All storage is confined to the layout queue.
+    final class Session: @unchecked Sendable {
+        private var prepared: [Int:AXPreparedArtwork] = [:]
+        private var preparedCount = 0
+        private var frameID: UInt64?
+        private var context: AXRenderContext?
+        private var paragraphs: [Int:AXParagraph] = [:]
+
+        private func selectFrame(_ frame: SessionCoordinator.AXFrameSnapshot) {
+            guard frameID != frame.frameID else { return }
+            frameID = frame.frameID
+            prepared.removeAll()
+            context = AXRenderContext(frame)
+            paragraphs = Dictionary(uniqueKeysWithValues:frame.snapshot.paragraphUnits.map { ($0.node,$0) })
+        }
+
+        func prepare(_ value: SessionCoordinator.AXTranslatedFrame, node: Int) async {
+            let cancellation = AXLayoutCancellation()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    queue.async {
+                        if !cancellation.cancelled {
+                            self.selectFrame(value.frame)
+                            guard let paragraph = self.paragraphs[node] else { continuation.resume(); return }
+                            let result = AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,
+                                isCancelled:{ cancellation.cancelled })
+                            if !cancellation.cancelled { self.prepared[node] = result; self.preparedCount += 1 }
+                        }
+                        continuation.resume()
+                    }
+                }
+            } onCancel: { cancellation.cancel() }
+        }
+
+        func render(_ value: SessionCoordinator.AXTranslatedFrame) async -> AXRenderArtwork {
+            let cancellation = AXLayoutCancellation()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    queue.async {
+                        self.selectFrame(value.frame)
+                        let visible = Set(value.entries.map(\.node))
+                        let parts = value.frame.snapshot.paragraphUnits.map { paragraph in
+                            if visible.contains(paragraph.node), let cached = self.prepared[paragraph.node] { return cached }
+                            return AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,isCancelled:{ cancellation.cancelled })
+                        }
+                        let artwork = compose(parts,image:value.frame.image)
+                        continuation.resume(returning:artwork.adding(value.retainedBody,
+                            size:CGSize(width:value.frame.image.width,height:value.frame.image.height)))
+                    }
+                }
+            } onCancel: { cancellation.cancel() }
+        }
+
+        func preparationCount() async -> Int {
+            await withCheckedContinuation { continuation in queue.async { continuation.resume(returning:self.preparedCount) } }
+        }
     }
 }

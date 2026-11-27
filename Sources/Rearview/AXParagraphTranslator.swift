@@ -128,13 +128,21 @@ struct AXParagraphTranslator {
                 }
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
                 let identity = try encoder.encode(request).base64EncodedString()
+                let forceIndependent = request.protectNonSourceText || !newlineContext
+                var contextRequest = !forceIndependent
                 let outcome = try await MathTranslationPolicy.translate(expanded,
                     eligible:{ LanguageProtector.containsSourceLanguage($0,direction:direction) },
-                    forceIndependent:request.protectNonSourceText || !newlineContext,
-                    using:{ source in try await broker.translate(source,options:.init(
-                        protectsNonSourceText:request.protectNonSourceText,
-                        context:"ax-hardbreak-code-syntax-v2-\(identity)",
-                        preservesCodeSyntax:request.protectNonSourceText)) })
+                    forceIndependent:forceIndependent,
+                    using:{ source in
+                        let followUp = !contextRequest && !forceIndependent
+                        contextRequest = false
+                        return try await TranslationScheduling.$isFollowUp.withValue(followUp) {
+                            try await broker.translate(source,options:.init(
+                                protectsNonSourceText:request.protectNonSourceText,
+                                context:"ax-hardbreak-code-syntax-v2-\(identity)",
+                                preservesCodeSyntax:request.protectNonSourceText))
+                        }
+                    })
                 for i in logical.indices {
                     if let segment = outcome.segments.first(where: { $0.id == logical[i].id }) {
                         logical[i].status = segment.status; logical[i].error = segment.error
@@ -172,10 +180,12 @@ struct AXParagraphTranslator {
                     using: { source in
                         let context = contextRequest ? "context" : "fallback"
                         contextRequest = false
-                        return try await broker.translate(source, options: .init(
-                            protectsNonSourceText: request.protectNonSourceText,
-                            context: "ax-code-syntax-v1-\(MathTranslationPolicy.version)-\(context)-\(identity)",
-                            preservesCodeSyntax:request.protectNonSourceText))
+                        return try await TranslationScheduling.$isFollowUp.withValue(context == "fallback") {
+                            try await broker.translate(source, options: .init(
+                                protectsNonSourceText: request.protectNonSourceText,
+                                context: "ax-code-syntax-v1-\(MathTranslationPolicy.version)-\(context)-\(identity)",
+                                preservesCodeSyntax:request.protectNonSourceText))
+                        }
                     })
                 result.status = outcome.status; result.translation = outcome.translation
                 result.method = outcome.method; result.markerValidation = outcome.markerValidation

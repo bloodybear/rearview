@@ -968,6 +968,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             await gate.release()
             await fulfillment(of:[finished],timeout:2)
             XCTAssertEqual(presented.last,2)
+            XCTAssertEqual(presented.filter { $0 == 2 }.count,1,"The completed composition must be displayed once")
             if style == .atomic {
                 XCTAssertFalse(output.frames.isEmpty)
                 XCTAssertTrue(output.frames.allSatisfy { $0.axArtwork != nil })
