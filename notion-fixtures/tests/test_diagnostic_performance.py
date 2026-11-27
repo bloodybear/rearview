@@ -39,6 +39,31 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(result['axAPIs']['AXRole']['errors'],{'-25204':1})
         self.assertEqual(result['stages']['ax.queue']['p50Ms'],50)
 
+    def test_line_failures_distinguish_attempts_unknown_totals_and_deduplicate(self):
+        summary={'requestID':'r','schemaVersion':'1','finalAttempt':'2','total':'3','omitted':'1',
+                 'attempt.1.reason.nonpositive':'2','attempt.2.reason.api_error':'1'}
+        sample={'requestID':'r','sample':'0','attempt':'1','reason':'nonpositive','discoveredLines':'2','discoveryComplete':'false'}
+        events=[self.event('ax.line_failures',1,summary),self.event('ax.line_failures',2,summary),
+                self.event('ax.line_failure',1,sample),self.event('ax.line_failure',2,sample)]
+        result=module.performance_summary(dict(schemaVersion=1,records=events))['lineFailures']
+        self.assertEqual(result['finalAttemptCounts'],{'reason.api_error':1})
+        self.assertEqual(result['earlierAttemptCounts'],{'reason.nonpositive':2})
+        self.assertEqual(result['omittedSamples'],1)
+        self.assertEqual(len(result['samples']),1)
+        self.assertIsNone(result['samples'][0]['totalLineCount'])
+        self.assertEqual(result['samples'][0]['attemptRole'],'earlier')
+
+    def test_missing_summary_does_not_establish_final_failure(self):
+        result=module.performance_summary(dict(schemaVersion=1,records=[self.event('ax.line_failure',1,{'sample':'0','attempt':'1'})]))['lineFailures']
+        self.assertEqual(result['status'],'not_recorded_or_not_retained')
+        self.assertEqual(result['samples'][0]['attemptRole'],'unknown')
+
+    def test_stage_version_explains_old_metadata_attribution(self):
+        old=module.performance_summary(dict(schemaVersion=1,records=[self.event('ax.access',1,{})]))
+        self.assertIsNotNone(old['stageTimingNote'])
+        new=module.performance_summary(dict(schemaVersion=1,records=[self.event('ax.access',1,{'ax.stageTimingVersion':'2'})]))
+        self.assertIsNone(new['stageTimingNote'])
+
     def test_old_zip_has_no_performance_and_new_file_is_extracted(self):
         files={'manifest.json':json.dumps(dict(schemaVersion=1,frames=[])),'events.jsonl':''}
         result,_=module.inspect(files.__getitem__,set(files))

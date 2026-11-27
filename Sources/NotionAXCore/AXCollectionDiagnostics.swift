@@ -3,8 +3,9 @@ import ApplicationServices
 
 public struct AXCollectionDiagnostics: Codable, Sendable {
     public var fields: [String:String]
+    public var lineFailures: AXLineFailureDiagnostics?
     public var queryResults: [String:Int]
-    public init(fields:[String:String] = [:],queryResults:[String:Int] = [:]) { self.fields=fields;self.queryResults=queryResults }
+    public init(fields:[String:String] = [:],queryResults:[String:Int] = [:],lineFailures:AXLineFailureDiagnostics? = nil) { self.fields=fields;self.queryResults=queryResults;self.lineFailures=lineFailures }
 }
 
 /// Capture-local aggregates; never retain AX arguments, values, or descriptions.
@@ -17,6 +18,7 @@ package final class AXQueryDiagnostics {
     }
     let collectsTimings: Bool
     init(collectsTimings:Bool = true) { self.collectsTimings = collectsTimings }
+    let lineFailures = AXLineFailureRecorder()
     var counts: [String:Int] = [:]
     var timings: [String:Timing] = [:]
     var slowest: [(String,String,Double,Int32,Int?,AXUIElement?)] = []
@@ -51,7 +53,7 @@ package final class AXQueryDiagnostics {
     }
     var timingFields: [String:String] {
         guard collectsTimings else { return [:] }
-        var fields: [String:String] = [:]
+        var fields: [String:String] = ["stageTimingVersion":"2"]
         for (name,v) in timings {
             let prefix = "api.\(name)."
             fields[prefix+"count"] = String(v.count); fields[prefix+"seconds"] = String(v.total)

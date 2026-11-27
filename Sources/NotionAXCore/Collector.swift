@@ -119,7 +119,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         if role == "AXGroup" {
             // One metadata request replaces the old class-only request. Cache
             // the real subrole; an advertised attribute name is not its value.
-            enterAXStage("metadata")
+            enterAXStage("tree_metadata")
     var metadata: CFArray?
             try cancellation.check()
             recordAXQuery()
@@ -133,6 +133,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
                 row["domClasses"] = get(node,"AXDOMClassList") as? [String] ?? []
                 row["subrole"] = get(node,"AXSubrole") as? String
             }
+            enterAXStage("tree")
         }
         let inheritedMath = parent.flatMap { rows[$0]["mathOwner"] as? Int }
         if let inheritedMath { row["mathOwner"] = inheritedMath }
@@ -659,6 +660,17 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             }
         }
         let viewport=selectionViewport(rows[unit])
+        investigator.lineNodeBoxes=Dictionary(uniqueKeysWithValues:leafIDs.compactMap { id -> (Int,CGRect)? in
+            guard let b=rows[id]["frame"] as? [String:Double], let x=b["x"],let y=b["y"],let w=b["width"],let h=b["height"] else { return nil }
+            return (id,CGRect(x:x,y:y,width:w,height:h))
+        })
+        investigator.lineContext=["paragraphNode":String(unit)]
+        AXLineFailureRecorder.addBox(request.selectionRegion,prefix:"capture",to:&investigator.lineContext)
+        if let box=rows[unit]["frame"] as? [String:Double] {
+            for (key,name) in [("x","X"),("y","Y"),("width","Width"),("height","Height")] {
+                if let value=box[key],value.isFinite { investigator.lineContext["paragraphOwner"+name]=String(value) }
+            }
+        }
         var probe:[String:Any]
         if let parts = MathSegments.parts(root: unit, rows: rows, children: childrenByParent) {
             var content: [[String: Any]] = [], combinedLines: [[String: Any]] = [], source = "", sourceIDs: [Int] = []
@@ -673,6 +685,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
                 if MathTranslationPolicy.nonrendering(text) {
                     segment["lineRangeStatus"] = "nonrendering_text"; segment["lineRanges"] = []
                 } else {
+                    investigator.lineContext["segment"]=String(partID)
                     let result = investigator.inspectParagraph(elements[unit], role: rows[unit]["role"] as? String ?? "",
                         leaves: part.leaves.map { ($0, elements[$0], (rows[$0]["recoveredText"] ?? rows[$0]["value"]) as! String) }, viewport: viewport)
                     segment["lineRangeStatus"] = result["lineRangeStatus"]
@@ -987,6 +1000,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             })
         }
     }
+    (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.lineFailures.resolveParagraphBoxes(paragraphs)
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.resolveSlowNodes(elements)
     enterAXStage("serialization")
     return try AXExtractionSnapshot(nodes: rows, selected: candidates, paragraphs: paragraphs, metadata: metadata)

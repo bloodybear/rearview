@@ -31,6 +31,8 @@ final class DiagnosticPerformanceTests:XCTestCase {
         let context=CGContext(data:nil,width:2,height:2,bitsPerComponent:8,bytesPerRow:8,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
         let id=recorder.startFrame(image:context.makeImage()!,frameID:1,receivedAt:1,generation:1,revision:1,task:1,mode:"ax")!
         recorder.add("private.json",document:.init(["source":"MY_SECRET"],estimatedBytes:20),to:id)
+        recorder.event("ax.line_failure",frame:id,["reason":"nonpositive","path":"leaf_fallback","textKind":"newlines","rangeStart":"4","rangeLength":"2","source":"MY_SECRET"])
+        recorder.event("ax.line_failures",frame:id,["finalAttempt":"2","total":"1","omitted":"0","attempt.1.reason.nonpositive":"1"])
         recorder.event("ax.finished",frame:id,["seconds":"0.5","status":"partial"])
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -42,6 +44,11 @@ final class DiagnosticPerformanceTests:XCTestCase {
         let decoder=JSONDecoder();decoder.dateDecodingStrategy = .iso8601
         let performance=try decoder.decode(DiagnosticPerformance.self,from:data)
         XCTAssertTrue(performance.records.contains { $0.name=="ax.finished" })
+        let failure=try XCTUnwrap(performance.records.first { $0.name=="ax.line_failure" })
+        XCTAssertEqual(failure.fields["textKind"],"newlines")
+        XCTAssertEqual(failure.fields["path"],"leaf_fallback")
+        XCTAssertNil(failure.fields["source"])
+        XCTAssertTrue(performance.records.contains { $0.name=="ax.line_failures" })
     }
     @MainActor func testCurrentScreenPerformanceIncludesReferenceButNotUnrelatedFrame() throws {
         let recorder=DiagnosticRecorder();recorder.begin()

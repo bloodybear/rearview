@@ -25,10 +25,25 @@ package final class Queries {
  }
  func whole(_ e:AXUIElement)->AXTextMarkerRange?{if let cached=wholeCache[e]{return cached};guard let r=get(e,"AXTextMarkerRangeForUIElement",e),CFGetTypeID(r)==AXTextMarkerRangeGetTypeID() else{return nil};let range=r as! AXTextMarkerRange;wholeCache[e]=range;return range}
  func string(_ e:AXUIElement,_ r:AXTextMarkerRange)->String?{get(e,"AXStringForTextMarkerRange",r) as? String}
- func box(_ e:AXUIElement,_ r:AXTextMarkerRange)->CGRect? {
- guard let v=get(e,"AXBoundsForTextMarkerRange",r),CFGetTypeID(v)==AXValueGetTypeID() else{return nil};var b=CGRect.zero
- guard AXValueGetValue(v as! AXValue,.cgRect,&b),b.minX.isFinite,b.minY.isFinite,b.width.isFinite,b.height.isFinite,b.width>0,b.height>0 else{return nil};return b
+ var lastError: AXError?
+ var blocked: String?
+ func box(_ e:AXUIElement,_ r:AXTextMarkerRange, text:String, start:Int, scope:Int, context:[String:String])->CGRect? {
+ // Same guard, counters and single parameterized call as get(); retain its outcome.
+ var value:CFTypeRef?
+ if investigator.cancellation.isCancelled || Date()>=investigator.deadline || investigator.calls>=investigator.maxCalls {
+ investigator.limitReached=true
+ blocked=investigator.cancellation.isCancelled ? "cancelled" : Date()>=investigator.deadline ? "deadline" : "query_limit"
+ lastError=nil
+ } else {
+ blocked=nil;recordAXQuery();investigator.calls+=1
+ lastError=timedAXParameter(e,"AXBoundsForTextMarkerRange" as CFString,r,&value)
+ recordAXResult("AXBoundsForTextMarkerRange",lastError!)
  }
+ let observation=AXLineBoundsObservation.decode(error:lastError,value:value,blocked:blocked)
+ if !observation.valid { investigator.lineFailure(observation,code:lastError?.rawValue,text:text,start:start,scope:scope,context:context) }
+ return observation.valid ? observation.box : nil
+
+}
 }
 static func slice(_ text:String,_ start:Int,_ length:Int)->String? {
  let utf=Array(text.utf16);guard start>=0,length>0,start+length<=utf.count else{return nil}
@@ -37,6 +52,15 @@ static func slice(_ text:String,_ start:Int,_ length:Int)->String? {
 }
 static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  var out=Output()
+ let recorder=q.investigator.lineFailureRecorder
+ let scope=recorder?.beginScope() ?? 0
+ var discovered=0, pendingBounds=0
+ var discoveryComplete=false
+ let context=["path":"multi","firstSourceNode":String(u.leaves.first?.id ?? -1),"lastSourceNode":String(u.leaves.last?.id ?? -1),"totalUTF16Length":String(u.text.utf16.count),"leafCount":String(u.leaves.count),
+              "boundsOrder":topFirstBounds ? "forward" : "reverse"]
+ defer { recorder?.finish(scope:scope,lines:out.lines.count,covered:out.lines.reduce(0){$0+$1.length},
+                          discovered:discovered,pending:pendingBounds,discoveryComplete:discoveryComplete) }
+
  // The parent's range can include generated ellipsis text or embedded-object
  // placeholders. Anchor to the actual text leaves before validating the source.
  // Keep these native endpoints cached for later line re-anchoring; no box unions.
@@ -73,8 +97,9 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  guard let a=endpoint(start,true),let b=endpoint(start+count,false) else{out.status="leaf_endpoint_unavailable";return false}
  let range=AXTextMarkerRangeCreate(nil,a,b)
  guard q.string(u.node,range)==text else{out.status="rebased_string_mismatch";return false}
- if topFirstBounds {pending.append((start,text,range));return true}
- guard let box=q.box(u.node,range) else{out.status="marker_empty_bounds";return false}
+ discovered += 1
+ if topFirstBounds {pending.append((start,text,range));pendingBounds += 1;return true}
+ guard let box=q.box(u.node,range,text:text,start:start,scope:scope,context:context) else{pendingBounds += 1;out.status="marker_empty_bounds";return false}
  out.lines.append(Line(start:start,length:count,text:text,box:box));return true
  }
  let total=(source as NSString).length
@@ -94,8 +119,10 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  guard count<=offset,slice(source,offset-count,count)?.utf16.elementsEqual(text.utf16)==true else{out.status="reverse_string_mismatch";break}
  if !append(offset-count,text){break};offset-=count;marker=a
  }
+ discoveryComplete = offset == 0
  for (start,text,range) in pending.reversed() {
- guard let box=q.box(u.node,range) else{out.status="marker_empty_bounds";break}
+ guard let box=q.box(u.node,range,text:text,start:start,scope:scope,context:context) else{out.status="marker_empty_bounds";break}
+ pendingBounds -= 1
  out.lines.append(Line(start:start,length:(text as NSString).length,text:text,box:box))
  }
  out.lines.sort{$0.start<$1.start};if offset>0 && out.status=="complete"{out.status="line_limit"};return out
@@ -105,6 +132,7 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
 
 extension RangeInvestigator {
     func inspectParagraph(_ element:AXUIElement, role:String, leaves:[(Int,AXUIElement,String)], viewport:CGRect, topFirstBounds:Bool = false) -> [String:Any] {
+        lineViewport=viewport
         let source=leaves.map{$0.2}.joined()
         if leaves.count==1,let leaf=leaves.first {
             var result=inspect(leaf.1,text:leaf.2,sourceNode:leaf.0,viewport:viewport,topFirstBounds:topFirstBounds)
@@ -125,6 +153,9 @@ extension RangeInvestigator {
             // A parent span can contain non-leaf chip/hover text. Re-query each
             // leaf's own native range; never assign the foreign text a box or
             // delete placeholders while retaining their original offsets.
+            let previousContext=lineContext
+            lineContext["fallback"]="true"
+            defer { lineContext=previousContext }
             let probes = leaves.map { leaf -> [String:Any] in
                 var probe = inspect(leaf.1, text:leaf.2, sourceNode:leaf.0, viewport:viewport, topFirstBounds:topFirstBounds)
                 probe["lineSourceText"] = leaf.2

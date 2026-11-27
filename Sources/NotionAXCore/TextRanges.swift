@@ -58,6 +58,9 @@ package final class RangeInvestigator {
     var calls = 0
     var elapsed: Double = 0
     var limitReached = false
+    var lineContext: [String:String] = [:]
+    var lineNodeBoxes: [Int:CGRect] = [:]
+    var lineViewport: CGRect = .zero
     let maxCalls = 2048
     let cancellation: AXCancellation
     init(deadline: Date, cancellation: AXCancellation = AXCancellation()) { self.deadline = deadline; self.cancellation = cancellation }
@@ -66,14 +69,22 @@ package final class RangeInvestigator {
         let started = Date()
         defer { elapsed += Date().timeIntervalSince(started) }
         let trace: [[String: Any]] = []
+        var lastQueryError: AXError?
+        var blocked: String?
         func query(_ key: String, _ input: CFTypeRef? = nil) -> CFTypeRef? {
-            guard !cancellation.isCancelled, Date() < deadline, calls < maxCalls else { limitReached = true; return nil }
+            guard !cancellation.isCancelled, Date() < deadline, calls < maxCalls else {
+                limitReached = true
+                blocked = cancellation.isCancelled ? "cancelled" : Date() >= deadline ? "deadline" : "query_limit"
+                lastQueryError = nil; return nil
+            }
+            blocked = nil
             recordAXQuery()
             calls += 1
             var output: CFTypeRef?
             let error: AXError
             if let input { error = timedAXParameter(element, key as CFString, input, &output) }
             else { error = timedAXAttribute(element, key as CFString, &output) }
+            lastQueryError = error
             recordAXResult(key,error)
             return error == .success ? output : nil
         }
@@ -85,14 +96,24 @@ package final class RangeInvestigator {
         var result: [String: Any] = ["sourceNode": sourceNode, "lineMethod": "markers-local-reverse"]
         var lines: [[String: Any]] = []
         var pending: [(CFRange, String, AXTextMarkerRange)] = []
+        let scope=lineFailureRecorder?.beginScope() ?? 0
+        var discovered=0
+        let context=["path":lineContext["fallback"] == "true" ? "leaf_fallback" : "single",
+                     "sourceNode":String(sourceNode),"totalUTF16Length":String((text as NSString).length),
+                     "boundsOrder":topFirstBounds ? "forward" : "reverse"]
+        lineViewport=viewport
+        var discoveryComplete=false
+        defer { lineFailureRecorder?.finish(scope:scope,lines:lines.count,
+            covered:lines.reduce(0){$0+($1["rangeLength"] as? Int ?? 0)},discovered:discovered,
+            pending:max(0,discovered-lines.count),discoveryComplete:discoveryComplete) }
+
         func readBounds(_ r: CFRange, _ string: String, _ pair: AXTextMarkerRange) -> String? {
-            guard let value = query("AXBoundsForTextMarkerRange", pair), CFGetTypeID(value) == AXValueGetTypeID() else {
-                return "marker_bounds_unavailable"
-            }
-            var box = CGRect.zero
-            guard AXValueGetValue(value as! AXValue, .cgRect, &box),
-                  box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
-                  box.width > 0, box.height > 0 else { return "marker_empty_bounds" }
+            let value=query("AXBoundsForTextMarkerRange", pair)
+            let observation=AXLineBoundsObservation.decode(error:lastQueryError,value:value,blocked:blocked)
+            if !observation.valid { lineFailure(observation,code:lastQueryError?.rawValue,text:string,start:r.location,scope:scope,context:context) }
+            // Preserve existing public statuses, including wrong-type and API errors.
+            guard let value, CFGetTypeID(value)==AXValueGetTypeID() else { return "marker_bounds_unavailable" }
+            guard observation.valid, let box=observation.box else { return "marker_empty_bounds" }
             lines.append(["rangeStart": r.location, "rangeLength": r.length, "text": string,
                           "box": rect(box), "boxKind": "marker_reverse_line", "sourceNode": sourceNode,
                           "visibility": TextRangeSafety.visibility(box, in: viewport)])
@@ -130,12 +151,14 @@ package final class RangeInvestigator {
                       (text as NSString).substring(with: NSRange(location: r.location, length: length)) == string else {
                     status = "marker_string_mismatch"; break
                 }
+                discovered += 1
                 if topFirstBounds { pending.append((r, string, pair)) }
                 else if let failure = readBounds(r, string, pair) { status = failure; break }
                 offset = r.location
                 end = start
             }
         }
+        discoveryComplete = offset == 0
         if lines.count + pending.count == 128 && offset > 0 { status = "line_limit_reached" }
         // Marker discovery remains reverse and retains the same UTF-16 checks.
         // Only the experimental geometry pass changes direction.

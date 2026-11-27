@@ -1883,6 +1883,17 @@ final class SessionCoordinator {
         // Structural timing survives payload eviction and stale-result discard.
         if diagnostics.matches(id) { diagnostics.mark("ax.access",id:id,access.fields.mapKeysWithAXPrefix()) }
         else { diagnostics.event("ax.access",frame:id,access.fields.mapKeysWithAXPrefix()) }
+        if let failures=access.lineFailures {
+            var fields=failures.aggregates.mapValues(String.init)
+            fields.merge(["requestID":requestID.uuidString,"schemaVersion":String(failures.schemaVersion),
+                "finalAttempt":String(failures.finalAttempt),"total":String(failures.total),"omitted":String(failures.omitted)]) { _,new in new }
+            diagnostics.event("ax.line_failures",frame:id,fields)
+            for (index,sample) in failures.samples.enumerated() {
+                var fields=sample
+                fields["requestID"]=requestID.uuidString;fields["sample"]=String(index)
+                diagnostics.event("ax.line_failure",frame:id,fields)
+            }
+        }
         diagnostics.event("ax.api_results",frame:id,access.queryResults.reduce(into:[:]) { $0[$1.key.replacingOccurrences(of:":",with:".").replacingOccurrences(of:"-",with:"Negative")] = String($1.value) })
     }
     private func recordAXDiagnostic(_ result:AXExtractionSnapshot,id:UUID?) {

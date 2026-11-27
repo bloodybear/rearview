@@ -26,6 +26,7 @@ def performance_summary(document):
     api_totals, counters, ax_requests = {}, defaultdict(int), set()
     capture_times = {}
     inflight = []
+    line_requests, line_samples, timing_versions = {}, [], set()
     for record in records:
         fields, name = record.get("fields", {}), record.get("name", "")
         frame = record.get("frame")
@@ -42,7 +43,12 @@ def performance_summary(document):
                     reasons[key] += int(value)
         if name.startswith("translation.") and (name.endswith(".hit") or name.endswith(".miss") or name.endswith(".join") or name == "translation.segment.cache_hit"):
             counters[name] += 1
+        if name == "ax.line_failures":
+            line_requests.setdefault(fields.get("requestID", str(record.get("sequence"))), dict(frame=frame, **fields))
+        if name == "ax.line_failure":
+            line_samples.append(dict(frame=frame, **fields))
         if name == "ax.access":
+            timing_versions.add(fields.get("ax.stageTimingVersion", "1"))
             request = fields.get("ax.requestID")
             if request is not None and request in ax_requests:
                 continue
@@ -109,9 +115,31 @@ def performance_summary(document):
             processingToFinalDrawMs=(drawn["uptime"]-start["uptime"])*1000 if start and drawn else None,
             captureToProcessingMs=(start["uptime"]-capture)*1000 if start and capture is not None else None,
             finalDrawObserved=drawn is not None,missingFinalReason=None if drawn else "no_completed_formal_draw_in_retained_history"))
+    final, earlier = defaultdict(int), defaultdict(int)
+    for request in line_requests.values():
+        last = int(request.get("finalAttempt", 0))
+        for key, value in request.items():
+            parts = key.split(".")
+            if len(parts) == 4 and parts[0] == "attempt":
+                target = final if int(parts[1]) == last else earlier
+                target[parts[2]+"."+parts[3]] += int(value)
+    samples, seen_samples = [], set()
+    for sample in line_samples:
+        key=(sample.get("requestID"),sample.get("sample"))
+        if key in seen_samples: continue
+        seen_samples.add(key)
+        request=line_requests.get(sample.get("requestID"))
+        sample["attemptRole"] = ("final" if sample.get("attempt")==request.get("finalAttempt") else "earlier") if request else "unknown"
+        sample["totalLineCount"] = int(sample["discoveredLines"]) if sample.get("discoveryComplete")=="true" else None
+        samples.append(sample)
+    line_failures=dict(status="available" if line_requests else "not_recorded_or_not_retained",
+        finalAttemptCounts=dict(final),earlierAttemptCounts=dict(earlier),
+        omittedSamples=sum(int(r.get("omitted",0)) for r in line_requests.values()),samples=samples,
+        note="Earlier attempt failures do not establish final failure; final scope is in ax.incomplete_reasons. Missing samples may also reflect history eviction.")
     return dict(status="available",droppedRecords=document.get("droppedRecords",0),recordCount=len(records),
                 coverageStart=records[0].get("date") if records else None,coverageEnd=records[-1].get("date") if records else None,
                 stages=summaries,slowestFrames=sorted(timelines,key=lambda r:r["processingToFinalDrawMs"] or -1,reverse=True)[:10],
+                lineFailures=line_failures,stageTimingVersions=sorted(timing_versions),stageTimingNote="Version 1 metadata includes subsequent traversal work; version 2 isolates tree_metadata." if "1" in timing_versions else None,
                 axAPIs=api_totals,counters=dict(counters),inProgressAX=inflight,readinessReasons=dict(readiness_reasons),incompleteReasons=dict(reasons),slowestAXCalls=sorted(slow_calls,key=lambda r:r["milliseconds"],reverse=True)[:16])
 
 

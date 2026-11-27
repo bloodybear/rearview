@@ -334,6 +334,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             queries.enter("finished")
             diagnostic.fields["elapsedSeconds"]=String(Date().timeIntervalSince(started))
             diagnostic.queryResults=queries.counts
+            diagnostic.lineFailures=queries.lineFailures.value
             diagnostic.fields.merge(queries.timingFields) { _,new in new }
             self.lastDiagnostic=diagnostic
             self.recentDiagnostics.append((request.diagnosticRequestID,diagnostic))
@@ -457,6 +458,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         while true {
             try cancellation.check()
             let attemptStarted = ProcessInfo.processInfo.systemUptime - activatedAt
+            queries.lineFailures.beginAttempt()
             let countsBefore = queries.counts
             var result: AXExtractionSnapshot?
             var pendingError: Error?

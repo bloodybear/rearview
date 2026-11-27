@@ -155,8 +155,9 @@ private actor TestAXProvider: SessionAXProvider {
     let images: Bool
     let imageCount: Int
     let gatedCall: Int?
-    init(gate: TestGate? = nil, failure: AXExtractionError? = nil, snapshot: AXExtractionSnapshot? = nil, images: Bool = false, imageCount: Int = 1, gatedCall: Int? = nil) {
-        self.gate = gate; self.failure = failure; self.snapshot = snapshot; self.images = images; self.imageCount = imageCount; self.gatedCall = gatedCall
+    let lineFailures: AXLineFailureDiagnostics?
+    init(gate: TestGate? = nil, failure: AXExtractionError? = nil, snapshot: AXExtractionSnapshot? = nil, images: Bool = false, imageCount: Int = 1, gatedCall: Int? = nil, lineFailures: AXLineFailureDiagnostics? = nil) {
+        self.gate = gate; self.failure = failure; self.snapshot = snapshot; self.images = images; self.imageCount = imageCount; self.gatedCall = gatedCall; self.lineFailures = lineFailures
     }
     func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot {
         calls += 1
@@ -186,7 +187,7 @@ private actor TestAXProvider: SessionAXProvider {
         if let snapshot { return snapshot }
         return try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":"partial","reason":"injected_limit"])
     }
-    func diagnosticSnapshot() async -> AXCollectionDiagnostics? { .init(fields:["requestID":requestID?.uuidString ?? "unknown","stage":"injected-collection","accessibilityTrusted":"true"],queryResults:["AXChildren:-25204":1]) }
+    func diagnosticSnapshot() async -> AXCollectionDiagnostics? { .init(fields:["requestID":requestID?.uuidString ?? "unknown","stage":"injected-collection","accessibilityTrusted":"true"],queryResults:["AXChildren:-25204":1],lineFailures:lineFailures) }
     func endSession() async {}
 }
 
@@ -316,6 +317,41 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(output.statuses.contains(.axCompleted(translationFailures:0,imageFailures:0,extractionIncomplete:true)))
         let diagnostic=coordinator.diagnosticSnapshot()
         XCTAssertTrue(diagnostic.frames.contains { $0.summary["status"]=="partial" && $0.documents["ax-paragraphs.json"] != nil })
+    }
+
+    func testLineFailureEvidenceSurvivesSessionContentExcludedExport() async throws {
+        let capture=TestCaptureProvider()
+        var failures=AXLineFailureDiagnostics()
+        failures.finalAttempt=2;failures.total=1
+        failures.aggregates=["attempt.1.reason.nonpositive":1]
+        failures.samples=[["attempt":"1","scope":"1","reason":"nonpositive","path":"single",
+            "textKind":"newlines","rangeStart":"2","rangeLength":"1","discoveryComplete":"false"]]
+        let ax=TestAXProvider(lineFailures:failures)
+        let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,
+            targetResolver:TestTargetResolver(),ocr:TestOCRProvider(batch:makeBatch(lines:[])),ax:ax,
+            outputSink:TestOutputSink(),createsOutputWindow:false,translatesAXParagraphs:false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen,selection)=try makeScreenAndSelection()
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
+            CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
+        coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
+        let done=expectation(description:"diagnosed frame")
+        coordinator.onAXExtraction={ _,_,_ in done.fulfill() }
+        capture.emit(makeImage(gray:40),frameID:1)
+        await fulfillment(of:[done],timeout:2)
+        let snapshot=coordinator.diagnosticSnapshot()
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        _=try DiagnosticBundleWriter.writeFolder(snapshot,options:.init(includesContent:false),to:root)
+        let decoder=JSONDecoder();decoder.dateDecodingStrategy = .iso8601
+        let performance=try decoder.decode(DiagnosticPerformance.self,from:Data(contentsOf:root.appendingPathComponent("performance.json")))
+        let sample=try XCTUnwrap(performance.records.first { $0.name=="ax.line_failure" })
+        XCTAssertEqual(sample.fields["textKind"],"newlines")
+        XCTAssertEqual(sample.fields["attempt"],"1")
+        let summary=try XCTUnwrap(performance.records.first { $0.name=="ax.line_failures" })
+        XCTAssertEqual(summary.fields["finalAttempt"],"2")
+        XCTAssertEqual(summary.fields["requestID"],sample.fields["requestID"])
     }
 
     private func translatedAXFixture(complete: Bool = false) throws -> AXExtractionSnapshot {
