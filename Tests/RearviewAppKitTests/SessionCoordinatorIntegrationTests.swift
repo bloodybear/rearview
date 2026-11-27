@@ -1049,7 +1049,9 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         // Keep the injected target alive while the real target-liveness timer runs.
         try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
             CaptureApplication(processID:ProcessInfo.processInfo.processIdentifier,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
-        await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 100))
+        // Exercise the pending-frame latch independently of the separate settle refresh.
+        await coordinator.setCapturePolicy(CapturePolicy(
+            targetFPS: 30, axRefreshIntervalMilliseconds: 100, axSettleMilliseconds: 2_000))
         coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
         let first=expectation(description:"image result"),latest=expectation(description:"new image result")
         coordinator.onAXTranslation = { value in
@@ -1060,11 +1062,26 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         capture.emit(makeImage(width:32,height:24,gray:40),frameID:50)
         await gate.waitUntilStarted()
         capture.emit(makeImage(width:32,height:24,gray:40,changedPixel:(0,0,255)),frameID:51)
+        // Wait for actual receipt, not just emit(): capture delivery hops to MainActor.
+        // Keep OCR blocked until both pending frames arrive so 51 cannot finish
+        // before the identical 52 and make 52 an unchanged, correctly skipped frame.
+        for id in [UInt64(51), 52] {
+            if id == 52 {
+                try await Task.sleep(for:.milliseconds(120))
+                capture.emit(makeImage(width:32,height:24,gray:40,changedPixel:(0,0,255)),frameID:id)
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !coordinator.diagnostics.events.contains(where: {
+                $0.name == "change.analyzed" && $0.fields["frameID"] == String(id)
+            }), ContinuousClock.now < deadline {
+                try await Task.sleep(for:.milliseconds(1))
+            }
+            XCTAssertTrue(coordinator.diagnostics.events.contains {
+                $0.name == "change.analyzed" && $0.fields["frameID"] == String(id)
+            }, "Frame \(id) must be queued while the first OCR is blocked")
+        }
         await gate.release()
-        await fulfillment(of:[first],timeout:2)
-        try await Task.sleep(for:.milliseconds(120))
-        capture.emit(makeImage(width:32,height:24,gray:40,changedPixel:(0,0,255)),frameID:52)
-        await fulfillment(of:[latest],timeout:2)
+        await fulfillment(of:[first,latest],timeout:2)
         XCTAssertEqual(output.frames.last?.imageOCRLayers.count,1)
         XCTAssertNotNil(output.frames.last?.axArtwork)
     }
