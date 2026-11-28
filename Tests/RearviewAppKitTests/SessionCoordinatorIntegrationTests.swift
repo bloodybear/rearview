@@ -2137,6 +2137,51 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         }
     }
 
+    func testAccessibilityRevocationSuspendsAndRestoresSameCaptureTarget() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let target = CaptureTarget.application(.init(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "test.accessibility", name: "Permission test"))
+        try await coordinator.start(screen: screen, selection: selection, captureTarget: target)
+        coordinator.setAccessibilityPermissionAvailable(false)
+        try await waitFor { capture.stopCount == 1 }
+        XCTAssertTrue(coordinator.isSessionActive)
+        let token = coordinator.suspendForSelection()
+        coordinator.resumeAfterSelection(token: token)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(capture.startCount, 1)
+        coordinator.setAccessibilityPermissionAvailable(true)
+        try await waitFor { capture.startCount == 2 }
+        XCTAssertEqual(capture.startedTarget, target)
+        XCTAssertEqual(capture.startedSelection, selection)
+        await coordinator.stop()
+        let starts = capture.startCount
+        coordinator.setAccessibilityPermissionAvailable(false)
+        coordinator.setAccessibilityPermissionAvailable(true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(capture.startCount, starts, "Restoring permission must not restart a stopped session")
+    }
+
+    func testAccessibilityRevocationDuringStartupWaitsAndKeepsSession() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), gate = TestGate()
+        capture.startGate = gate
+        let coordinator = makeWindowCoordinator(capture: capture)
+        let starting = Task { try await coordinator.start(screen: screen, selection: selection) }
+        await gate.waitUntilStarted()
+        coordinator.setAccessibilityPermissionAvailable(false)
+        XCTAssertEqual(capture.stopCount, 0)
+        await gate.release()
+        try await starting.value
+        try await waitFor { capture.stopCount == 1 }
+        XCTAssertTrue(coordinator.isSessionActive)
+        XCTAssertEqual(capture.startCount, 1)
+        coordinator.setAccessibilityPermissionAvailable(true)
+        try await waitFor { capture.startCount == 2 }
+        XCTAssertEqual(capture.startedSelection, selection)
+    }
+
     private func makeWindowCoordinator(
         capture: TestCaptureProvider, resolver: TestTargetResolver = TestTargetResolver()
     ) -> SessionCoordinator {

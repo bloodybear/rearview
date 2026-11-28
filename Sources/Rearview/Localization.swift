@@ -585,5 +585,7 @@ OCR이 가장 큰 비중을 차지합니다. 미러의 프레임 일관성을 �
 테두리와 이동 탭을 드래그할 수 있을 때의 불투명도입니다.	Opacity while the border and move tab can be dragged.	枠線と移動タブをドラッグできるときの不透明度です。
 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다.	Opacity of the entire area showing the captured image and translation.	キャプチャ画像と翻訳結果を表示する領域全体の不透明度です。
 Rearview가 활성 상태이면 항상 조작할 수 있습니다. 지정 기능키는 오버레이 입력 무시의 일시 해제에도 사용합니다.	Always interactive while Rearview is active. These modifiers also temporarily enable overlay input.	Rearviewがアクティブな間は常に操作できます。指定した修飾キーはオーバーレイの入力透過の一時解除にも使用します。
+앱 종료	Quit App	アプリを終了
+창 추적과 AX 텍스트 수집을 위해 손쉬운 사용 권한이 필요합니다. 시스템 설정에서 Rearview의 권한을 켜 주세요.	Accessibility permission is required for window tracking and AX text collection. Enable Rearview in System Settings.	ウインドウ追跡とAXテキスト収集にはアクセシビリティ権限が必要です。システム設定でRearviewを許可してください。
 """
 }

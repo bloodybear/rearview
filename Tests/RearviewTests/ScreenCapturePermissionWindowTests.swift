@@ -4,18 +4,50 @@ import Testing
 
 @Suite
 struct ScreenCapturePermissionWindowTests {
-    @Test
-    func accessibilitySkipAppliesOnlyToTheSelectedVersionAndPreservesMode() throws {
-        let suite = "AccessibilityPermissionSkipTests-\(UUID())"
+    @Test @MainActor
+    func accessibilityRequiresPermissionAndClosingQuits() {
+        let controller = ScreenCapturePermissionWindowController(kind: .accessibility, language: .english)
+        var quits = 0
+        controller.onQuit = { quits += 1 }
+        #expect(button("accessibility-permission-skip", in: controller.window?.contentView) == nil)
+        #expect(button("accessibility-permission-quit", in: controller.window?.contentView)?.title == "Quit App")
+        #expect(controller.windowShouldClose(controller.window!) == false)
+        #expect(quits == 1)
+    }
+
+    @Test @MainActor
+    func accessibilityCannotBeSkippedAndServicesInstallOnlyAfterGrant() throws {
+        let suite = "RequiredAccessibility-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        TextExtractionPreference.save(.ax, to: defaults)
-
-        #expect(!AccessibilityPermissionSkip.contains("1.0", in: defaults))
-        AccessibilityPermissionSkip.save("1.0", in: defaults)
-        #expect(AccessibilityPermissionSkip.contains("1.0", in: defaults))
-        #expect(!AccessibilityPermissionSkip.contains("2.0", in: defaults))
-        #expect(TextExtractionPreference.load(from: defaults) == .ax)
+        defaults.set(["1.0"], forKey: "accessibilityPermissionSkippedVersions")
+        var trusted = false
+        var installations = 0
+        let delegate = AppDelegate(defaults: defaults, appVersion: "1.0", accessibilityTrusted: { trusted },
+                                   applicationServicesInstaller: { installations += 1 })
+        defer { delegate.endAccessibilityGateForTesting() }
+        delegate.beginAccessibilityGateForTesting()
+        #expect(installations == 0)
+        #expect(defaults.object(forKey: "accessibilityPermissionSkippedVersions") == nil)
+        let gate = try #require(delegate.accessibilityWindowForTesting)
+        delegate.beginSelection()
+        #expect(!delegate.isSelectingForTesting)
+        #expect(delegate.accessibilityWindowForTesting === gate)
+        _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        #expect(installations == 0)
+        trusted = true
+        delegate.recheckAccessibilityForTesting()
+        #expect(installations == 1)
+        #expect(delegate.accessibilityWindowForTesting == nil)
+        trusted = false
+        delegate.recheckAccessibilityForTesting()
+        #expect(delegate.accessibilityWindowForTesting != nil)
+        delegate.beginSelection()
+        #expect(!delegate.isSelectingForTesting)
+        trusted = true
+        delegate.recheckAccessibilityForTesting()
+        #expect(installations == 1)
+        #expect(delegate.accessibilityWindowForTesting == nil)
     }
 
     @Test
@@ -31,8 +63,8 @@ struct ScreenCapturePermissionWindowTests {
             "%@을 눌러 번역할 화면 영역을 선택하세요. 메뉴바의 Rearview 아이콘에서 ‘영역 선택…’을 선택해 시작할 수도 있습니다.",
             "메뉴바의 Rearview 아이콘에서 ‘영역 선택…’을 선택해 시작하세요.",
             "손쉬운 사용 권한",
-            "Notion에서 AX 모드를 사용하려면 시스템 설정에서 Rearview의 손쉬운 사용 권한을 켜 주세요.",
-            "건너뛰기",
+            "창 추적과 AX 텍스트 수집을 위해 손쉬운 사용 권한이 필요합니다. 시스템 설정에서 Rearview의 권한을 켜 주세요.",
+            "앱 종료",
             "확인"
         ]
         for language in AppDisplayLanguage.allCases {

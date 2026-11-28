@@ -12,7 +12,7 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     private let primaryButton = NSButton()
     private let settingsButton = NSButton()
-    private let skipButton = NSButton()
+    private let quitButton = NSButton()
     private let buttonSpacer = NSView()
     private let buttonStack = NSStackView()
     private let contentStack = NSStackView()
@@ -28,7 +28,6 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
     var onRetryPermission: (() -> Void)?
     var onConfirmPermission: (() -> Void)?
     var onRecoveryWindowBecameKey: (() -> Void)?
-    var onSkip: (() -> Void)?
     var onQuit: (() -> Void)?
 
     init(
@@ -44,6 +43,8 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
 
         let window = NSWindow(contentViewController: viewController)
         window.title = "Rearview"
+        window.level = RegionWindowLevel.settings
+        window.hidesOnDeactivate = true
         window.styleMask = [.titled, .closable]
         window.setContentSize(CGSize(width: 560, height: 220))
         window.contentMinSize = CGSize(width: 520, height: 180)
@@ -91,7 +92,7 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
             return false
         }
         if kind == .accessibility {
-            onSkip?()
+            onQuit?()
             return false
         }
         onQuit?()
@@ -123,7 +124,7 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
         onOpenSystemSettings?()
     }
 
-    @objc private func skipButtonPressed() { onSkip?() }
+    @objc private func quitButtonPressed() { onQuit?() }
 
     private func refreshContent() {
         clearDefaultButtons()
@@ -139,11 +140,11 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
 
         case .accessibility:
             titleLabel.stringValue = text("손쉬운 사용 권한")
-            messageLabel.stringValue = text("Notion에서 AX 모드를 사용하려면 시스템 설정에서 Rearview의 손쉬운 사용 권한을 켜 주세요.")
-            skipButton.title = text("건너뛰기")
+            messageLabel.stringValue = text("창 추적과 AX 텍스트 수집을 위해 손쉬운 사용 권한이 필요합니다. 시스템 설정에서 Rearview의 권한을 켜 주세요.")
+            quitButton.title = text("앱 종료")
             primaryButton.title = text("다시 확인")
             settingsButton.title = text("시스템 설정 열기")
-            setButtons([skipButton, primaryButton, settingsButton], defaultButton: settingsButton)
+            setButtons([quitButton, primaryButton, settingsButton], defaultButton: settingsButton)
 
         case .recovery:
             if showsPermissionConfirmation {
@@ -206,8 +207,8 @@ final class ScreenCapturePermissionWindowController: NSWindowController, NSWindo
             action: #selector(settingsButtonPressed),
             identifier: "screen-capture-permission-settings"
         )
-        configure(skipButton, action: #selector(skipButtonPressed),
-                  identifier: "accessibility-permission-skip")
+        configure(quitButton, action: #selector(quitButtonPressed),
+                  identifier: "accessibility-permission-quit")
         buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         buttonSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 

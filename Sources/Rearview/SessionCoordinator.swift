@@ -301,8 +301,21 @@ final class SessionCoordinator {
     private var outsideActiveSpace = false
     private var waitingForTargetWindow = false
     private var returningWindowFrame: CGRect?
+    private var accessibilityPermissionAvailable = true
+    func setAccessibilityPermissionAvailable(_ available: Bool) {
+        guard accessibilityPermissionAvailable != available else { return }
+        accessibilityPermissionAvailable = available
+        guard isSessionActive else { return }
+        regionBorder?.setInteractionsEnabled(available && selectionSuspension == nil)
+        mirror?.setSessionReady(available && selectionSuspension == nil)
+        if !available {
+            windowTrackingTask?.cancel()
+            windowTrackingTask = nil
+        } else { startWindowTrackingIfNeeded() }
+        reconcileCaptureSuspension(waitForStartup: !available, revalidateTarget: available)
+    }
     private var shouldSuspendCapture: Bool {
-        selectionSuspension != nil || overlayOriginalView || outsideActiveSpace || waitingForTargetWindow
+        !accessibilityPermissionAvailable || selectionSuspension != nil || overlayOriginalView || outsideActiveSpace || waitingForTargetWindow
     }
     private var selectionSuspension: UUID?
 
@@ -356,8 +369,8 @@ final class SessionCoordinator {
         }
         selectionSuspension = nil
         guard sessionState == .running else { return }
-        mirror?.setSessionReady(true)
-        regionBorder?.setInteractionsEnabled(true)
+        mirror?.setSessionReady(accessibilityPermissionAvailable)
+        regionBorder?.setInteractionsEnabled(accessibilityPermissionAvailable)
         startWindowTrackingIfNeeded()
         updateWorkspaceVisibility()
         reconcileCaptureSuspension(revalidateTarget: true)
@@ -1176,8 +1189,8 @@ final class SessionCoordinator {
             if createsOutputWindow { observeWorkspace() }
             sessionState = .running
             startupTiming?.captureStartedAt = DispatchTime.now().uptimeNanoseconds
-            mirror?.setSessionReady(true)
-            regionBorder?.setInteractionsEnabled(true)
+            mirror?.setSessionReady(accessibilityPermissionAvailable)
+            regionBorder?.setInteractionsEnabled(accessibilityPermissionAvailable)
             mirror?.cancelProcessingStatus()
             if let timing = startupTiming, let shown = timing.windowPresentedAt,
                let ready = timing.captureStartedAt {
@@ -1189,7 +1202,8 @@ final class SessionCoordinator {
                 ])
                 logger.debug("Session startup window=\(windowMilliseconds)ms capture=\(captureMilliseconds)ms")
             }
-            acceptingFrames = true
+            acceptingFrames = accessibilityPermissionAvailable
+            if !accessibilityPermissionAvailable { reconcileCaptureSuspension() }
             if selectionTiming?.cancelled == true, selectionTiming?.resumedAt == nil {
                 selectionTiming?.resumedAt = DispatchTime.now().uptimeNanoseconds
             }
@@ -2332,7 +2346,7 @@ final class SessionCoordinator {
     }
 
     private func startWindowTrackingIfNeeded() {
-        guard selectionSuspension == nil else { return }
+        guard accessibilityPermissionAvailable, selectionSuspension == nil else { return }
         windowTrackingTask?.cancel()
         windowTrackingTask = nil
         guard case .application(let application) = captureTarget else {
@@ -2400,6 +2414,7 @@ final class SessionCoordinator {
     }
 
     private func updateTrackedWindowPosition(application: CaptureApplication) async {
+        guard accessibilityPermissionAvailable else { return }
         updateWorkspaceVisibility()
         guard selectionSuspension == nil, !outsideActiveSpace,
               case .application = captureTarget,

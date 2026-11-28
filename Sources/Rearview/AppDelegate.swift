@@ -40,20 +40,6 @@ enum ScreenCapturePermissionConfirmation {
     }
 }
 
-enum AccessibilityPermissionSkip {
-    private static let defaultsKey = "accessibilityPermissionSkippedVersions"
-
-    static func contains(_ version: String?, in defaults: UserDefaults) -> Bool {
-        guard let version else { return false }
-        return defaults.stringArray(forKey: defaultsKey)?.contains(version) == true
-    }
-
-    static func save(_ version: String?, in defaults: UserDefaults) {
-        guard let version, !contains(version, in: defaults) else { return }
-        defaults.set((defaults.stringArray(forKey: defaultsKey) ?? []) + [version], forKey: defaultsKey)
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let shortcutLogger = Logger(subsystem: "io.github.bloodybear.rearview", category: "shortcuts")
@@ -99,10 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var outputPrewarmTask: Task<Void, Never>?
     private let appVersion: String?
     private let accessibilityTrusted: () -> Bool
+    private let applicationServicesInstaller: (() -> Void)?
     private var permissionCheckTask: Task<Void, Never>?
     private var permissionCheckGeneration: UInt = 0
     private var hasInstalledApplicationServices = false
     private var screenCapturePermissionGranted = false
+    private var accessibilityMonitor: Timer?
+    private var permissionsReady: Bool {
+        screenCapturePermissionGranted && accessibilityTrusted()
+    }
 #if !LST_EXCLUDE_DEBUG_FEATURES
     private var debugCaptureWindow: NSWindow?
     private var debugCaptureStatusLabel: NSTextField?
@@ -116,16 +107,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         permissionClient: ScreenCapturePermissionClient = .live,
         defaults: UserDefaults = .standard,
         appVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-        accessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() }
+        accessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
+        applicationServicesInstaller: (() -> Void)? = nil
     ) {
         self.permissionClient = permissionClient
         self.defaults = defaults
         self.appVersion = appVersion
         self.accessibilityTrusted = accessibilityTrusted
+        self.applicationServicesInstaller = applicationServicesInstaller
 #if LST_EXCLUDE_DEBUG_FEATURES
         self.appUpdater = AppUpdater()
 #endif
         super.init()
+        defaults.removeObject(forKey: "accessibilityPermissionSkippedVersions")
 #if LST_EXCLUDE_DEBUG_FEATURES
         appUpdater.onStateChange = { [weak self] _ in
             self?.rebuildStatusMenu()
@@ -137,6 +131,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.recheckAccessibilityPermission() }
+        }
+        accessibilityMonitor = timer
+        RunLoop.main.add(timer, forMode: .common)
         DiagnosticBundleWriter.cleanupOrphans()
         installStatusItem()
         _ = synchronizeLaunchAtLogin()
@@ -158,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if !LST_EXCLUDE_DEBUG_FEATURES
         shortcutLogger.debug("Selection lifecycle: reopen ready=\(self.screenCapturePermissionGranted)")
         #endif
-        if screenCapturePermissionGranted {
+        if permissionsReady {
             presentSelectionCommandSurfaceIfNeeded(isActive: true)
             return true
         }
@@ -178,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcutLogger.debug("Selection command surface: active=\(isActive), ready=\(self.screenCapturePermissionGranted), anyVisibleNonHost=\(anyVisibleNonHost), hasUserWindow=\(hasUserWindow)")
         #endif
         guard shouldPresentSelectionCommandSurface(isActive: isActive,
-            permissionReady: screenCapturePermissionGranted,
+            permissionReady: permissionsReady,
             isSelecting: selector.isSelecting, sessionActive: coordinator.isSessionActive,
             hasUserWindow: hasUserWindow,
             isBenchmark: CommandLine.arguments.contains("--benchmark")) else { return }
@@ -192,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hasInstalledApplicationServices = true
         screenCapturePermissionGranted = true
+        if let applicationServicesInstaller { applicationServicesInstaller(); return }
         installTranslationHost()
         installStatusItem()
         installHotKey()
@@ -288,6 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
 
     func applicationWillTerminate(_ notification: Notification) {
+        accessibilityMonitor?.invalidate()
+        accessibilityMonitor = nil
         outputPrewarmTask?.cancel()
         coordinator.disposeOutputWindows()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
@@ -408,7 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
             Task { @MainActor in
                 guard !delegate.selector.isSelecting else { return }
-                guard delegate.screenCapturePermissionGranted else {
+                guard delegate.permissionsReady else {
                     delegate.presentCurrentPermissionGate()
                     return
                 }
@@ -495,6 +497,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 shortcutModifiers: entry.value.modifiers
             )
         })?.key else { return false }
+        guard permissionsReady else {
+            presentCurrentPermissionGate()
+            return true
+        }
         if action == .overlayOriginalView {
             guard !event.isARepeat, coordinator.canToggleOverlayOriginalView,
                   coordinator.isTranslationSessionKeyWindow(NSApp.keyWindow),
@@ -515,7 +521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await coordinator.setTextExtractionMode(coordinator.textExtractionMode == .ax ? .ocr : .ax) }
             return true
         }
-        guard screenCapturePermissionGranted else {
+        guard permissionsReady else {
             presentCurrentPermissionGate()
             return true
         }
@@ -816,7 +822,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func beginSelection() {
         guard !selector.isSelecting else { return }
-        guard screenCapturePermissionGranted else {
+        guard permissionsReady else {
             presentCurrentPermissionGate()
             return
         }
@@ -866,6 +872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The coordinator presents immediately and serializes capture retirement
             // separately, so a slow stop cannot hold up the new surface.
             do {
+                guard self.permissionsReady else { self.presentCurrentPermissionGate(); return }
                 try await self.coordinator.start(
                     screen: selectionResult.screen,
                     selection: selectionResult.selection,
@@ -1349,7 +1356,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func presentCurrentPermissionGate() {
-        guard !screenCapturePermissionGranted else { return }
+        guard !permissionsReady else { return }
+        if screenCapturePermissionGranted && !accessibilityTrusted() {
+            if hasInstalledApplicationServices { coordinator.setAccessibilityPermissionAvailable(false) }
+            continueAfterScreenCapturePermission()
+            return
+        }
         if let accessibilityPermissionWindow {
             presentPermissionWindow(accessibilityPermissionWindow)
         } else if permissionRecoveryWindow != nil {
@@ -1491,12 +1503,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func continueAfterScreenCapturePermission() {
-        if hasInstalledApplicationServices || accessibilityTrusted()
-            || AccessibilityPermissionSkip.contains(appVersion, in: defaults) {
+        if accessibilityTrusted() {
             installApplicationServices()
             return
         }
 
+        if let accessibilityPermissionWindow {
+            presentPermissionWindow(accessibilityPermissionWindow)
+            return
+        }
         let controller = ScreenCapturePermissionWindowController(kind: .accessibility)
         controller.onOpenSystemSettings = { [weak self] in
             guard let self else { return }
@@ -1510,26 +1525,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !NSWorkspace.shared.open(url) { NSSound.beep() }
         }
         controller.onRetryPermission = { [weak self] in self?.recheckAccessibilityPermission() }
-        controller.onSkip = { [weak self] in
-            guard let self else { return }
-            AccessibilityPermissionSkip.save(self.appVersion, in: self.defaults)
-            self.finishAccessibilityPermission()
-        }
+        controller.onQuit = { [weak self] in self?.quit() }
         accessibilityPermissionWindow = controller
         presentPermissionWindow(controller)
     }
 
     private func recheckAccessibilityPermission() {
-        guard accessibilityPermissionWindow != nil, accessibilityTrusted() else { return }
-        finishAccessibilityPermission()
+        if accessibilityTrusted() {
+            coordinator.setAccessibilityPermissionAvailable(true)
+            if accessibilityPermissionWindow != nil { finishAccessibilityPermission() }
+        } else if hasInstalledApplicationServices {
+            coordinator.setAccessibilityPermissionAvailable(false)
+            if selector.isSelecting { selector.cancel() }
+            if accessibilityPermissionWindow == nil { continueAfterScreenCapturePermission() }
+        }
     }
 
     private func finishAccessibilityPermission() {
+        guard accessibilityTrusted() else { return }
+        coordinator.setAccessibilityPermissionAvailable(true)
         let controller = accessibilityPermissionWindow
         accessibilityPermissionWindow = nil
         controller?.window?.orderOut(nil)
         installApplicationServices()
     }
+
+#if DEBUG
+    func beginAccessibilityGateForTesting() {
+        screenCapturePermissionGranted = true
+        continueAfterScreenCapturePermission()
+    }
+    func recheckAccessibilityForTesting() { recheckAccessibilityPermission() }
+    var accessibilityWindowForTesting: NSWindow? { accessibilityPermissionWindow?.window }
+    var isSelectingForTesting: Bool { selector.isSelecting }
+    func endAccessibilityGateForTesting() {
+        accessibilityMonitor?.invalidate()
+        accessibilityPermissionWindow?.window?.orderOut(nil)
+        accessibilityPermissionWindow = nil
+    }
+#endif
 
     private func openScreenCaptureSettings() {
         if !permissionClient.openSystemSettings() { NSSound.beep() }
