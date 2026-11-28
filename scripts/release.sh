@@ -264,7 +264,11 @@ print_release_plan() {
   print -- "Tag: $RELEASE_TAG"
   print -- "Archive: $RELEASE_ARCHIVE"
   print -- "DMG: $RELEASE_DMG"
-  print -- "Release assets: ZIP + DMG (appcast uses ZIP)"
+  if [[ "$MODE" != resume || -f "$RELEASE_DIR/uninstall.sh" ]]; then
+    print -- "Release assets: ZIP + DMG + uninstall.sh (appcast uses ZIP)"
+  else
+    print -- "Release assets: ZIP + DMG (appcast uses ZIP)"
+  fi
   if (( ${#MEDIA_ASSETS[@]} )); then
     print -- "Announcement media: ${(j:, :)MEDIA_ASSETS}"
   fi
@@ -313,6 +317,7 @@ check_release_inputs() {
 snapshot_release_inputs() {
   local asset
   RELEASE_INPUTS_TEMP="$(/usr/bin/mktemp -d "$RELEASE_ROOT/inputs.XXXXXXXX")"
+  /bin/cp "$ROOT/scripts/uninstall.sh" "$RELEASE_INPUTS_TEMP/uninstall.sh"
   if (( HAS_RELEASE_NOTES )); then
     /bin/cp "$RELEASE_NOTES_DRAFT" "$RELEASE_INPUTS_TEMP/release-notes.md"
     RELEASE_NOTES_CONTENT="$(/bin/cat "$RELEASE_INPUTS_TEMP/release-notes.md")"
@@ -365,6 +370,9 @@ load_packaged_whats_new() {
   entries="$(/usr/bin/unzip -Z1 "$RELEASE_ARCHIVE")"
   MEDIA_ASSETS=()
   UPLOAD_MEDIA=()
+  if [[ -f "$RELEASE_DIR/uninstall.sh" ]]; then
+    UPLOAD_MEDIA+=("$RELEASE_DIR/uninstall.sh")
+  fi
   BUNDLED_IMAGES=()
   if /usr/bin/grep -Fxq "$entry" <<< "$entries"; then
     /usr/bin/unzip -p "$RELEASE_ARCHIVE" "$entry" > "$packaged"

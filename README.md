@@ -20,7 +20,7 @@ See the [user guide](user-guide/README.md) for detailed instructions in Korean, 
 
 - macOS 15 or later
 - Apple Silicon Mac
-- Screen Recording permission
+- Screen Recording and Accessibility permissions
 - Japanese and Korean translation language packs
 
 ## Download and launch
@@ -99,3 +99,71 @@ Screen captures, OCR results, and translations are processed locally. Rearview d
 ## Notion AX fixtures
 
 The independent [Notion fixture manager](notion-fixtures/README.md) creates and restores developer-local Notion documents for AX testing. It uses Python and the official `ntn` CLI.
+
+## Uninstalling or resetting Rearview
+
+Run the removal tool as the logged-in user, without `sudo`:
+
+```sh
+/bin/zsh scripts/uninstall.sh
+```
+
+New releases attach the snapshotted `uninstall.sh` beside the ZIP and DMG.
+For a downloaded standalone copy, use `/bin/zsh ./uninstall.sh`. Without options,
+its target is **Rearview**. It previews the selected app, running processes and
+cleanup paths, then asks for confirmation. `dev` selects **Rearview development
+build**, whose preferences and permissions are separate.
+
+| Option | Behavior |
+| --- | --- |
+| `dev` | Select the development build |
+| `--app-path PATH` | Select a specific app copy; its Bundle ID must match |
+| `--lang auto\|ko\|en\|ja` | Message language; automatic selection follows macOS preferred languages, then English |
+| `--dry-run` | Preview only, with no quit, file, login-item or permission changes |
+| `--keep-app` | Keep the app bundle while resetting its state |
+| `--keep-permissions` | Preserve macOS permissions |
+| `--include-shared` | Also remove shared profiling reports, debug transcripts and diagnostic temporary files |
+| `--yes` | Skip confirmation; fail instead of waiting for manual work |
+| `--help`, `-h` | Show help |
+
+The default cleanup unregisters the target login item, quits only processes with
+its Bundle ID and waits for them to exit, backs up and clears UserDefaults, resets
+that app's macOS permissions, and moves the selected app and its preferences,
+saved window state, Application Support, Caches and HTTPStorages directories to
+a private folder in the Trash. The backup contains `preferences.plist` and a
+`manifest.txt` of moved paths. No other account's preferences or permissions are
+reset. Removing an app in `/Applications` does remove that shared app bundle.
+
+Saved images and exports outside those app-owned folders are preserved. Shared
+diagnostics are preserved unless explicitly selected. The tool never empties the
+Trash or removes system translation language packs, signing certificates or
+Keychain entries. Files can be recovered from the Trash; reset macOS permissions
+must be granted again. Emptying the Trash is not required for a first-run test.
+
+New app bundles advertise the login-item cleanup command. For older app copies,
+or when the app is missing, the tool asks you to remove or verify the login item
+in System Settings. With `--yes`, it stops before data removal if that check cannot
+be completed automatically. Multiple discovered app copies require `--app-path`;
+there is no arbitrary default selection or automatic privilege elevation.
+
+```sh
+# Inspect the exact cleanup scope.
+./scripts/uninstall.sh --dry-run
+# First-run test of an installed development build.
+./scripts/uninstall.sh dev --keep-app
+# Reset development settings/caches while keeping permissions.
+./scripts/uninstall.sh dev --keep-app --keep-permissions
+```
+
+Exit statuses: `0` completed or dry run, `1` failed/partial/manual work required,
+`2` invalid arguments or preflight failure, `130` cancelled/interrupted. Already
+absent files are harmless, but an unverifiable login item or failed permission
+reset is not reported as complete. Interrupted or partially completed operations
+are not automatically rolled back.
+
+Script tests use isolated filesystem fixtures and a simulated OS backend; they
+never reset the developer's actual permissions or stop their running app:
+
+```sh
+python3 -m unittest discover -s Tests/ScriptTests -v
+```

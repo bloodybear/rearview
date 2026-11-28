@@ -30,3 +30,6 @@ notion-fixtures/evaluations/
 
 # Machine-specific scripts and settings
 /scripts/local/
+
+# Python script-test bytecode
+Tests/ScriptTests/__pycache__/

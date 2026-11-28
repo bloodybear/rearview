@@ -1,5 +1,30 @@
 import AppKit
 import ScreenCaptureKit
+import ServiceManagement
+
+// Runs before the single-instance check and app services. The uninstaller
+// invokes this only for bundles advertising RearviewUninstallProtocol = 1.
+if CommandLine.arguments.contains("--unregister-login-item") {
+    guard CommandLine.arguments.dropFirst().elementsEqual(["--unregister-login-item"]) else {
+        fputs("usage: Rearview --unregister-login-item\n", stderr)
+        exit(2)
+    }
+    let service = SMAppService.mainApp
+    do {
+        if service.status == .enabled || service.status == .requiresApproval {
+            try service.unregister()
+        }
+        guard service.status != .enabled && service.status != .requiresApproval else {
+            fputs("Login item remains registered.\n", stderr)
+            exit(EXIT_FAILURE)
+        }
+        print("Login item unregistered or absent.")
+        exit(EXIT_SUCCESS)
+    } catch {
+        fputs("Unable to unregister login item: \(error.localizedDescription)\n", stderr)
+        exit(EXIT_FAILURE)
+    }
+}
 
 // Keep the application entry point synchronous: AppKit owns the main run
 // loop, and asynchronous developer commands run as jobs on that loop.

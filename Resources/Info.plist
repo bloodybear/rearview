@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>ko</string>
+    <key>RearviewUninstallProtocol</key><integer>1</integer>
     <key>CFBundleExecutable</key><string>Rearview</string>
     <key>CFBundleIdentifier</key><string>io.github.bloodybear.rearview</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
