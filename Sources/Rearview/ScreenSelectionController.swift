@@ -763,8 +763,8 @@ private final class SelectionView: NSView {
     }
 
     /// Dims everything outside the selection with a flat overlay and cuts a
-    /// crisp rounded hole at the border: only the selection interior stays
-    /// bright, with no soft falloff or glow around the edge.
+    /// bright rounded interior. Keep a minimal alpha inside it so WindowServer
+    /// does not pass clicks through fully transparent pixels to the target app.
     private func drawDim(selection: CGRect?) {
         let dimMax = RegionBorderTuning.dimMaxAlpha
         guard let selection, selection.width >= 1, selection.height >= 1 else {
@@ -775,7 +775,8 @@ private final class SelectionView: NSView {
         NSColor.black.withAlphaComponent(dimMax).setFill()
         bounds.fill()
         NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current?.compositingOperation = .clear
+        NSGraphicsContext.current?.compositingOperation = .copy
+        NSColor.black.withAlphaComponent(0.01).setFill()
         NSBezierPath(
             roundedRect: selection,
             xRadius: RegionBorderTuning.cornerRadius,
