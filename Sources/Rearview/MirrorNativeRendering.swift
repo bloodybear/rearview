@@ -801,13 +801,24 @@ private final class FullTextPopoverTextView: NSTextView {
 
 @MainActor
 final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopoverDelegate {
-    var fullTextHoverEnabled = true { didSet { if !fullTextHoverEnabled { closeFullText() } } }
+    var fullTextHoverEnabled = true {
+        didSet {
+            guard oldValue != fullTextHoverEnabled else { return }
+            if !fullTextHoverEnabled {
+                fullTextTask?.cancel(); fullTextTask = nil
+                if fullTextPopover == nil { closeFullText() }
+            }
+            updateTrackingAreas()
+        }
+    }
+    var isRenderingActive: Bool { renderingActive }
     private var fullTextTracking: NSTrackingArea?
     private var fullTextTask: Task<Void, Never>?
     private var fullTextID: UUID?
     private var fullTextDismissTask: Task<Void,Never>?
     private var fullTextPopover: NSPopover?
     private var fullTextMonitor: Any?
+    private var fullTextGlobalMonitor: Any?
     var fullTextPopoverTextForTesting: String? {
         guard let scroll = fullTextPopover?.contentViewController?.view as? NSScrollView else { return nil }
         return (scroll.documentView as? NSTextView)?.string
@@ -830,22 +841,28 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         }
     }
     func popoverDidClose(_ notification: Notification) {
+        // A dismissed popover can finish closing after a new hover has begun.
+        guard let popover = notification.object as? NSPopover, popover === fullTextPopover else { return }
         fullTextTask?.cancel(); fullTextTask = nil
         fullTextDismissTask?.cancel(); fullTextDismissTask = nil
         if let fullTextMonitor { NSEvent.removeMonitor(fullTextMonitor); self.fullTextMonitor = nil }
+        if let fullTextGlobalMonitor { NSEvent.removeMonitor(fullTextGlobalMonitor); self.fullTextGlobalMonitor = nil }
         fullTextPopover = nil; fullTextID = nil
     }
+    func dismissFullTextPopover() { closeFullText() }
+
     private func closeFullText() {
         fullTextDismissTask?.cancel(); fullTextDismissTask = nil
         fullTextTask?.cancel(); fullTextTask = nil
         if let fullTextMonitor { NSEvent.removeMonitor(fullTextMonitor); self.fullTextMonitor = nil }
+        if let fullTextGlobalMonitor { NSEvent.removeMonitor(fullTextGlobalMonitor); self.fullTextGlobalMonitor = nil }
         fullTextPopover?.close(); fullTextPopover = nil; fullTextID = nil
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let fullTextTracking { removeTrackingArea(fullTextTracking) }
         fullTextTracking = nil
-        guard renderingActive else { return }
+        guard renderingActive, fullTextHoverEnabled else { return }
         let area = NSTrackingArea(rect:.zero,options:[.mouseMoved,.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self)
         addTrackingArea(area); fullTextTracking = area
     }
@@ -860,9 +877,18 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             self.closeFullText()
         }
     }
+    private func updateFullTextPointerDismissal() {
+        let overPopup = fullTextPopover?.contentViewController?.view.window?.frame.contains(NSEvent.mouseLocation) == true
+        let overSource = window?.frame.contains(NSEvent.mouseLocation) == true
+        if overPopup || (overSource && fullTextHoverEnabled) { fullTextDismissTask?.cancel() }
+        else { deferFullTextDismiss() }
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseExited(with event: NSEvent) { deferFullTextDismiss() }
     override func mouseMoved(with event: NSEvent) {
-        guard fullTextHoverEnabled, NSEvent.pressedMouseButtons == 0,
+        guard fullTextHoverEnabled else { return }
+        guard NSEvent.pressedMouseButtons == 0,
               let snapshot = frameSnapshot, let ax = snapshot.axArtwork else { closeFullText(); return }
         let image = currentImageRect()
         guard image.width > 0, image.height > 0 else { closeFullText(); return }
@@ -894,12 +920,12 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
                 guard let self else { return event }
                 if event.type == .keyDown && event.keyCode == 53 { self.closeFullText(); return nil }
                 if event.type == .mouseMoved {
-                    let overPopup = self.fullTextPopover?.contentViewController?.view.window?.frame.contains(NSEvent.mouseLocation) == true
-                    let overSource = self.window.map { $0.frame.contains(NSEvent.mouseLocation) } ?? false
-                    if overPopup { self.fullTextDismissTask?.cancel() }
-                    else if !overSource { self.deferFullTextDismiss() }
+                    self.updateFullTextPointerDismissal()
                 }
                 return event
+            }
+            self.fullTextGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateFullTextPointerDismissal() }
             }
             popup.show(relativeTo:NSRect(x:p.x,y:p.y,width:1,height:1),of:self,preferredEdge:.minY)
         }

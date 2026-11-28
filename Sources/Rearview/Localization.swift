@@ -260,8 +260,12 @@ Rearview가 활성 상태일 때 캡처 이미지와 번역 결과가 표시되�
 Rearview가 비활성이고 마우스가 컨트롤 바 밖에 있을 때의 불투명도입니다.	The control bar opacity while Rearview is inactive and the pointer is outside the control bar.	Rearviewが非アクティブで、ポインタがコントロールバーの外にあるときの不透明度です。
 Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올렸을 때의 불투명도입니다.	The control bar opacity while Rearview is active or the pointer is over the inactive control bar.	Rearviewがアクティブなとき、または非アクティブなコントロールバーにポインタを重ねたときの不透明度です。
 선택 영역 마우스 이벤트 무시	Ignore Mouse Events in Selection	選択範囲のマウスイベントを無視
-마우스 입력을 가로채지 않고 아래 앱으로 전달합니다. 설정값은 오버레이 모드에 적용됩니다.	Passes mouse input to the app below instead of intercepting it. This setting applies in overlay mode.	マウス入力を遮らず、下のアプリへ渡します。この設定値はオーバーレイモードに適用されます。
+평소에는 아래 앱으로 입력을 전달하며, 지정 기능키를 누르면 번역 영역을 조작할 수 있습니다.	Passes input to the app below. Hold the configured modifiers to interact with the translation area.	通常は下のアプリへ入力を渡します。設定した修飾キーを押すと翻訳領域を操作できます。
 선택 영역	Selection Area	選択範囲
+영역 조작 방식	Area Interaction	範囲の操作方法
+항상 활성화	Always Enabled	常に有効
+기능키를 누를 때만	While Holding Modifiers	修飾キーを押している間のみ
+기능키 방식에서는 선택한 키를 모두 누른 채 테두리나 이동 탭을 드래그하세요.	In modifier mode, hold all selected keys to drag the border or move tab.	修飾キーモードでは、選択したキーをすべて押しながら枠線や移動タブをドラッグします。
 영역 테두리 불투명도	Area Border Opacity	範囲枠線の不透明度
 선택 영역 테두리와 이동 탭의 투명도를 조절합니다.	Adjusts the transparency of the selection border and move tab.	選択範囲の枠線と移動タブの透明度を調整します。
 캡처	Capture	キャプチャ
@@ -434,6 +438,7 @@ AX 추출 미완료	AX Extraction Incomplete	AX抽出未完了
 텍스트 선택 모드 켜기	Turn On Text Selection	テキスト選択モードをオン
 마우스 무시 안 함 · 클릭하여 무시	Accepting Mouse Input · Click to Ignore	マウス操作を受付中・クリックして無視
 마우스 무시 중 · 클릭하여 무시 안 함	Ignoring Mouse Input · Click to Accept	マウス操作を無視中・クリックして受け付ける
+마우스 무시 중 · 지정 기능키로 일시 조작 · 클릭하여 무시 안 함	Mouse pass-through · Hold configured modifiers to interact · Click to disable pass-through	マウス透過中 · 設定した修飾キーで一時操作 · クリックで透過を解除
 마우스 무시 안 하기 켜짐	Mouse Input Enabled	マウス操作の受付オン
 마우스 무시 안 하기 꺼짐	Mouse Input Disabled	マウス操作の受付オフ
 마우스 무시 안 하기	Accept Mouse Input	マウス操作を受け付ける

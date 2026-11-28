@@ -217,7 +217,7 @@ enum ImageSaveSettings {
 
 enum AppSettings {
     static let defaultsKeys: [String] = [
-        TextExtractionPreference.defaultsKey,
+        TextExtractionPreference.defaultsKey, RegionInteractionPreference.modeKey, RegionInteractionPreference.modifiersKey,
         SelectionHotKey.keyCodeDefaultsKey, SelectionHotKey.modifiersDefaultsKey, SelectionHotKey.keyLabelDefaultsKey,
         "selectionHotKeyEnabled",
         ImmediateTranslationHotKey.keyCodeDefaultsKey, ImmediateTranslationHotKey.modifiersDefaultsKey, ImmediateTranslationHotKey.keyLabelDefaultsKey,
@@ -270,6 +270,9 @@ enum AppSettings {
 
     static func reset(to defaults: UserDefaults = .standard) {
         defaultsKeys.forEach { defaults.removeObject(forKey: $0) }
+        if defaults === UserDefaults.standard {
+            NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
+        }
     }
 }
 
@@ -1216,9 +1219,9 @@ struct OverlayPresentationSettings: Equatable, Sendable {
 }
 
 func overlayAcceptsMouseEvents(
-    selectionModeEnabled: Bool, ignoresMouseEvents: Bool
+    selectionModeEnabled: Bool, ignoresMouseEvents: Bool, modifiersMatch: Bool = false
 ) -> Bool {
-    selectionModeEnabled || !ignoresMouseEvents
+    selectionModeEnabled || !ignoresMouseEvents || modifiersMatch
 }
 
 enum MirrorBackgroundOpacity {
@@ -1820,5 +1823,21 @@ enum TranslatorError: LocalizedError {
         case .captureApplicationUnavailable(let name):
             L10n.format("캡처할 앱 ‘%@’을 찾을 수 없습니다. 앱이 실행 중인지 확인하세요.", name)
         }
+    }
+}
+
+enum RegionInteractionPreference {
+    static let modeKey = "regionInteraction.requiresModifiers"
+    static let modifiersKey = "regionInteraction.modifiers"
+    static let changed = Notification.Name("regionInteractionPreferenceChanged")
+    static var requiresModifiers: Bool { UserDefaults.standard.bool(forKey: modeKey) }
+    static var modifiers: NSEvent.ModifierFlags {
+        let raw = UInt(UserDefaults.standard.integer(forKey: modifiersKey))
+        let supported: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+        let value = NSEvent.ModifierFlags(rawValue: raw).intersection(supported)
+        return value.isEmpty ? .option : value
+    }
+    static func matches(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.intersection(modifiers) == modifiers
     }
 }

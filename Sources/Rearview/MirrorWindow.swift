@@ -1,6 +1,7 @@
 import AppKit
 import NotionAXCore
 import CoreText
+import ApplicationServices
 
 enum OpacityPopoverMetrics {
     static let width: CGFloat = 344
@@ -855,6 +856,14 @@ final class TranslationOverlayPanel: NSPanel {
     private let pauseBadge = MirrorResultBadge()
     private let trackingBadge = MirrorResultBadge(showsTrackingState: true)
     private let container = OverlayPassThroughContentView()
+    private var inputTimer: Timer?
+    private var inputLocalMonitor: Any?
+    private var inputGlobalMonitor: Any?
+    private var modifierInputActive = false
+    private var interactionSessionActive = true
+    private var interactionAllowed = true
+    private var workspaceVisible = true
+    private var inputPreferenceObserver: NSObjectProtocol?
     private var selectionModeEnabled = false
     private var ignoresSelectionMouseEvents: Bool
     private var mouseGestureActive = false
@@ -883,6 +892,7 @@ final class TranslationOverlayPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         collectionBehavior = [.fullScreenAuxiliary, .stationary]
+        acceptsMouseMovedEvents = true
         self.ignoresMouseEvents = true
         alphaValue = NSApp.isActive ? self.activeOpacity : self.inactiveOpacity
 
@@ -930,6 +940,11 @@ final class TranslationOverlayPanel: NSPanel {
             self?.mouseGestureActive = active
             self?.updateInteraction()
         }
+        inputPreferenceObserver = NotificationCenter.default.addObserver(
+            forName: RegionInteractionPreference.changed, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.configureInputObservation() }
+        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(updateOpacityForApplicationState),
             name: NSApplication.didBecomeActiveNotification, object: nil
@@ -943,7 +958,82 @@ final class TranslationOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    private var canObserveInput: Bool {
+        interactionSessionActive && interactionAllowed && workspaceVisible && isVisible && isOnActiveSpace
+            && translationView.isRenderingActive && ignoresSelectionMouseEvents
+    }
+
+    private func stopInputObservation() {
+        inputTimer?.invalidate()
+        inputTimer = nil
+        if let inputLocalMonitor { NSEvent.removeMonitor(inputLocalMonitor) }
+        if let inputGlobalMonitor { NSEvent.removeMonitor(inputGlobalMonitor) }
+        inputLocalMonitor = nil
+        inputGlobalMonitor = nil
+    }
+
+    private func configureInputObservation() {
+        stopInputObservation()
+        if canObserveInput {
+            let mask: NSEvent.EventTypeMask = [.flagsChanged, .leftMouseUp, .rightMouseUp, .otherMouseUp]
+            inputLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                Task { @MainActor [weak self] in self?.updateInteraction() }
+                return event
+            }
+            inputGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateInteraction() }
+            }
+            if !AXIsProcessTrusted() || inputGlobalMonitor == nil {
+                let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.updateInteraction() }
+                }
+                inputTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        updateInteraction()
+    }
+
+    override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        super.order(place, relativeTo: otherWin)
+        configureInputObservation()
+    }
+
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        configureInputObservation()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        translationView.dismissFullTextPopover()
+        super.orderOut(sender)
+        configureInputObservation()
+    }
+
+    override func close() {
+        interactionSessionActive = false
+        stopInputObservation()
+        if let inputPreferenceObserver { NotificationCenter.default.removeObserver(inputPreferenceObserver) }
+        inputPreferenceObserver = nil
+        super.close()
+    }
+
+    func setInteractionsEnabled(_ enabled: Bool) {
+        interactionAllowed = enabled
+        if !enabled { mouseGestureActive = false; translationView.dismissFullTextPopover() }
+        configureInputObservation()
+    }
+
+    func setWorkspaceVisible(_ visible: Bool) {
+        workspaceVisible = visible
+        if !visible { mouseGestureActive = false; translationView.dismissFullTextPopover() }
+        configureInputObservation()
+    }
+
     func setSessionActive(_ active: Bool) {
+        interactionSessionActive = active
+        if !active { mouseGestureActive = false; translationView.dismissFullTextPopover() }
+        configureInputObservation()
         NotificationCenter.default.removeObserver(self,
             name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.removeObserver(self,
@@ -959,7 +1049,7 @@ final class TranslationOverlayPanel: NSPanel {
     }
 
     func refreshInteractionState() {
-        updateInteraction()
+        configureInputObservation()
     }
 
     func resetInteractionState() {
@@ -975,7 +1065,7 @@ final class TranslationOverlayPanel: NSPanel {
 
     func setIgnoresSelectionMouseEvents(_ enabled: Bool) {
         ignoresSelectionMouseEvents = enabled
-        updateInteraction()
+        configureInputObservation()
     }
 
     func setOverlayOpacities(inactive: CGFloat, active: CGFloat) {
@@ -1024,12 +1114,23 @@ final class TranslationOverlayPanel: NSPanel {
         trackingBadge.refreshLocalization()
     }
 
-    private func updateInteraction() {
-        let allowsTranslationInteraction = mouseGestureActive || overlayAcceptsMouseEvents(
+#if DEBUG
+    var observesInputForTesting: Bool { inputLocalMonitor != nil || inputGlobalMonitor != nil || inputTimer != nil }
+    func refreshInteractionForTesting(flags: NSEvent.ModifierFlags, pressedButtons: Int = 0) {
+        updateInteraction(flags: flags, pressedButtons: pressedButtons)
+    }
+#endif
+
+    private func updateInteraction(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags, pressedButtons: Int = NSEvent.pressedMouseButtons) {
+        let requested = canObserveInput && RegionInteractionPreference.matches(flags)
+        if !requested || modifierInputActive || pressedButtons == 0 {
+            modifierInputActive = requested
+        }
+        let allowsTranslationInteraction = interactionSessionActive && interactionAllowed && workspaceVisible && (mouseGestureActive || overlayAcceptsMouseEvents(
             selectionModeEnabled: selectionModeEnabled,
-            ignoresMouseEvents: ignoresSelectionMouseEvents
-        )
-        translationView.fullTextHoverEnabled = !ignoresSelectionMouseEvents
+            ignoresMouseEvents: ignoresSelectionMouseEvents, modifiersMatch: modifierInputActive
+        ))
+        translationView.fullTextHoverEnabled = allowsTranslationInteraction
         container.allowsBackgroundInteraction = allowsTranslationInteraction
         ignoresMouseEvents = !(saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
 
@@ -1755,7 +1856,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
 
     var onFirstSessionDraw: (() -> Void)?
 
+    func setOverlayWorkspaceVisible(_ visible: Bool) {
+        overlayPanel.setWorkspaceVisible(visible)
+    }
+
     func setSessionReady(_ ready: Bool) {
+        overlayPanel.setInteractionsEnabled(ready)
         controlBars.forEach { $0.setSessionReady(ready) }
     }
 

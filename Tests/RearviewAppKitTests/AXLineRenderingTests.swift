@@ -25,6 +25,13 @@ final class AXLineRenderingTests: XCTestCase {
         XCTAssertNil(view.fullTextPopoverTextForTesting)
         try await Task.sleep(nanoseconds:800_000_000)
         XCTAssertEqual(view.fullTextPopoverTextForTesting,"잘린 전문")
+        view.fullTextHoverEnabled = false
+        XCTAssertEqual(view.fullTextPopoverTextForTesting,"잘린 전문", "Releasing the modifier preserves an open popover")
+        view.dismissFullTextPopover()
+        view.fullTextHoverEnabled = true
+        view.mouseEntered(with:event)
+        try await Task.sleep(nanoseconds:800_000_000)
+        XCTAssertEqual(view.fullTextPopoverTextForTesting,"잘린 전문", "Re-entering must restart hover even before another mouseMoved event")
         view.frameSnapshot = frame
         XCTAssertNil(view.fullTextPopoverTextForTesting)
         window.orderOut(nil)

@@ -92,6 +92,97 @@ final class RegionBorderController: NSObject {
     /// Fired when the border's end-translation button is clicked.
     var onEndTranslation: (() -> Void)?
 
+    private var interactionAllowed = true
+    private var workspaceVisible = true
+    private var modifierMonitor: Any?
+    private var globalModifierMonitor: Any?
+    private var modifierTimer: Timer?
+    private var preferenceObserver: NSObjectProtocol?
+    private var dragInProgress = false
+    private var effectiveInput = true
+    private var effectiveEmphasis = false
+
+    private func configureModifierObservation() {
+        if let modifierMonitor { NSEvent.removeMonitor(modifierMonitor) }
+        if let globalModifierMonitor { NSEvent.removeMonitor(globalModifierMonitor) }
+        modifierMonitor = nil
+        globalModifierMonitor = nil
+        modifierTimer?.invalidate()
+        modifierTimer = nil
+        guard sessionActive, workspaceVisible, interactionAllowed, RegionInteractionPreference.requiresModifiers else {
+            refreshInput()
+            return
+        }
+        modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .leftMouseUp, .rightMouseUp, .otherMouseUp]) { [weak self] event in
+            if event.type == .flagsChanged { self?.refreshInput() }
+            else { Task { @MainActor [weak self] in self?.refreshInput() } }
+            return event
+        }
+        globalModifierMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .leftMouseUp, .rightMouseUp, .otherMouseUp]) { [weak self] _ in
+            Task { @MainActor in self?.refreshInput() }
+        }
+        // Polling is only needed without AX trust; trusted apps receive flagsChanged immediately.
+        if !AXIsProcessTrusted() || globalModifierMonitor == nil {
+            let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshInput() }
+            }
+            modifierTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        refreshInput()
+    }
+
+    private func refreshInput(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags, pressedButtons: Int = NSEvent.pressedMouseButtons) {
+        let requested = !RegionInteractionPreference.requiresModifiers || RegionInteractionPreference.matches(flags)
+        let enabled = sessionActive && workspaceVisible && interactionAllowed && (dragInProgress || requested)
+        if enabled && !effectiveInput && pressedButtons != 0 && !dragInProgress { return }
+        let emphasis = enabled && RegionInteractionPreference.requiresModifiers
+        guard enabled != effectiveInput || emphasis != effectiveEmphasis else { return }
+        effectiveInput = enabled
+        effectiveEmphasis = emphasis
+        panels.values.forEach { $0.inputEnabled = enabled }
+        moveHandle.inputEnabled = enabled
+        visualBorder.setEmphasized(emphasis)
+        if !enabled {
+            hoveredEdge = nil
+            visualBorder.setHandleHighlighted(false)
+        } else if !dragInProgress {
+            let point = NSEvent.mouseLocation
+            let panel = panels.values.filter { $0.frame.contains(point) }.sorted { $0.level.rawValue > $1.level.rawValue }.first
+            if let panel {
+                panel.refreshHover(at: point)
+            } else if moveHandle.isShown && moveHandle.frame.contains(point) {
+                visualBorder.setHandleHighlighted(true)
+                NSCursor.openHand.set()
+            }
+        }
+        visualBorder.setInteraction(active: enabled, hoveredEdge: hoveredEdge)
+    }
+
+#if DEBUG
+    func interactionStateForTesting(flags: NSEvent.ModifierFlags, pressedButtons: Int = 0, dragging: Bool = false) -> (edges: Bool, move: Bool, emphasized: Bool, monitoring: Bool) {
+        dragInProgress = dragging
+        refreshInput(flags: flags, pressedButtons: pressedButtons)
+        return (panels.values.allSatisfy { !$0.ignoresMouseEvents }, !moveHandle.ignoresMouseEvents,
+                effectiveEmphasis, modifierMonitor != nil || globalModifierMonitor != nil || modifierTimer != nil)
+    }
+
+    func renderBorderForTesting(to url: URL) throws {
+        guard let view = visualBorder.contentView,
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * 2),
+                  pixelsHigh: Int(view.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
+                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: 2, y: 2)
+        context.cgContext.clear(view.bounds)
+        view.draw(view.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        if let data = bitmap.representation(using: .png, properties: [:]) { try data.write(to: url) }
+    }
+#endif
+
     private var sessionActive = true
 
     init(selection: CGRect, screen: NSScreen, opacity: CGFloat, initiallyActive: Bool = true) {
@@ -102,6 +193,7 @@ final class RegionBorderController: NSObject {
         visualBorder.setOpacity(opacity)
         for edge in [Edge.top, .bottom, .left, .right, .topLeft, .topRight, .bottomLeft, .bottomRight] {
             let panel = RegionEdgePanel(edge: edge)
+            panel.onDraggingChange = { [weak self] dragging in self?.dragInProgress = dragging; self?.refreshInput() }
             panel.onDrag = { [weak self] edge, startRect, startPoint, point, finished in
                 self?.drag(edge: edge, startRect: startRect, startPoint: startPoint,
                            point: point, move: false, finished: finished)
@@ -109,6 +201,7 @@ final class RegionBorderController: NSObject {
             panel.onHover = { [weak self] edge in self?.setHoveredEdge(edge) }
             panels[edge] = panel
         }
+        moveHandle.onDraggingChange = { [weak self] dragging in self?.dragInProgress = dragging; self?.refreshInput() }
         moveHandle.onDrag = { [weak self] startRect, startPoint, point, finished in
             self?.drag(edge: .top, startRect: startRect, startPoint: startPoint,
                        point: point, move: true, finished: finished)
@@ -119,7 +212,8 @@ final class RegionBorderController: NSObject {
         // The handle's hover/drag highlight is drawn by the visual border
         // panel now.
         moveHandle.onHighlightChange = { [weak self] highlighted in
-            self?.visualBorder.setHandleHighlighted(highlighted)
+            guard let self else { return }
+            self.visualBorder.setHandleHighlighted(self.effectiveInput && highlighted)
         }
         endButton.onActivate = { [weak self] in
             self?.onEndTranslation?()
@@ -132,6 +226,10 @@ final class RegionBorderController: NSObject {
         endButton.onHighlightChange = { [weak self] highlighted in
             self?.visualBorder.setEndButtonHighlighted(highlighted)
         }
+        preferenceObserver = NotificationCenter.default.addObserver(forName: RegionInteractionPreference.changed, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.configureModifierObservation() }
+        }
+        configureModifierObservation()
         layout(selection)
         if initiallyActive {
             visualBorder.orderFrontRegardless()
@@ -584,14 +682,24 @@ final class RegionBorderController: NSObject {
         return violations
     }
 
+    func setWorkspaceVisible(_ visible: Bool) {
+        guard workspaceVisible != visible else { return }
+        workspaceVisible = visible
+        if !visible { dragInProgress = false }
+        configureModifierObservation()
+    }
+
     func setInteractionsEnabled(_ enabled: Bool) {
-        panels.values.forEach { $0.ignoresMouseEvents = !enabled }
-        moveHandle.ignoresMouseEvents = !enabled
+        interactionAllowed = enabled
+        if !enabled { dragInProgress = false }
+        configureModifierObservation()
     }
 
     func setSessionActive(_ active: Bool) {
         guard active != sessionActive else { return }
         sessionActive = active
+        if !active { dragInProgress = false }
+        configureModifierObservation()
         activationObservers.forEach(NotificationCenter.default.removeObserver)
         activationObservers.removeAll()
         if active {
@@ -615,6 +723,11 @@ final class RegionBorderController: NSObject {
     }
 
     func close() {
+        sessionActive = false
+        interactionAllowed = false
+        configureModifierObservation()
+        if let preferenceObserver { NotificationCenter.default.removeObserver(preferenceObserver) }
+        preferenceObserver = nil
         activationObservers.forEach(NotificationCenter.default.removeObserver)
         activationObservers.removeAll()
         visualBorder.close()
@@ -644,12 +757,12 @@ final class RegionBorderController: NSObject {
         // No re-ordering needed here: the move handle sits one window level
         // below the edge panels, so nothing that brings it to the front
         // (key-window restoration on activation, drag starts) can shadow them.
-        visualBorder.setInteraction(active: true, hoveredEdge: hoveredEdge)
+        visualBorder.setInteraction(active: effectiveInput, hoveredEdge: hoveredEdge)
     }
 
     private func setHoveredEdge(_ edge: Edge?) {
-        hoveredEdge = edge
-        visualBorder.setInteraction(active: true, hoveredEdge: edge)
+        hoveredEdge = effectiveInput ? edge : nil
+        visualBorder.setInteraction(active: effectiveInput, hoveredEdge: hoveredEdge)
     }
 
     private func layout(_ rect: CGRect) {
@@ -714,6 +827,7 @@ final class RegionBorderController: NSObject {
         // them; keep the panels fronted within their level anyway.
         panels.values.forEach { $0.orderFrontRegardless() }
         updateChromeDrawing()
+        refreshInput()
     }
 
     private func drag(
@@ -803,6 +917,11 @@ private final class RegionVisualBorderPanel: NSPanel {
         (contentView as? RegionVisualBorderView)?.hiddenEdge = edge
     }
 
+    func setEmphasized(_ value: Bool) {
+        guard let view = contentView as? RegionVisualBorderView, view.emphasized != value else { return }
+        view.emphasized = value
+    }
+
     func setOpacity(_ opacity: CGFloat) {
         (contentView as? RegionVisualBorderView)?.opacity = RegionBorderOpacity.clamp(opacity)
     }
@@ -837,6 +956,7 @@ private final class RegionVisualBorderView: NSView {
     private var active = false
     private var hoveredEdge: RegionBorderController.Edge?
     private var presentationState: RegionBorderController.PresentationState = .automatic
+    var emphasized = false { didSet { needsDisplay = true } }
     var opacity = RegionBorderOpacity.defaultValue { didSet { needsDisplay = true } }
     var hiddenEdge: RegionBorderController.Edge? { didSet { needsDisplay = true } }
     /// The move handle's shape in this view's coordinates (nil = not drawn).
@@ -960,6 +1080,22 @@ private final class RegionVisualBorderView: NSView {
         }
         let effectShape = path.copy() as! NSBezierPath
         effectShape.close()
+        if emphasized {
+            regionHoverColor(borderColor, opacity: max(0.85, opacity)).setStroke()
+            path.lineWidth = 2
+            path.stroke()
+            let offset = RegionBorderTuning.cornerRadius * (1 - sqrt(0.5))
+            let corners = [
+                CGPoint(x: rect.minX + offset, y: rect.minY + offset),
+                CGPoint(x: rect.maxX - offset, y: rect.minY + offset),
+                CGPoint(x: rect.minX + offset, y: rect.maxY - offset),
+                CGPoint(x: rect.maxX - offset, y: rect.maxY - offset)
+            ]
+            for point in corners {
+                borderColor.withAlphaComponent(max(0.85, opacity)).setFill()
+                NSBezierPath(roundedRect: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6), xRadius: 2, yRadius: 2).fill()
+            }
+        }
         path.lineWidth = RegionBorderTuning.borderLineWidth
         joinedPath?.lineWidth = RegionBorderTuning.borderLineWidth
         RegionBorderDrawing.drawOuterShadow(
@@ -985,9 +1121,9 @@ private final class RegionVisualBorderView: NSView {
             // Draw over the base border's centerline so hover changes only
             // color, never the visual thickness or the selection's apparent
             // bounds.
-            regionHoverColor(borderColor, opacity: opacity).setStroke()
+            regionHoverColor(borderColor, opacity: max(0.85, opacity)).setStroke()
         let hoverPath = NSBezierPath()
-        hoverPath.lineWidth = RegionBorderTuning.hoverLineWidth
+        hoverPath.lineWidth = 3
         hoverPath.lineCapStyle = .round
         let roundsTopCorners = hiddenEdge != .top
         let roundsBottomCorners = hiddenEdge != .bottom
@@ -1134,7 +1270,8 @@ private final class RegionVisualBorderView: NSView {
     /// tint on hover/drag, the layered outer shadow and inverse-fill inner
     /// glow along the free (right/bottom) edges, then the base stroke.
     private func drawMoveHandle(shape handleShape: CGRect) {
-        let highlights = handleHighlighted && RegionBorderTuning.hoverHighlightEnabled
+        let highlights = (handleHighlighted || emphasized) && RegionBorderTuning.hoverHighlightEnabled
+        let opacity = highlights ? max(0.85, self.opacity) : self.opacity
         let shape = handleShapePath(in: handleShape)
         let outline = handleShadowPath(in: handleShape)
 
@@ -1456,6 +1593,17 @@ private final class RegionMoveHandlePanel: NSPanel {
     private let grabEdgeMargin: CGFloat = 2
     private var shapeFrame: CGRect = .zero
     private let handleView = RegionMoveHandleView()
+    var onDraggingChange: ((Bool) -> Void)?
+    var inputEnabled = true {
+        didSet {
+            ignoresMouseEvents = !inputEnabled || !externallyVisible || !isAvailable
+            handleView.cursorInteractionEnabled = inputEnabled
+            if !inputEnabled {
+                isHovered = false
+                onHighlightChange?(false)
+            }
+        }
+    }
     private var externallyVisible = true
     private var isAvailable = false
     private var logicalSelection: CGRect = .zero
@@ -1556,7 +1704,7 @@ private final class RegionMoveHandlePanel: NSPanel {
 
     private func updatePresentation() {
         let interactive = externallyVisible && isAvailable
-        ignoresMouseEvents = !interactive
+        ignoresMouseEvents = !interactive || !inputEnabled
         if interactive {
             orderFrontRegardless()
         } else {
@@ -1567,6 +1715,8 @@ private final class RegionMoveHandlePanel: NSPanel {
     private func handle(phase: RegionMoveHandleView.DragPhase, point: CGPoint) {
         switch phase {
         case .began:
+            guard inputEnabled else { return }
+            onDraggingChange?(true)
             activateForInteraction()
             startRect = logicalSelection
             startPoint = point
@@ -1579,6 +1729,7 @@ private final class RegionMoveHandlePanel: NSPanel {
                 self.startRect = nil
                 self.startPoint = nil
                 isDragging = false
+                onDraggingChange?(false)
                 onHighlightChange?(isHovered)
             }
         }
@@ -1593,6 +1744,15 @@ private final class RegionMoveHandlePanel: NSPanel {
 @MainActor
 private final class RegionMoveHandleView: NSView {
     enum DragPhase { case began, changed, ended }
+    var cursorInteractionEnabled = true {
+        didSet {
+            guard oldValue != cursorInteractionEnabled else { return }
+            updateTrackingAreas()
+        }
+    }
+    private var canHandlePointer: Bool {
+        cursorInteractionEnabled && window?.ignoresMouseEvents == false
+    }
     private var cursorTrackingArea: NSTrackingArea?
     var onDrag: ((DragPhase, CGPoint) -> Void)?
     var onHover: ((Bool) -> Void)?
@@ -1600,6 +1760,11 @@ private final class RegionMoveHandleView: NSView {
     override func updateTrackingAreas() {
         if let cursorTrackingArea {
             removeTrackingArea(cursorTrackingArea)
+            self.cursorTrackingArea = nil
+        }
+        guard cursorInteractionEnabled else {
+            super.updateTrackingAreas()
+            return
         }
         let area = NSTrackingArea(
             rect: .zero,
@@ -1617,33 +1782,38 @@ private final class RegionMoveHandleView: NSView {
     /// The whole window is the move grab; the visual border panel draws the
     /// handle bar.
     override func cursorUpdate(with event: NSEvent) {
+        guard canHandlePointer else { return }
         NSCursor.openHand.set()
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard canHandlePointer else { return }
         NSCursor.openHand.set()
         onHover?(true)
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard canHandlePointer else { return }
         onHover?(true)
     }
 
     override func mouseExited(with event: NSEvent) { onHover?(false) }
 
     override func mouseDown(with event: NSEvent) {
+        guard canHandlePointer else { return }
         NSCursor.closedHand.set()
         onDrag?(.began, NSEvent.mouseLocation)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard canHandlePointer else { return }
         NSCursor.closedHand.set()
         onDrag?(.changed, NSEvent.mouseLocation)
     }
 
     override func mouseUp(with event: NSEvent) {
         onDrag?(.ended, NSEvent.mouseLocation)
-        NSCursor.openHand.set()
+        if window?.ignoresMouseEvents == false { NSCursor.openHand.set() }
     }
 }
 
@@ -1851,6 +2021,14 @@ private final class RegionEdgePanel: NSPanel {
         }
     }
     private let edgeView: RegionEdgeView
+    var onDraggingChange: ((Bool) -> Void)?
+    var inputEnabled = true {
+        didSet {
+            ignoresMouseEvents = !inputEnabled || !externallyVisible
+            edgeView.cursorInteractionEnabled = inputEnabled
+            if !inputEnabled { onHover?(nil) }
+        }
+    }
     private var externallyVisible = true
 
     init(edge: RegionBorderController.Edge) {
@@ -1875,6 +2053,13 @@ private final class RegionEdgePanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
+    func refreshHover(at point: CGPoint) {
+        guard !ignoresMouseEvents else { return }
+        let local = edgeView.convert(convertPoint(fromScreen: point), from: nil)
+        onHover?(edgeView.resolvedEdge(at: local))
+        edgeView.desiredCursor(at: local).set()
+    }
+
     func rebuildCursorRects() {
         invalidateCursorRects(for: edgeView)
     }
@@ -1887,7 +2072,7 @@ private final class RegionEdgePanel: NSPanel {
             startPoint = nil
             activeEdge = nil
         }
-        ignoresMouseEvents = !visible
+        ignoresMouseEvents = !visible || !inputEnabled
         if visible { orderFrontRegardless() } else { orderOut(nil) }
     }
 
@@ -1898,6 +2083,8 @@ private final class RegionEdgePanel: NSPanel {
     private func handle(phase: RegionEdgeView.DragPhase, point: CGPoint) {
         switch phase {
         case .began:
+            guard inputEnabled else { return }
+            onDraggingChange?(true)
             activateForInteraction()
             startRect = logicalSelection
             startPoint = point
@@ -1909,6 +2096,7 @@ private final class RegionEdgePanel: NSPanel {
                 self.startRect = nil
                 self.startPoint = nil
                 activeEdge = nil
+                onDraggingChange?(false)
             }
         }
     }
@@ -1930,6 +2118,15 @@ private final class RegionEdgeView: NSView {
     /// own coordinates; the corner detection is anchored to its corners, not
     /// the panel frame, because the frame extends past the outline.
     var logicalOutline: CGRect = .zero
+    var cursorInteractionEnabled = true {
+        didSet {
+            guard oldValue != cursorInteractionEnabled else { return }
+            updateTrackingAreas()
+        }
+    }
+    private var canHandlePointer: Bool {
+        cursorInteractionEnabled && window?.ignoresMouseEvents == false
+    }
     private var cursorTrackingArea: NSTrackingArea?
 
     init(edge: RegionBorderController.Edge) {
@@ -1942,6 +2139,11 @@ private final class RegionEdgeView: NSView {
     override func updateTrackingAreas() {
         if let cursorTrackingArea {
             removeTrackingArea(cursorTrackingArea)
+            self.cursorTrackingArea = nil
+        }
+        guard cursorInteractionEnabled else {
+            super.updateTrackingAreas()
+            return
         }
         let area = NSTrackingArea(
             rect: .zero,
@@ -1955,15 +2157,18 @@ private final class RegionEdgeView: NSView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
+        guard canHandlePointer else { return }
         desiredCursor(at: convert(event.locationInWindow, from: nil)).set()
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard canHandlePointer else { return }
         desiredCursor(at: convert(event.locationInWindow, from: nil)).set()
         onHover?(resolvedEdge(at: convert(event.locationInWindow, from: nil)))
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard canHandlePointer else { return }
         onHover?(resolvedEdge(at: convert(event.locationInWindow, from: nil)))
     }
 
@@ -1974,22 +2179,24 @@ private final class RegionEdgeView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        guard canHandlePointer else { return }
         updateResolvedEdge(event.locationInWindow)
         onDrag?(.began, NSEvent.mouseLocation)
     }
     override func mouseDragged(with event: NSEvent) {
+        guard canHandlePointer else { return }
         onDrag?(.changed, NSEvent.mouseLocation)
     }
     override func mouseUp(with event: NSEvent) {
         onDrag?(.ended, NSEvent.mouseLocation)
-        desiredCursor(at: convert(event.locationInWindow, from: nil)).set()
+        if window?.ignoresMouseEvents == false { desiredCursor(at: convert(event.locationInWindow, from: nil)).set() }
     }
 
     private func updateResolvedEdge(_ point: CGPoint) {
         resolvedEdge = resolvedEdge(at: point)
     }
 
-    private func desiredCursor(at point: CGPoint) -> NSCursor {
+    fileprivate func desiredCursor(at point: CGPoint) -> NSCursor {
         return cursor(for: resolvedEdge(at: point))
     }
 

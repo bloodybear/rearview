@@ -1263,6 +1263,8 @@ final class SessionCoordinator {
         guard outside != outsideActiveSpace else { return }
         let wasSuspended = shouldSuspendCapture
         outsideActiveSpace = outside
+        regionBorder?.setWorkspaceVisible(!outside)
+        mirror?.setOverlayWorkspaceVisible(!outside)
         returningWindowFrame = nil
         if outside {
             waitingForTargetWindow = captureTarget.application?.anchorWindowID != nil
@@ -2043,6 +2045,7 @@ final class SessionCoordinator {
             border.setScreen(selectedScreen)
             border.setSelection(selection)
             border.setSessionActive(true)
+            border.setWorkspaceVisible(!outsideActiveSpace)
             border.onChange = { [weak self] rect, screen, change, finished in
                 guard let self else { return }
                 self.handleInteractiveSelectionChange(
@@ -2158,6 +2161,7 @@ final class SessionCoordinator {
         window.setPaused(paused)
         updateTargetControl(window)
         mirror = window
+        window.setOverlayWorkspaceVisible(!outsideActiveSpace)
         let request = startupTiming?.request
         window.onFirstSessionDraw = { [weak self] in
             guard let self, self.startupTiming?.request == request else { return }

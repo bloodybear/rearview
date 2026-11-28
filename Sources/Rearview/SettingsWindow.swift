@@ -132,6 +132,49 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let activeOverlayControlBarOpacityField = NSTextField()
     private let activeOverlayControlBarOpacityStepper = NSStepper()
     private let overlayIgnoresMouseEvents = NSSwitch()
+    private let regionInteractionMode = NSPopUpButton()
+    private var regionModifierButtons: [NSButton] = []
+    private func makeRegionInteractionControl() -> NSView {
+        regionInteractionMode.removeAllItems()
+        regionInteractionMode.addItems(withTitles: [L10n.text("항상 활성화"), L10n.text("기능키를 누를 때만")])
+        regionInteractionMode.target = self
+        regionInteractionMode.action = #selector(regionInteractionChanged)
+        regionModifierButtons = ["⇧ Shift", "⌃ Control", "⌥ Option", "⌘ Command"].enumerated().map { index, title in
+            let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(regionInteractionChanged))
+            button.tag = index
+            return button
+        }
+        updateRegionInteractionControls()
+        let firstRow = NSStackView(views: Array(regionModifierButtons.prefix(2)))
+        let secondRow = NSStackView(views: Array(regionModifierButtons.suffix(2)))
+        firstRow.spacing = 12
+        secondRow.spacing = 12
+        let keys = NSStackView(views: [firstRow, secondRow])
+        keys.orientation = .vertical
+        keys.alignment = .leading
+        keys.spacing = 6
+        let stack = NSStackView(views: [regionInteractionMode, keys])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        return stack
+    }
+    private func updateRegionInteractionControls() {
+        regionInteractionMode.selectItem(at: RegionInteractionPreference.requiresModifiers ? 1 : 0)
+        let flags: [NSEvent.ModifierFlags] = [.shift, .control, .option, .command]
+        for (index, button) in regionModifierButtons.enumerated() {
+            button.state = RegionInteractionPreference.modifiers.contains(flags[index]) ? .on : .off
+            button.isEnabled = RegionInteractionPreference.requiresModifiers || OverlayIgnoresMouseEvents.load()
+        }
+    }
+    @objc private func regionInteractionChanged() {
+        let flags: [NSEvent.ModifierFlags] = [.shift, .control, .option, .command]
+        var selected: NSEvent.ModifierFlags = []
+        for button in regionModifierButtons where button.state == .on { selected.formUnion(flags[button.tag]) }
+        UserDefaults.standard.set(Int((selected.isEmpty ? NSEvent.ModifierFlags.option : selected).rawValue), forKey: RegionInteractionPreference.modifiersKey)
+        UserDefaults.standard.set(regionInteractionMode.indexOfSelectedItem == 1, forKey: RegionInteractionPreference.modeKey)
+        updateRegionInteractionControls()
+        NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
+    }
     private let regionBorderOpacityField = NSTextField()
     private let regionBorderOpacityStepper = NSStepper()
     private let mirrorAlwaysOnTop = NSSwitch()
@@ -284,6 +327,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         activeOverlayControlBarOpacityField.integerValue = Int((OverlayControlBarActiveOpacity.load() * 100).rounded())
         activeOverlayControlBarOpacityStepper.integerValue = activeOverlayControlBarOpacityField.integerValue
         overlayIgnoresMouseEvents.state = OverlayIgnoresMouseEvents.load() ? .on : .off
+        updateRegionInteractionControls()
         regionBorderOpacityField.integerValue = Int((RegionBorderOpacity.load() * 100).rounded())
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
         extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
@@ -476,9 +520,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             makePreferenceRow(title: L10n.text("활성 번역 표시 영역 불투명도"), description: L10n.text("Rearview가 활성 상태일 때 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: activeOverlayOpacityField, stepper: activeOverlayOpacityStepper, unit: "%")),
             makePreferenceRow(title: L10n.text("비활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 비활성이고 마우스가 컨트롤 바 밖에 있을 때의 불투명도입니다."), control: makeNumberControl(field: overlayControlBarOpacityField, stepper: overlayControlBarOpacityStepper, unit: "%")),
             makePreferenceRow(title: L10n.text("활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올렸을 때의 불투명도입니다."), control: makeNumberControl(field: activeOverlayControlBarOpacityField, stepper: activeOverlayControlBarOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("선택 영역 마우스 이벤트 무시"), description: L10n.text("마우스 입력을 가로채지 않고 아래 앱으로 전달합니다. 설정값은 오버레이 모드에 적용됩니다."), control: overlayIgnoresMouseEvents),
+            makePreferenceRow(title: L10n.text("선택 영역 마우스 이벤트 무시"), description: L10n.text("평소에는 아래 앱으로 입력을 전달하며, 지정 기능키를 누르면 번역 영역을 조작할 수 있습니다."), control: overlayIgnoresMouseEvents),
         ])
         let selectionDisplaySection = makeSection(title: L10n.text("선택 영역"), rows: [
+            makePreferenceRow(title: L10n.text("영역 조작 방식"), description: L10n.text("기능키 방식에서는 선택한 키를 모두 누른 채 테두리나 이동 탭을 드래그하세요."), control: makeRegionInteractionControl()),
             makePreferenceRow(title: L10n.text("영역 테두리 불투명도"), description: L10n.text("선택 영역 테두리와 이동 탭의 투명도를 조절합니다."), control: makeNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper, unit: "%")),
         ])
 
@@ -1384,6 +1429,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func overlayIgnoresMouseEventsChanged() {
         let enabled = overlayIgnoresMouseEvents.state == .on
         onOverlayMouseEventIgnoringChange?(enabled)
+        updateRegionInteractionControls()
     }
     @objc private func regionBorderOpacityChanged(_ sender: Any?) {
         if sender as AnyObject === regionBorderOpacityStepper {

@@ -2125,7 +2125,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         setTooltip(toolbarShortcutToolTip(
             doesNotIgnoreMouseEvents
                 ? L10n.text("마우스 무시 안 함 · 클릭하여 무시")
-                : L10n.text("마우스 무시 중 · 클릭하여 무시 안 함"),
+                : L10n.text("마우스 무시 중 · 지정 기능키로 일시 조작 · 클릭하여 무시 안 함"),
             action: .modeSpecificDisplayControl
         ), for: mouseEventsButton)
         mouseEventsButton.setAccessibilityLabel(
