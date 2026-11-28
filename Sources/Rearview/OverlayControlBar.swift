@@ -843,7 +843,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private var backgroundOpacity: CGFloat
     private var activeBackgroundOpacity: CGFloat
     private var overlayOpacity: CGFloat
-    private var activeOverlayOpacity: CGFloat
+    private var inactiveRegionBorderOpacity: CGFloat
     private var translationBackgroundOpacity: CGFloat
     private var regionBorderOpacity: CGFloat
     private var displayMode: TranslationDisplayMode
@@ -932,13 +932,13 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private weak var overlayOpacitySlider: NSSlider?
     private weak var translationBackgroundOpacitySlider: NSSlider?
     private weak var controlBarOpacitySlider: NSSlider?
-    private weak var activeOverlayOpacitySlider: NSSlider?
+    private weak var inactiveRegionBorderOpacitySlider: NSSlider?
     private weak var activeControlBarOpacitySlider: NSSlider?
     private weak var regionBorderOpacitySlider: NSSlider?
     private weak var overlayOpacityLabel: NSTextField?
     private weak var translationBackgroundOpacityLabel: NSTextField?
     private weak var controlBarOpacityLabel: NSTextField?
-    private weak var activeOverlayOpacityLabel: NSTextField?
+    private weak var inactiveRegionBorderOpacityLabel: NSTextField?
     private weak var activeControlBarOpacityLabel: NSTextField?
     private weak var regionBorderOpacityLabel: NSTextField?
 
@@ -976,7 +976,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     var onOverlayOpacityChange: ((CGFloat) -> Void)?
     var onTranslationBackgroundOpacityChange: ((CGFloat) -> Void)?
     var onControlBarOpacityChange: ((CGFloat) -> Void)?
-    var onActiveOverlayOpacityChange: ((CGFloat) -> Void)?
+    var onInactiveRegionBorderOpacityChange: ((CGFloat) -> Void)?
     var onActiveControlBarOpacityChange: ((CGFloat) -> Void)?
     var onRegionBorderOpacityChange: ((CGFloat) -> Void)?
     var onOCRDebugOverlayToggle: (() -> Void)?
@@ -985,7 +985,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     init(
         selection: CGRect, screen: NSScreen, displayMode: TranslationDisplayMode,
         overlayOpacity: CGFloat, translationBackgroundOpacity: CGFloat,
-        controlBarOpacity: CGFloat, activeOverlayOpacity: CGFloat,
+        controlBarOpacity: CGFloat, inactiveRegionBorderOpacity: CGFloat,
         activeControlBarOpacity: CGFloat, regionBorderOpacity: CGFloat,
         ignoresMouseEvents: Bool, hosting: Hosting = .overlayPanel
     ) {
@@ -1001,7 +1001,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         selectionFrame = selection
         self.displayMode = displayMode
         self.overlayOpacity = OverlayOpacity.clamp(overlayOpacity)
-        self.activeOverlayOpacity = OverlayActiveOpacity.clamp(activeOverlayOpacity)
+        self.inactiveRegionBorderOpacity = RegionBorderInactiveOpacity.clamp(inactiveRegionBorderOpacity)
         self.translationBackgroundOpacity = MirrorBackgroundOpacity.clamp(
             translationBackgroundOpacity
         )
@@ -1962,10 +1962,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         overlayOpacityLabel?.stringValue = percent(overlayOpacity)
     }
 
-    func setActiveOverlayOpacity(_ opacity: CGFloat) {
-        activeOverlayOpacity = OverlayActiveOpacity.clamp(opacity)
-        activeOverlayOpacitySlider?.doubleValue = Double(activeOverlayOpacity)
-        activeOverlayOpacityLabel?.stringValue = percent(activeOverlayOpacity)
+    func setInactiveRegionBorderOpacity(_ opacity: CGFloat) {
+        inactiveRegionBorderOpacity = RegionBorderInactiveOpacity.clamp(opacity)
+        inactiveRegionBorderOpacitySlider?.doubleValue = Double(inactiveRegionBorderOpacity)
+        inactiveRegionBorderOpacityLabel?.stringValue = percent(inactiveRegionBorderOpacity)
     }
 
     func setTranslationBackgroundOpacity(_ opacity: CGFloat) {
@@ -2795,27 +2795,31 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             translationBackgroundOpacitySlider = backgroundRow.slider
             translationBackgroundOpacityLabel = backgroundRow.valueLabel
             let borderRow = makeOpacityRow(
-                title: L10n.text("선택 영역 테두리"), value: regionBorderOpacity,
+                title: L10n.text("활성 테두리"), value: regionBorderOpacity,
                 minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
             )
             regionBorderOpacitySlider = borderRow.slider
             regionBorderOpacityLabel = borderRow.valueLabel
-            rows.append(contentsOf: [backgroundRow.view, borderRow.view])
+            let inactiveBorderRow = makeOpacityRow(title: L10n.text("비활성 테두리"), value: inactiveRegionBorderOpacity,
+                minimum: 0, action: #selector(inactiveRegionBorderOpacityChanged(_:)))
+            inactiveRegionBorderOpacitySlider = inactiveBorderRow.slider
+            inactiveRegionBorderOpacityLabel = inactiveBorderRow.valueLabel
+            rows.append(contentsOf: [backgroundRow.view, borderRow.view, inactiveBorderRow.view])
         } else {
             let overlayRow = makeOpacityRow(
-                title: L10n.text("비활성 번역 표시 영역"), value: overlayOpacity,
+                title: L10n.text("번역 표시 영역"), value: overlayOpacity,
                 minimum: OverlayOpacity.range.lowerBound,
                 action: #selector(overlayOpacityChanged(_:))
             )
             overlayOpacitySlider = overlayRow.slider
             overlayOpacityLabel = overlayRow.valueLabel
-            let activeOverlayRow = makeOpacityRow(
-                title: L10n.text("활성 번역 표시 영역"), value: activeOverlayOpacity,
-                minimum: OverlayActiveOpacity.range.lowerBound,
-                action: #selector(activeOverlayOpacityChanged(_:))
+            let inactiveBorderRow = makeOpacityRow(
+                title: L10n.text("비활성 테두리"), value: inactiveRegionBorderOpacity,
+                minimum: RegionBorderInactiveOpacity.range.lowerBound,
+                action: #selector(inactiveRegionBorderOpacityChanged(_:))
             )
-            activeOverlayOpacitySlider = activeOverlayRow.slider
-            activeOverlayOpacityLabel = activeOverlayRow.valueLabel
+            inactiveRegionBorderOpacitySlider = inactiveBorderRow.slider
+            inactiveRegionBorderOpacityLabel = inactiveBorderRow.valueLabel
             let controlBarRow = makeOpacityRow(
                 title: L10n.text("비활성 컨트롤 바"), value: backgroundOpacity,
                 minimum: OverlayControlBarOpacity.range.lowerBound,
@@ -2831,14 +2835,14 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             activeControlBarOpacitySlider = activeControlBarRow.slider
             activeControlBarOpacityLabel = activeControlBarRow.valueLabel
             let borderRow = makeOpacityRow(
-                title: L10n.text("선택 영역 테두리"), value: regionBorderOpacity,
+                title: L10n.text("활성 테두리"), value: regionBorderOpacity,
                 minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
             )
             regionBorderOpacitySlider = borderRow.slider
             regionBorderOpacityLabel = borderRow.valueLabel
             rows.append(contentsOf: [
-                overlayRow.view, activeOverlayRow.view, controlBarRow.view,
-                activeControlBarRow.view, borderRow.view
+                overlayRow.view, controlBarRow.view, activeControlBarRow.view,
+                borderRow.view, inactiveBorderRow.view
             ])
         }
 
@@ -2850,9 +2854,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         stack.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         stack.frame = CGRect(
             x: 0, y: 0, width: OpacityPopoverMetrics.width,
-            height: displayMode == .mirror
-                ? OpacityPopoverMetrics.doubleRowHeight
-                : OpacityPopoverMetrics.fiveRowHeight
+            height: stack.fittingSize.height
         )
         controller.view = stack
         popover.contentViewController = controller
@@ -2902,11 +2904,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onTranslationBackgroundOpacityChange?(value)
     }
 
-    @objc private func activeOverlayOpacityChanged(_ sender: NSSlider) {
-        let value = OverlayActiveOpacity.clamp(CGFloat(sender.doubleValue))
-        activeOverlayOpacity = value
-        activeOverlayOpacityLabel?.stringValue = percent(value)
-        onActiveOverlayOpacityChange?(value)
+    @objc private func inactiveRegionBorderOpacityChanged(_ sender: NSSlider) {
+        let value = RegionBorderInactiveOpacity.clamp(CGFloat(sender.doubleValue))
+        inactiveRegionBorderOpacity = value
+        inactiveRegionBorderOpacityLabel?.stringValue = percent(value)
+        onInactiveRegionBorderOpacityChange?(value)
     }
 
     @objc private func controlBarOpacityChanged(_ sender: NSSlider) {
@@ -3282,7 +3284,7 @@ func overlayControlBarContractViolationsForSelfTest() -> [String] {
         overlayOpacity: 1,
         translationBackgroundOpacity: 1,
         controlBarOpacity: 0.8,
-        activeOverlayOpacity: 1,
+        inactiveRegionBorderOpacity: 1,
         activeControlBarOpacity: 1,
         regionBorderOpacity: 1,
         ignoresMouseEvents: true
@@ -3303,7 +3305,7 @@ func mirrorControlBarContractViolationsForSelfTest() -> [String] {
         overlayOpacity: 1,
         translationBackgroundOpacity: 1,
         controlBarOpacity: 0.2,
-        activeOverlayOpacity: 1,
+        inactiveRegionBorderOpacity: 1,
         activeControlBarOpacity: 0.4,
         regionBorderOpacity: 1,
         ignoresMouseEvents: true,

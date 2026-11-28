@@ -789,8 +789,20 @@ private final class SelectionView: NSView {
     /// color (e.g. purple in manual mode) and the same opacity setting as the
     /// persistent region border.
     private func drawSelectionBorder(for rect: CGRect) {
+        guard regionBorderOpacity > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        let composite = NSGraphicsContext.current!.cgContext
+        composite.setAlpha(regionBorderOpacity)
+        composite.beginTransparencyLayer(
+            in: rect.insetBy(dx: -RegionBorderTuning.effectInset, dy: -RegionBorderTuning.effectInset),
+            auxiliaryInfo: nil
+        )
+        defer {
+            composite.endTransparencyLayer()
+            NSGraphicsContext.restoreGraphicsState()
+        }
         let borderColor = regionPresentationColor(for: presentationState)
-        let opacity = regionBorderOpacity
+        let opacity: CGFloat = 1
         let shape = NSBezierPath(
             roundedRect: rect,
             xRadius: RegionBorderTuning.cornerRadius,

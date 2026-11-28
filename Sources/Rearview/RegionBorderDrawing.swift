@@ -22,7 +22,7 @@ enum RegionBorderTuning {
     static let hoverHighlightEnabled = true
     static let hoverSegmentLength: CGFloat = 12
     static let hoverLineWidth: CGFloat = 2.0
-    static let hoverWhiteBlend: CGFloat = 0.2
+    static let hoverWhiteBlend: CGFloat = 0.65
     static let hoverAlphaBoost: CGFloat = 0.3
 
     // Selection overlay.
@@ -76,11 +76,11 @@ enum RegionBorderTuning {
     // The border's hit band: `inwardHitWidth` inside and `outwardHitWidth`
     // outside the selection edge. The visible border line sits `borderOutset`
     // outside the edge, so the widths below are the line-relative values to
-    // tune (2pt inside / 5pt outside the visible line by default), converted
+    // tune (4pt on either side of the visible line), converted
     // to selection-edge offsets. The move handle's resize strips mirror this
     // band exactly, so the border attached to the handle stays resizable.
-    static let inwardHitWidth: CGFloat = 2 - borderOutset    // 0.5
-    static let outwardHitWidth: CGFloat = 5 + borderOutset   // 6.5
+    static let inwardHitWidth: CGFloat = 4 - borderOutset    // 2.5
+    static let outwardHitWidth: CGFloat = 4 + borderOutset   // 5.5
     // How far the handle's move grab recedes from its top/left edges so the
     // border's resize strip keeps priority where they overlap. The grab
     // starts exactly at the band's inner edge — no overlap, no dead strip on

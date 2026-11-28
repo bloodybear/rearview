@@ -867,19 +867,17 @@ final class TranslationOverlayPanel: NSPanel {
     private var selectionModeEnabled = false
     private var ignoresSelectionMouseEvents: Bool
     private var mouseGestureActive = false
-    private var inactiveOpacity: CGFloat
-    private var activeOpacity: CGFloat
+    private var contentOpacity: CGFloat
 
     var onSelectionSessionBegin: (() -> Void)?
     var onCopy: (() -> Void)?
 
     init(
-        selection: CGRect, inactiveOpacity: CGFloat, activeOpacity: CGFloat,
+        selection: CGRect, opacity: CGFloat,
         ignoresMouseEvents: Bool
     ) {
         ignoresSelectionMouseEvents = ignoresMouseEvents
-        self.inactiveOpacity = OverlayOpacity.clamp(inactiveOpacity)
-        self.activeOpacity = OverlayActiveOpacity.clamp(activeOpacity)
+        self.contentOpacity = OverlayOpacity.clamp(opacity)
         super.init(
             contentRect: selection, styleMask: [.borderless],
             backing: .buffered, defer: false
@@ -894,7 +892,7 @@ final class TranslationOverlayPanel: NSPanel {
         collectionBehavior = [.fullScreenAuxiliary, .stationary]
         acceptsMouseMovedEvents = true
         self.ignoresMouseEvents = true
-        alphaValue = NSApp.isActive ? self.activeOpacity : self.inactiveOpacity
+        alphaValue = self.contentOpacity
 
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor.clear.cgColor
@@ -1068,14 +1066,13 @@ final class TranslationOverlayPanel: NSPanel {
         configureInputObservation()
     }
 
-    func setOverlayOpacities(inactive: CGFloat, active: CGFloat) {
-        inactiveOpacity = OverlayOpacity.clamp(inactive)
-        activeOpacity = OverlayActiveOpacity.clamp(active)
+    func setContentOpacity(_ opacity: CGFloat) {
+        contentOpacity = OverlayOpacity.clamp(opacity)
         updateOpacityForApplicationState()
     }
 
     @objc private func updateOpacityForApplicationState() {
-        alphaValue = NSApp.isActive ? activeOpacity : inactiveOpacity
+        alphaValue = contentOpacity
     }
 
     func setSelectionFrame(_ selection: CGRect) {
@@ -1144,8 +1141,7 @@ public enum OverlayPanelTesting {
     public static func verifiesInteractionRouting() -> Bool {
         let panel = TranslationOverlayPanel(
             selection: CGRect(x: 0, y: 0, width: 320, height: 180),
-            inactiveOpacity: 1,
-            activeOpacity: 1,
+            opacity: 1,
             ignoresMouseEvents: true
         )
         defer { panel.close() }
@@ -1407,8 +1403,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private var translationDirection = TranslationDirection.load()
     private var selectionModeActive = false
     private var overlaySettings: OverlayPresentationSettings
-    private var overlayOpacity: CGFloat { overlaySettings.inactiveContentOpacity }
-    private var activeOverlayOpacity: CGFloat { overlaySettings.activeContentOpacity }
+    private var overlayOpacity: CGFloat { overlaySettings.contentOpacity }
+    private var inactiveRegionBorderOpacity: CGFloat { overlaySettings.inactiveRegionBorderOpacity }
     private var selectionFrame: CGRect
     private var dockingState: MirrorDockingState
     private var dockingAnchor: MirrorDockingAnchor?
@@ -1509,8 +1505,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             : .alignment(MirrorDockAlignment.shortcutDefault(for: initialDockingState))
         overlayPanel = TranslationOverlayPanel(
             selection: selection,
-            inactiveOpacity: self.overlaySettings.inactiveContentOpacity,
-            activeOpacity: self.overlaySettings.activeContentOpacity,
+            opacity: self.overlaySettings.contentOpacity,
             ignoresMouseEvents: self.overlaySettings.ignoresMouseEvents
         )
         overlaySearchPanel = OverlaySearchPanel(selection: selection)
@@ -1518,10 +1513,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             selection: selection,
             screen: screen,
             displayMode: displayMode,
-            overlayOpacity: self.overlaySettings.inactiveContentOpacity,
+            overlayOpacity: self.overlaySettings.contentOpacity,
             translationBackgroundOpacity: backgroundOpacity,
             controlBarOpacity: self.overlaySettings.inactiveControlBarOpacity,
-            activeOverlayOpacity: self.overlaySettings.activeContentOpacity,
+            inactiveRegionBorderOpacity: self.overlaySettings.inactiveRegionBorderOpacity,
             activeControlBarOpacity: self.overlaySettings.activeControlBarOpacity,
             regionBorderOpacity: self.overlaySettings.regionBorderOpacity,
             ignoresMouseEvents: self.overlaySettings.ignoresMouseEvents
@@ -1530,10 +1525,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             selection: selection,
             screen: screen,
             displayMode: displayMode,
-            overlayOpacity: self.overlaySettings.inactiveContentOpacity,
+            overlayOpacity: self.overlaySettings.contentOpacity,
             translationBackgroundOpacity: backgroundOpacity,
             controlBarOpacity: self.overlaySettings.inactiveControlBarOpacity,
-            activeOverlayOpacity: self.overlaySettings.activeContentOpacity,
+            inactiveRegionBorderOpacity: self.overlaySettings.inactiveRegionBorderOpacity,
             activeControlBarOpacity: self.overlaySettings.activeControlBarOpacity,
             regionBorderOpacity: self.overlaySettings.regionBorderOpacity,
             ignoresMouseEvents: self.overlaySettings.ignoresMouseEvents,
@@ -1694,12 +1689,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         }
         controlBar.onOverlayOpacityChange = { [weak self] opacity in
             self?.requestOverlayPresentationChange {
-                $0.inactiveContentOpacity = opacity
+                $0.contentOpacity = opacity
             }
         }
-        controlBar.onActiveOverlayOpacityChange = { [weak self] opacity in
+        controlBar.onInactiveRegionBorderOpacityChange = { [weak self] opacity in
             self?.requestOverlayPresentationChange {
-                $0.activeContentOpacity = opacity
+                $0.inactiveRegionBorderOpacity = opacity
             }
         }
         controlBar.onTranslationBackgroundOpacityChange = { [weak self] opacity in
@@ -2573,22 +2568,22 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    func setBackgroundOpacity(_ opacity: CGFloat) {
+    func setBackgroundOpacity(_ opacity: CGFloat, notify: Bool = true) {
         let value = displayMode == .overlay ? 1 : MirrorBackgroundOpacity.clamp(opacity)
         mirrorView.backgroundOpacity = value
         overlayPanel.translationView.backgroundOpacity = value
         controlBars.forEach { $0.setTranslationBackgroundOpacity(value) }
         mirrorView.needsDisplay = true
         overlayPanel.translationView.needsDisplay = true
-        onBackgroundOpacityChange?(value)
+        if notify { onBackgroundOpacityChange?(MirrorBackgroundOpacity.clamp(opacity)) }
     }
 
     func setOverlayOpacity(_ opacity: CGFloat) {
-        requestOverlayPresentationChange { $0.inactiveContentOpacity = opacity }
+        requestOverlayPresentationChange { $0.contentOpacity = opacity }
     }
 
-    func setActiveOverlayOpacity(_ opacity: CGFloat) {
-        requestOverlayPresentationChange { $0.activeContentOpacity = opacity }
+    func setInactiveRegionBorderOpacity(_ opacity: CGFloat) {
+        requestOverlayPresentationChange { $0.inactiveRegionBorderOpacity = opacity }
     }
 
     func setOverlayControlBarOpacity(_ opacity: CGFloat) {
@@ -2609,14 +2604,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
 
     func setOverlayPresentationSettings(_ settings: OverlayPresentationSettings) {
         overlaySettings = settings.normalized()
-        overlayPanel.setOverlayOpacities(
-            inactive: overlaySettings.inactiveContentOpacity,
-            active: overlaySettings.activeContentOpacity
-        )
+        overlayPanel.setContentOpacity(overlaySettings.contentOpacity)
         overlayPanel.setIgnoresSelectionMouseEvents(overlaySettings.ignoresMouseEvents)
         controlBars.forEach {
-            $0.setOverlayOpacity(overlaySettings.inactiveContentOpacity)
-            $0.setActiveOverlayOpacity(overlaySettings.activeContentOpacity)
+            $0.setOverlayOpacity(overlaySettings.contentOpacity)
+            $0.setInactiveRegionBorderOpacity(overlaySettings.inactiveRegionBorderOpacity)
             $0.setControlBarOpacity(overlaySettings.inactiveControlBarOpacity)
             $0.setActiveControlBarOpacity(overlaySettings.activeControlBarOpacity)
             $0.setRegionBorderOpacity(overlaySettings.regionBorderOpacity)
@@ -2959,9 +2951,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             dockPreview.hide()
             if let snapshot = mirrorView.frameSnapshot { overlayPanel.display(snapshot) }
             overlayPanel.setSelectionFrame(selectionFrame)
-            overlayPanel.setOverlayOpacities(
-                inactive: overlayOpacity, active: activeOverlayOpacity
-            )
+            overlayPanel.setContentOpacity(overlayOpacity)
             mirrorView.backgroundOpacity = 1
             overlayPanel.translationView.backgroundOpacity = 1
             controlBars.forEach { $0.setTranslationBackgroundOpacity(1) }
@@ -2981,7 +2971,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             overlayPanel.resetInteractionState()
             overlayPanel.orderOut(nil)
             orderFrontRegardless()
-            setBackgroundOpacity(MirrorBackgroundOpacity.load())
+            setBackgroundOpacity(MirrorBackgroundOpacity.load(), notify: false)
             if dockingState != .undocked {
                 _ = applyDockingFrame(for: dockingState, notifyFailure: false)
             }

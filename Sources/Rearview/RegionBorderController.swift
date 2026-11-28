@@ -50,9 +50,7 @@ private func regionHoverColor(_ color: NSColor, opacity: CGFloat) -> NSColor {
     let brighterColor = color.blended(
         withFraction: RegionBorderTuning.hoverWhiteBlend, of: .white
     ) ?? color
-    return brighterColor.withAlphaComponent(min(
-        1, opacity + RegionBorderTuning.hoverAlphaBoost
-    ))
+    return brighterColor.withAlphaComponent(opacity)
 }
 
 @MainActor
@@ -101,6 +99,8 @@ final class RegionBorderController: NSObject {
     private var dragInProgress = false
     private var effectiveInput = true
     private var effectiveEmphasis = false
+    private var activeOpacity: CGFloat = RegionBorderOpacity.defaultValue
+    private var inactiveOpacity: CGFloat = RegionBorderInactiveOpacity.defaultValue
 
     private func configureModifierObservation() {
         if let modifierMonitor { NSEvent.removeMonitor(modifierMonitor) }
@@ -132,11 +132,12 @@ final class RegionBorderController: NSObject {
         refreshInput()
     }
 
-    private func refreshInput(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags, pressedButtons: Int = NSEvent.pressedMouseButtons) {
-        let requested = !RegionInteractionPreference.requiresModifiers || RegionInteractionPreference.matches(flags)
+    private func refreshInput(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags, pressedButtons: Int = NSEvent.pressedMouseButtons, appActive: Bool = NSApp.isActive) {
+        let requested = appActive || !RegionInteractionPreference.requiresModifiers || RegionInteractionPreference.matches(flags)
         let enabled = sessionActive && workspaceVisible && interactionAllowed && (dragInProgress || requested)
         if enabled && !effectiveInput && pressedButtons != 0 && !dragInProgress { return }
-        let emphasis = enabled && RegionInteractionPreference.requiresModifiers
+        let emphasis = enabled
+        applyEffectiveOpacity(enabled: enabled)
         guard enabled != effectiveInput || emphasis != effectiveEmphasis else { return }
         effectiveInput = enabled
         effectiveEmphasis = emphasis
@@ -160,12 +161,15 @@ final class RegionBorderController: NSObject {
     }
 
 #if DEBUG
-    func interactionStateForTesting(flags: NSEvent.ModifierFlags, pressedButtons: Int = 0, dragging: Bool = false) -> (edges: Bool, move: Bool, emphasized: Bool, monitoring: Bool) {
+    func interactionStateForTesting(flags: NSEvent.ModifierFlags, pressedButtons: Int = 0, dragging: Bool = false, appActive: Bool = false) -> (edges: Bool, move: Bool, emphasized: Bool, monitoring: Bool) {
         dragInProgress = dragging
-        refreshInput(flags: flags, pressedButtons: pressedButtons)
+        refreshInput(flags: flags, pressedButtons: pressedButtons, appActive: appActive)
         return (panels.values.allSatisfy { !$0.ignoresMouseEvents }, !moveHandle.ignoresMouseEvents,
                 effectiveEmphasis, modifierMonitor != nil || globalModifierMonitor != nil || modifierTimer != nil)
     }
+
+    var opacityForTesting: CGFloat { (visualBorder.contentView as? RegionVisualBorderView)?.configuredOpacity ?? -1 }
+    func hoverForTesting(_ edge: Edge?) { setHoveredEdge(edge) }
 
     func renderBorderForTesting(to url: URL) throws {
         guard let view = visualBorder.contentView,
@@ -190,7 +194,8 @@ final class RegionBorderController: NSObject {
         self.selection = selection
         self.screen = screen
         super.init()
-        visualBorder.setOpacity(opacity)
+        activeOpacity = RegionBorderOpacity.clamp(opacity)
+        visualBorder.setOpacity(activeOpacity)
         for edge in [Edge.top, .bottom, .left, .right, .topLeft, .topRight, .bottomLeft, .bottomRight] {
             let panel = RegionEdgePanel(edge: edge)
             panel.onDraggingChange = { [weak self] dragging in self?.dragInProgress = dragging; self?.refreshInput() }
@@ -295,7 +300,19 @@ final class RegionBorderController: NSObject {
     }
 
     func setOpacity(_ opacity: CGFloat) {
+        setOpacities(active: opacity, inactive: inactiveOpacity)
+    }
+
+    func setOpacities(active: CGFloat, inactive: CGFloat) {
+        activeOpacity = RegionBorderOpacity.clamp(active)
+        inactiveOpacity = RegionBorderOpacity.clamp(inactive)
+        applyEffectiveOpacity(enabled: effectiveInput)
+    }
+
+    private func applyEffectiveOpacity(enabled: Bool) {
+        let opacity = enabled ? activeOpacity : inactiveOpacity
         visualBorder.setOpacity(opacity)
+        if dockingSeam.alphaValue != opacity { dockingSeam.alphaValue = opacity }
     }
 
     func setPresentationState(_ state: PresentationState) {
@@ -751,6 +768,7 @@ final class RegionBorderController: NSObject {
 
     private func updateForApplicationActivation() {
         guard sessionActive else { return }
+        refreshInput()
         panels.values.forEach {
             $0.rebuildCursorRects()
         }
@@ -923,7 +941,9 @@ private final class RegionVisualBorderPanel: NSPanel {
     }
 
     func setOpacity(_ opacity: CGFloat) {
-        (contentView as? RegionVisualBorderView)?.opacity = RegionBorderOpacity.clamp(opacity)
+        let value = RegionBorderOpacity.clamp(opacity)
+        guard let view = contentView as? RegionVisualBorderView, view.configuredOpacity != value else { return }
+        view.configuredOpacity = value
     }
 
     /// The move handle's shape in this panel's view coordinates (nil = not
@@ -957,7 +977,10 @@ private final class RegionVisualBorderView: NSView {
     private var hoveredEdge: RegionBorderController.Edge?
     private var presentationState: RegionBorderController.PresentationState = .automatic
     var emphasized = false { didSet { needsDisplay = true } }
-    var opacity = RegionBorderOpacity.defaultValue { didSet { needsDisplay = true } }
+    var configuredOpacity = RegionBorderOpacity.defaultValue { didSet { needsDisplay = true } }
+    // Composite the entire effect stack once so overlapping strokes and glows
+    // cannot make a low-opacity border more opaque than its configured value.
+    private let opacity: CGFloat = 1
     var hiddenEdge: RegionBorderController.Edge? { didSet { needsDisplay = true } }
     /// The move handle's shape in this view's coordinates (nil = not drawn).
     var handleShape: CGRect? = nil { didSet { needsDisplay = true } }
@@ -986,6 +1009,15 @@ private final class RegionVisualBorderView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard configuredOpacity > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        let composite = NSGraphicsContext.current!.cgContext
+        composite.setAlpha(configuredOpacity)
+        composite.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer {
+            composite.endTransparencyLayer()
+            NSGraphicsContext.restoreGraphicsState()
+        }
         super.draw(dirtyRect)
         let joinsControlBar = hiddenEdge != nil
         // The material's faint inner edge sits one point outside the logical
@@ -1080,22 +1112,6 @@ private final class RegionVisualBorderView: NSView {
         }
         let effectShape = path.copy() as! NSBezierPath
         effectShape.close()
-        if emphasized {
-            regionHoverColor(borderColor, opacity: max(0.85, opacity)).setStroke()
-            path.lineWidth = 2
-            path.stroke()
-            let offset = RegionBorderTuning.cornerRadius * (1 - sqrt(0.5))
-            let corners = [
-                CGPoint(x: rect.minX + offset, y: rect.minY + offset),
-                CGPoint(x: rect.maxX - offset, y: rect.minY + offset),
-                CGPoint(x: rect.minX + offset, y: rect.maxY - offset),
-                CGPoint(x: rect.maxX - offset, y: rect.maxY - offset)
-            ]
-            for point in corners {
-                borderColor.withAlphaComponent(max(0.85, opacity)).setFill()
-                NSBezierPath(roundedRect: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6), xRadius: 2, yRadius: 2).fill()
-            }
-        }
         path.lineWidth = RegionBorderTuning.borderLineWidth
         joinedPath?.lineWidth = RegionBorderTuning.borderLineWidth
         RegionBorderDrawing.drawOuterShadow(
@@ -1113,6 +1129,11 @@ private final class RegionVisualBorderView: NSView {
         borderColor.withAlphaComponent(opacity).setStroke()
         path.stroke()
         joinedPath?.stroke()
+        if emphasized {
+            borderColor.withAlphaComponent(opacity).setStroke()
+            path.lineWidth = 2
+            path.stroke()
+        }
         if active, RegionBorderTuning.hoverHighlightEnabled,
            let hoveredEdge,
            !(hiddenEdge == .top && [.top, .topLeft, .topRight].contains(hoveredEdge)),
@@ -1121,7 +1142,7 @@ private final class RegionVisualBorderView: NSView {
             // Draw over the base border's centerline so hover changes only
             // color, never the visual thickness or the selection's apparent
             // bounds.
-            regionHoverColor(borderColor, opacity: max(0.85, opacity)).setStroke()
+            regionHoverColor(borderColor, opacity: opacity).setStroke()
         let hoverPath = NSBezierPath()
         hoverPath.lineWidth = 3
         hoverPath.lineCapStyle = .round
@@ -1270,8 +1291,8 @@ private final class RegionVisualBorderView: NSView {
     /// tint on hover/drag, the layered outer shadow and inverse-fill inner
     /// glow along the free (right/bottom) edges, then the base stroke.
     private func drawMoveHandle(shape handleShape: CGRect) {
-        let highlights = (handleHighlighted || emphasized) && RegionBorderTuning.hoverHighlightEnabled
-        let opacity = highlights ? max(0.85, self.opacity) : self.opacity
+        let highlights = handleHighlighted && RegionBorderTuning.hoverHighlightEnabled
+        let opacity = self.opacity
         let shape = handleShapePath(in: handleShape)
         let outline = handleShadowPath(in: handleShape)
 

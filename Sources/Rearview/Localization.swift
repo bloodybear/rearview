@@ -575,5 +575,15 @@ OCR이 가장 큰 비중을 차지합니다. 미러의 프레임 일관성을 �
 영역 선택 화면에서 미러 도킹 방향을 지정합니다.	Sets the mirror docking direction on the area-selection screen.	範囲選択画面でミラーのドッキング方向を指定します。
 현재 번역 영역의 이미지를 PNG 파일로 저장합니다.	Saves an image of the current translation area as a PNG file.	現在の翻訳範囲の画像をPNGファイルとして保存します。
 미러 네이티브 합성이 프레임 예산을 넘습니다. artwork 캐시 적중률과 캡처 pixel 크기를 확인하세요.	Mirror native composition exceeds the frame budget. Check the artwork cache hit rate and capture pixel size.	ミラーのネイティブ合成がフレーム予算を超えています。artworkキャッシュのヒット率とキャプチャのピクセルサイズを確認してください。
+번역 표시 영역	Translation Area	翻訳表示領域
+활성 테두리 불투명도	Active Border Opacity	操作可能な枠線の不透明度
+비활성 테두리 불투명도	Inactive Border Opacity	操作不可の枠線の不透明度
+활성 테두리	Active Border	操作可能な枠線
+비활성 테두리	Inactive Border	操作不可の枠線
+영역 조작	Area Interaction	範囲の操作
+테두리가 마우스 입력을 통과시킬 때의 불투명도입니다.	Opacity while the border passes mouse input through.	枠線がマウス入力を透過するときの不透明度です。
+테두리와 이동 탭을 드래그할 수 있을 때의 불투명도입니다.	Opacity while the border and move tab can be dragged.	枠線と移動タブをドラッグできるときの不透明度です。
+캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다.	Opacity of the entire area showing the captured image and translation.	キャプチャ画像と翻訳結果を表示する領域全体の不透明度です。
+Rearview가 활성 상태이면 항상 조작할 수 있습니다. 지정 기능키는 오버레이 입력 무시의 일시 해제에도 사용합니다.	Always interactive while Rearview is active. These modifiers also temporarily enable overlay input.	Rearviewがアクティブな間は常に操作できます。指定した修飾キーはオーバーレイの入力透過の一時解除にも使用します。
 """
 }

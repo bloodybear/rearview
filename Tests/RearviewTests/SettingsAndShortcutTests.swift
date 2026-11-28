@@ -282,7 +282,7 @@ struct SettingsAndShortcutTests {
             #expect(OverlayControlBarOpacity.clamp(-1) == 0)
             #expect(OverlayControlBarOpacity.clamp(2) == 1)
             #expect(OverlayControlBarOpacity.load(from: defaults) == AppDefaults.inactiveControlBarOpacity)
-            #expect(OverlayActiveOpacity.load(from: defaults) == OverlayActiveOpacity.defaultValue)
+            #expect(RegionBorderInactiveOpacity.load(from: defaults) == RegionBorderInactiveOpacity.defaultValue)
             #expect(OverlayControlBarActiveOpacity.load(from: defaults)
                 == OverlayControlBarActiveOpacity.defaultValue)
             #expect(OverlayOpacity.load(from: defaults) == AppDefaults.inactiveOverlayOpacity)
@@ -299,16 +299,16 @@ struct SettingsAndShortcutTests {
 
             OverlayOpacity.save(0.65, to: defaults)
             #expect(expectApproximatelyEqual(OverlayOpacity.load(from: defaults), 0.65))
-            OverlayActiveOpacity.save(0.91, to: defaults)
-            #expect(expectApproximatelyEqual(OverlayActiveOpacity.load(from: defaults), 0.91))
+            RegionBorderInactiveOpacity.save(0.91, to: defaults)
+            #expect(expectApproximatelyEqual(RegionBorderInactiveOpacity.load(from: defaults), 0.91))
             OverlayControlBarActiveOpacity.save(0.82, to: defaults)
             #expect(expectApproximatelyEqual(OverlayControlBarActiveOpacity.load(from: defaults), 0.82))
             RegionBorderOpacity.save(0.45, to: defaults)
             #expect(expectApproximatelyEqual(RegionBorderOpacity.load(from: defaults), 0.45))
 
             var presentation = OverlayPresentationSettings.load(from: defaults)
-            presentation.inactiveContentOpacity = 0.51
-            presentation.activeContentOpacity = 0.92
+            presentation.contentOpacity = 0.51
+            presentation.inactiveRegionBorderOpacity = 0.32
             presentation.inactiveControlBarOpacity = 0.43
             presentation.activeControlBarOpacity = 0.84
             presentation.regionBorderOpacity = 0.46
@@ -496,4 +496,34 @@ struct SettingsAndShortcutTests {
             #expect(CapturePolicy.load(from: defaults) == saved)
         }
     }
+    @Test func unifiedOpacityPreservesLegacyValuesAndReset() {
+        withTestDefaults { defaults in
+            defaults.set(0.42, forKey: "overlayOpacity")
+            defaults.set(0.94, forKey: "overlayActiveOpacity")
+            defaults.set(0.73, forKey: "regionBorderOpacity")
+            var settings = OverlayPresentationSettings.load(from: defaults)
+            #expect(expectApproximatelyEqual(settings.contentOpacity, 0.42))
+            #expect(expectApproximatelyEqual(settings.regionBorderOpacity, 0.73))
+            #expect(settings.inactiveRegionBorderOpacity == 0.30)
+            settings.save(to: defaults)
+            #expect(defaults.object(forKey: "overlayActiveOpacity") == nil)
+            settings.inactiveRegionBorderOpacity = 0.16
+            settings.inactiveControlBarOpacity = 0.27
+            settings.activeControlBarOpacity = 0.69
+            settings.save(to: defaults)
+            MirrorBackgroundOpacity.save(0.36, to: defaults)
+            AppSettings.reset(to: defaults)
+            let reset = OverlayPresentationSettings.load(from: defaults)
+            #expect(reset.contentOpacity == 0.85)
+            #expect(reset.regionBorderOpacity == 0.96)
+            #expect(reset.inactiveRegionBorderOpacity == 0.30)
+            #expect(reset.inactiveControlBarOpacity == 0.20)
+            #expect(reset.activeControlBarOpacity == 0.75)
+            #expect(MirrorBackgroundOpacity.load(from: defaults) == 0.96)
+            reset.save(to: defaults)
+            #expect(OverlayPresentationSettings.load(from: defaults) == reset)
+            #expect(defaults.object(forKey: "overlayActiveOpacity") == nil)
+        }
+    }
+
 }

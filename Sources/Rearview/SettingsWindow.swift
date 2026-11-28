@@ -84,7 +84,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
     var onNonSourceTextProtectionChange: ((Bool) -> Void)?
     var onOverlayOpacityChange: ((CGFloat) -> Void)?
-    var onActiveOverlayOpacityChange: ((CGFloat) -> Void)?
+    var onInactiveRegionBorderOpacityChange: ((CGFloat) -> Void)?
     var onOverlayControlBarOpacityChange: ((CGFloat) -> Void)?
     var onActiveOverlayControlBarOpacityChange: ((CGFloat) -> Void)?
     var onOverlayMouseEventIgnoringChange: ((Bool) -> Void)?
@@ -125,8 +125,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let protectNonSourceText = NSSwitch()
     private let overlayOpacityField = NSTextField()
     private let overlayOpacityStepper = NSStepper()
-    private let activeOverlayOpacityField = NSTextField()
-    private let activeOverlayOpacityStepper = NSStepper()
+    private let inactiveRegionBorderOpacityField = NSTextField()
+    private let inactiveRegionBorderOpacityStepper = NSStepper()
     private let overlayControlBarOpacityField = NSTextField()
     private let overlayControlBarOpacityStepper = NSStepper()
     private let activeOverlayControlBarOpacityField = NSTextField()
@@ -320,8 +320,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         protectNonSourceText.state = TranslationTextProtection.load() ? .on : .off
         overlayOpacityField.integerValue = Int((OverlayOpacity.load() * 100).rounded())
         overlayOpacityStepper.integerValue = overlayOpacityField.integerValue
-        activeOverlayOpacityField.integerValue = Int((OverlayActiveOpacity.load() * 100).rounded())
-        activeOverlayOpacityStepper.integerValue = activeOverlayOpacityField.integerValue
+        inactiveRegionBorderOpacityField.integerValue = Int((RegionBorderInactiveOpacity.load() * 100).rounded())
+        inactiveRegionBorderOpacityStepper.integerValue = inactiveRegionBorderOpacityField.integerValue
         overlayControlBarOpacityField.integerValue = Int((OverlayControlBarOpacity.load() * 100).rounded())
         overlayControlBarOpacityStepper.integerValue = overlayControlBarOpacityField.integerValue
         activeOverlayControlBarOpacityField.integerValue = Int((OverlayControlBarActiveOpacity.load() * 100).rounded())
@@ -441,6 +441,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             title: L10n.text("영역 선택"),
             rows: makeSelectionShortcutRows()
         )
+        let regionInteractionSection = makeSection(title: L10n.text("영역 조작"), rows: [
+            makePreferenceRow(title: L10n.text("영역 조작 방식"), description: L10n.text("Rearview가 활성 상태이면 항상 조작할 수 있습니다. 지정 기능키는 오버레이 입력 무시의 일시 해제에도 사용합니다."), control: makeRegionInteractionControl()),
+        ])
         var shortcutSections = [
             globalShortcutSection,
             generalShortcutSection,
@@ -448,6 +451,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             textSelectionShortcutSection,
             mirrorSizeShortcutSection,
             selectionShortcutSection,
+            regionInteractionSection,
         ]
         if ToolbarShortcutAction.configurableActions.contains(.debugOverlay) {
             shortcutSections.append(makeSection(title: L10n.text("개발자 도구"), rows:
@@ -516,15 +520,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             makePreferenceRow(title: L10n.text("선택 영역 크기 연동"), description: L10n.text("영역 크기가 바뀌면 현재 확대 비율을 유지하여 미러창 크기를 맞춥니다. 설정값은 미러 모드에 적용됩니다."), control: mirrorFollowSize),
         ])
         let overlayDisplaySection = makeSection(title: L10n.text("오버레이"), rows: [
-            makePreferenceRow(title: L10n.text("비활성 번역 표시 영역 불투명도"), description: L10n.text("Rearview가 비활성 상태일 때 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: overlayOpacityField, stepper: overlayOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("활성 번역 표시 영역 불투명도"), description: L10n.text("Rearview가 활성 상태일 때 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: activeOverlayOpacityField, stepper: activeOverlayOpacityStepper, unit: "%")),
+            makePreferenceRow(title: L10n.text("번역 표시 영역 불투명도"), description: L10n.text("캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: overlayOpacityField, stepper: overlayOpacityStepper, unit: "%")),
             makePreferenceRow(title: L10n.text("비활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 비활성이고 마우스가 컨트롤 바 밖에 있을 때의 불투명도입니다."), control: makeNumberControl(field: overlayControlBarOpacityField, stepper: overlayControlBarOpacityStepper, unit: "%")),
             makePreferenceRow(title: L10n.text("활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올렸을 때의 불투명도입니다."), control: makeNumberControl(field: activeOverlayControlBarOpacityField, stepper: activeOverlayControlBarOpacityStepper, unit: "%")),
             makePreferenceRow(title: L10n.text("선택 영역 마우스 이벤트 무시"), description: L10n.text("평소에는 아래 앱으로 입력을 전달하며, 지정 기능키를 누르면 번역 영역을 조작할 수 있습니다."), control: overlayIgnoresMouseEvents),
         ])
         let selectionDisplaySection = makeSection(title: L10n.text("선택 영역"), rows: [
-            makePreferenceRow(title: L10n.text("영역 조작 방식"), description: L10n.text("기능키 방식에서는 선택한 키를 모두 누른 채 테두리나 이동 탭을 드래그하세요."), control: makeRegionInteractionControl()),
-            makePreferenceRow(title: L10n.text("영역 테두리 불투명도"), description: L10n.text("선택 영역 테두리와 이동 탭의 투명도를 조절합니다."), control: makeNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper, unit: "%")),
+            makePreferenceRow(title: L10n.text("활성 테두리 불투명도"), description: L10n.text("테두리와 이동 탭을 드래그할 수 있을 때의 불투명도입니다."), control: makeNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper, unit: "%")),
+            makePreferenceRow(title: L10n.text("비활성 테두리 불투명도"), description: L10n.text("테두리가 마우스 입력을 통과시킬 때의 불투명도입니다."), control: makeNumberControl(field: inactiveRegionBorderOpacityField, stepper: inactiveRegionBorderOpacityStepper, unit: "%")),
         ])
 
         let captureSection = makeSection(title: L10n.text("캡처"), rows: [
@@ -818,8 +821,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             range: 10...100, increment: 5, action: #selector(overlayOpacityChanged(_:))
         )
         configureNumberControl(
-            field: activeOverlayOpacityField, stepper: activeOverlayOpacityStepper,
-            range: 10...100, increment: 5, action: #selector(activeOverlayOpacityChanged(_:))
+            field: inactiveRegionBorderOpacityField, stepper: inactiveRegionBorderOpacityStepper,
+            range: 0...100, increment: 5, action: #selector(inactiveRegionBorderOpacityChanged(_:))
         )
         configureNumberControl(
             field: overlayControlBarOpacityField,
@@ -1298,8 +1301,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if field === overlayOpacityField {
             overlayOpacityChanged(field)
         }
-        if field === activeOverlayOpacityField {
-            activeOverlayOpacityChanged(field)
+        if field === inactiveRegionBorderOpacityField {
+            inactiveRegionBorderOpacityChanged(field)
         }
         if field === overlayControlBarOpacityField {
             overlayControlBarOpacityChanged(field)
@@ -1393,16 +1396,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         overlayOpacityStepper.integerValue = overlayOpacityField.integerValue
         onOverlayOpacityChange?(opacity)
     }
-    @objc private func activeOverlayOpacityChanged(_ sender: Any?) {
-        if sender as AnyObject === activeOverlayOpacityStepper {
-            activeOverlayOpacityField.integerValue = activeOverlayOpacityStepper.integerValue
+    @objc private func inactiveRegionBorderOpacityChanged(_ sender: Any?) {
+        if sender as AnyObject === inactiveRegionBorderOpacityStepper {
+            inactiveRegionBorderOpacityField.integerValue = inactiveRegionBorderOpacityStepper.integerValue
         }
-        let opacity = OverlayActiveOpacity.clamp(
-            CGFloat(activeOverlayOpacityField.integerValue) / 100
+        let opacity = RegionBorderInactiveOpacity.clamp(
+            CGFloat(inactiveRegionBorderOpacityField.integerValue) / 100
         )
-        activeOverlayOpacityField.integerValue = Int((opacity * 100).rounded())
-        activeOverlayOpacityStepper.integerValue = activeOverlayOpacityField.integerValue
-        onActiveOverlayOpacityChange?(opacity)
+        inactiveRegionBorderOpacityField.integerValue = Int((opacity * 100).rounded())
+        inactiveRegionBorderOpacityStepper.integerValue = inactiveRegionBorderOpacityField.integerValue
+        onInactiveRegionBorderOpacityChange?(opacity)
     }
     @objc private func overlayControlBarOpacityChanged(_ sender: Any?) {
         if sender as AnyObject === overlayControlBarOpacityStepper {

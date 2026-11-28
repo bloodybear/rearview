@@ -1569,7 +1569,10 @@ final class SessionCoordinator {
         startWindowTrackingIfNeeded()
     }
 
-    func setMirrorBackgroundOpacity(_ opacity: CGFloat) { mirror?.setBackgroundOpacity(opacity) }
+    func setMirrorBackgroundOpacity(_ opacity: CGFloat) {
+        MirrorBackgroundOpacity.save(opacity)
+        mirror?.setBackgroundOpacity(opacity, notify: false)
+    }
     func setOverlayControlBarOpacity(_ opacity: CGFloat) {
         overlaySettings.inactiveControlBarOpacity = OverlayControlBarOpacity.clamp(opacity)
         overlaySettings.save()
@@ -1607,9 +1610,17 @@ final class SessionCoordinator {
         onDisplayModeChange?(mode)
     }
 
+    func reloadDisplaySettings() {
+        overlaySettings = OverlayPresentationSettings.load()
+        mirror?.setOverlayPresentationSettings(overlaySettings)
+        mirror?.setBackgroundOpacity(MirrorBackgroundOpacity.load(), notify: false)
+        regionBorder?.setOpacities(active: overlaySettings.regionBorderOpacity, inactive: overlaySettings.inactiveRegionBorderOpacity)
+        onOverlayPresentationChange?()
+    }
+
     func setOverlayOpacity(_ opacity: CGFloat) {
         let opacity = OverlayOpacity.clamp(opacity)
-        overlaySettings.inactiveContentOpacity = opacity
+        overlaySettings.contentOpacity = opacity
         overlaySettings.save()
         if let mirror {
             mirror.setOverlayPresentationSettings(overlaySettings)
@@ -1617,10 +1628,11 @@ final class SessionCoordinator {
         onOverlayPresentationChange?()
     }
 
-    func setActiveOverlayOpacity(_ opacity: CGFloat) {
-        let opacity = OverlayActiveOpacity.clamp(opacity)
-        overlaySettings.activeContentOpacity = opacity
+    func setInactiveRegionBorderOpacity(_ opacity: CGFloat) {
+        let opacity = RegionBorderInactiveOpacity.clamp(opacity)
+        overlaySettings.inactiveRegionBorderOpacity = opacity
         overlaySettings.save()
+        regionBorder?.setOpacities(active: overlaySettings.regionBorderOpacity, inactive: overlaySettings.inactiveRegionBorderOpacity)
         mirror?.setOverlayPresentationSettings(overlaySettings)
         onOverlayPresentationChange?()
     }
@@ -1628,7 +1640,7 @@ final class SessionCoordinator {
     func setRegionBorderOpacity(_ opacity: CGFloat) {
         overlaySettings.regionBorderOpacity = RegionBorderOpacity.clamp(opacity)
         overlaySettings.save()
-        regionBorder?.setOpacity(overlaySettings.regionBorderOpacity)
+        regionBorder?.setOpacities(active: overlaySettings.regionBorderOpacity, inactive: overlaySettings.inactiveRegionBorderOpacity)
         mirror?.setOverlayPresentationSettings(overlaySettings)
         onOverlayPresentationChange?()
     }
@@ -2044,6 +2056,7 @@ final class SessionCoordinator {
         if let border = regionBorder {
             border.setScreen(selectedScreen)
             border.setSelection(selection)
+            border.setOpacities(active: overlaySettings.regionBorderOpacity, inactive: overlaySettings.inactiveRegionBorderOpacity)
             border.setSessionActive(true)
             border.setWorkspaceVisible(!outsideActiveSpace)
             border.onChange = { [weak self] rect, screen, change, finished in
@@ -2088,7 +2101,7 @@ final class SessionCoordinator {
             let previous = self.overlaySettings
             self.overlaySettings = settings.normalized()
             self.overlaySettings.save()
-            self.regionBorder?.setOpacity(self.overlaySettings.regionBorderOpacity)
+            self.regionBorder?.setOpacities(active: self.overlaySettings.regionBorderOpacity, inactive: self.overlaySettings.inactiveRegionBorderOpacity)
             if previous != self.overlaySettings { self.onOverlayPresentationChange?() }
         }
         window.onDisplayModeChange = { [weak self] mode in

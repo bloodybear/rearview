@@ -2092,6 +2092,51 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(coordinator.reusableMirror).sessionPresentationActive)
     }
 
+    func testResetReloadsAllLiveOpacitiesWithoutResavingStaleValues() async throws {
+        let defaults = UserDefaults.standard
+        let saved = AppSettings.defaultsKeys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(AppSettings.defaultsKeys, saved) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        let (screen, selection) = try makeScreenAndSelection()
+        for mode in [TranslationDisplayMode.mirror, .overlay] {
+            let coordinator = makeWindowCoordinator(capture: TestCaptureProvider())
+            coordinator.setDisplayMode(mode)
+            try await coordinator.start(screen: screen, selection: selection)
+            coordinator.setMirrorBackgroundOpacity(0.36)
+            XCTAssertEqual(MirrorBackgroundOpacity.load(), 0.36)
+            coordinator.setOverlayOpacity(0.42)
+            coordinator.setRegionBorderOpacity(0.73)
+            coordinator.setInactiveRegionBorderOpacity(0.16)
+            coordinator.setOverlayControlBarOpacity(0.27)
+            coordinator.setActiveOverlayControlBarOpacity(0.69)
+            defaults.set(0.94, forKey: "overlayActiveOpacity")
+            AppSettings.reset()
+            coordinator.reloadDisplaySettings()
+            coordinator.setDisplayMode(TranslationDisplayMode.load())
+            let window = try XCTUnwrap(coordinator.reusableMirror)
+            let expected = OverlayPresentationSettings.load()
+            XCTAssertEqual(window.currentOverlayPresentationSettings, expected)
+            XCTAssertEqual(expected.contentOpacity, 0.85)
+            XCTAssertEqual(expected.regionBorderOpacity, 0.96)
+            XCTAssertEqual(expected.inactiveRegionBorderOpacity, 0.30)
+            XCTAssertEqual(expected.inactiveControlBarOpacity, 0.20)
+            XCTAssertEqual(expected.activeControlBarOpacity, 0.75)
+            XCTAssertEqual(window.currentBackgroundOpacity, 0.96)
+            coordinator.setOverlayIgnoresMouseEvents(false)
+            XCTAssertEqual(MirrorBackgroundOpacity.load(), 0.96)
+            XCTAssertEqual(OverlayOpacity.load(), 0.85)
+            XCTAssertNil(defaults.object(forKey: "overlayActiveOpacity"))
+            await coordinator.stop()
+            try await coordinator.start(screen: screen, selection: selection)
+            XCTAssertEqual(window.currentOverlayPresentationSettings.contentOpacity, 0.85)
+            XCTAssertEqual(window.currentBackgroundOpacity, 0.96)
+            await coordinator.stop()
+        }
+    }
+
     private func makeWindowCoordinator(
         capture: TestCaptureProvider, resolver: TestTargetResolver = TestTargetResolver()
     ) -> SessionCoordinator {

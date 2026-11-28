@@ -12,7 +12,7 @@ final class ExtractionControlAppKitTests: XCTestCase {
         for mode in [TranslationDisplayMode.mirror, .overlay] {
             let bar = OverlayControlBarController(selection: CGRect(x: 10, y: 10, width: 1000, height: 500), screen: screen,
                 displayMode: mode, overlayOpacity: 1, translationBackgroundOpacity: 1, controlBarOpacity: 1,
-                activeOverlayOpacity: 1, activeControlBarOpacity: 1, regionBorderOpacity: 1,
+                inactiveRegionBorderOpacity: 1, activeControlBarOpacity: 1, regionBorderOpacity: 1,
                 ignoresMouseEvents: false, hosting: .mirrorToolbar)
             let view = bar.takeContentViewForMirrorToolbar(width: 1500)
             func buttons(_ view: NSView) -> [NSButton] {

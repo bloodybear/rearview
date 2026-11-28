@@ -5,10 +5,61 @@ import XCTest
 
 @MainActor
 final class RegionInteractionAppKitTests: XCTestCase {
+    func testBorderAvailabilityAndOpacityUseSameState() throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let keys = [RegionInteractionPreference.modeKey, RegionInteractionPreference.modifiersKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        defaults.set(true, forKey: keys[0])
+        defaults.set(Int(NSEvent.ModifierFlags.option.rawValue), forKey: keys[1])
+        let screen = try XCTUnwrap(NSScreen.main)
+        let border = RegionBorderController(selection: CGRect(x: 100,y: 100,width: 400,height: 240), screen: screen, opacity: 0.96)
+        defer { border.close() }
+        border.setOpacities(active: 0.72, inactive: 0.23)
+        XCTAssertFalse(border.interactionStateForTesting(flags: []).edges)
+        XCTAssertEqual(border.opacityForTesting, 0.23)
+        XCTAssertTrue(border.interactionStateForTesting(flags: .option).edges)
+        XCTAssertEqual(border.opacityForTesting, 0.72)
+        XCTAssertTrue(border.interactionStateForTesting(flags: [], appActive: true).edges)
+        XCTAssertEqual(border.opacityForTesting, 0.72)
+        XCTAssertTrue(border.interactionStateForTesting(flags: [], pressedButtons: 1, dragging: true).edges)
+        XCTAssertEqual(border.opacityForTesting, 0.72)
+        border.setInteractionsEnabled(false)
+        XCTAssertFalse(border.interactionStateForTesting(flags: .option, appActive: true).edges)
+        XCTAssertEqual(border.opacityForTesting, 0.23)
+        border.setInteractionsEnabled(true)
+        border.setWorkspaceVisible(false)
+        XCTAssertFalse(border.interactionStateForTesting(flags: .option, appActive: true).edges)
+        border.setWorkspaceVisible(true)
+        _ = border.interactionStateForTesting(flags: [], appActive: true)
+        border.setOpacities(active: 0, inactive: 0)
+        border.hoverForTesting(.bottomRight)
+        XCTAssertEqual(border.opacityForTesting, 0)
+        let url = URL(fileURLWithPath: "/tmp/rearview-zero-opacity.png")
+        try border.renderBorderForTesting(to: url)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+        XCTAssertTrue((0..<bitmap.pixelsHigh).allSatisfy { y in
+            (0..<bitmap.pixelsWide).allSatisfy { x in bitmap.colorAt(x: x,y: y)?.alphaComponent == 0 }
+        }, "Hover must not force opacity above zero")
+        border.setOpacities(active: 0.1, inactive: 0.1)
+        try border.renderBorderForTesting(to: url)
+        let lowBitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+        XCTAssertTrue((0..<lowBitmap.pixelsHigh).allSatisfy { y in
+            (0..<lowBitmap.pixelsWide).allSatisfy { x in
+                (lowBitmap.colorAt(x: x,y: y)?.alphaComponent ?? 1) <= 0.1 + 1.0 / 255
+            }
+        }, "Overlapping border effects must respect the configured group opacity")
+    }
+
     func testOverlaySelectionExceptionAndHoverRouting() {
         _ = NSApplication.shared
         let panel = TranslationOverlayPanel(selection: CGRect(x: 100, y: 100, width: 320, height: 180),
-                                            inactiveOpacity: 1, activeOpacity: 1, ignoresMouseEvents: true)
+                                            opacity: 1, ignoresMouseEvents: true)
         defer { panel.setSessionActive(false); panel.close() }
         panel.refreshInteractionState()
         XCTAssertTrue(panel.ignoresMouseEvents)
@@ -33,7 +84,7 @@ final class RegionInteractionAppKitTests: XCTestCase {
         }
         defaults.set(Int(NSEvent.ModifierFlags([.option, .shift]).rawValue), forKey: RegionInteractionPreference.modifiersKey)
         let panel = TranslationOverlayPanel(selection: CGRect(x: 100, y: 100, width: 320, height: 180),
-                                            inactiveOpacity: 1, activeOpacity: 1, ignoresMouseEvents: true)
+                                            opacity: 1, ignoresMouseEvents: true)
         defer { panel.close() }
         panel.translationView.setRenderingActive(true)
         panel.orderFrontRegardless()
@@ -106,7 +157,7 @@ final class RegionInteractionAppKitTests: XCTestCase {
         state = border.interactionStateForTesting(flags: .option)
         XCTAssertFalse(state.edges)
         XCTAssertFalse(state.move)
-        let pointerViews = NSApp.windows.compactMap(\.contentView).filter {
+        let pointerViews = NSApp.windows.filter(\.isVisible).compactMap(\.contentView).filter {
             let name = String(describing: type(of: $0))
             return name == "RegionEdgeView" || name == "RegionMoveHandleView"
         }

@@ -1031,8 +1031,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onOverlayOpacityChange = { [weak self] opacity in
                 self?.coordinator.setOverlayOpacity(opacity)
             }
-            controller.onActiveOverlayOpacityChange = { [weak self] opacity in
-                self?.coordinator.setActiveOverlayOpacity(opacity)
+            controller.onInactiveRegionBorderOpacityChange = { [weak self] opacity in
+                self?.coordinator.setInactiveRegionBorderOpacity(opacity)
             }
             controller.onOverlayControlBarOpacityChange = { [weak self] opacity in
                 self?.coordinator.setOverlayControlBarOpacity(opacity)
@@ -1172,7 +1172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mode = TranslationDisplayMode.load()
         coordinator.setDebugFeaturesEnabled(DebugFeatures.load())
         coordinator.setMirrorAlwaysOnTop(MirrorAlwaysOnTop.load())
-        coordinator.setMirrorBackgroundOpacity(MirrorBackgroundOpacity.load())
+        coordinator.reloadDisplaySettings()
         coordinator.setDisplayMode(mode)
         Task { await coordinator.setTextExtractionMode(TextExtractionPreference.load()) }
         coordinator.setTranslationDirection(TranslationDirection.load())

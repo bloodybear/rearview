@@ -131,13 +131,13 @@ enum AppDefaults {
 
     // Overlay
     static let inactiveOverlayOpacity: CGFloat = 0.85
-    static let activeOverlayOpacity: CGFloat = 0.96
     static let inactiveControlBarOpacity: CGFloat = 0.20
     static let activeControlBarOpacity: CGFloat = 0.75
     static let overlayIgnoresMouseEvents = true
 
     // Selection Area > Area Border Opacity
     static let regionBorderOpacity: CGFloat = 0.96
+    static let inactiveRegionBorderOpacity: CGFloat = 0.30
 
     // MARK: Capture and OCR
 
@@ -224,8 +224,8 @@ enum AppSettings {
         "immediateTranslationHotKeyEnabled",
         "mirrorActivationHotKeyKeyCode", "mirrorActivationHotKeyModifiers", "mirrorActivationHotKeyLabel", "mirrorActivationHotKeyEnabled",
         MirrorUpdateStyle.defaultsKey, TranslationDisplayMode.defaultsKey, RefreshMode.defaultsKey,
-        OverlayOpacity.defaultsKey,
-        OverlayActiveOpacity.defaultsKey, OverlayControlBarOpacity.defaultsKey,
+        OverlayOpacity.defaultsKey, RegionBorderInactiveOpacity.defaultsKey,
+        "overlayActiveOpacity", OverlayControlBarOpacity.defaultsKey,
         OverlayControlBarActiveOpacity.defaultsKey,
         OverlayIgnoresMouseEvents.defaultsKey,
         "overlayInteractionModifier", MirrorBackgroundOpacity.defaultsKey, RegionBorderOpacity.defaultsKey,
@@ -1106,23 +1106,6 @@ enum OverlayOpacity {
     }
 }
 
-enum OverlayActiveOpacity {
-    static let defaultsKey = "overlayActiveOpacity"
-    static let defaultValue = AppDefaults.activeOverlayOpacity
-    static let range = OverlayOpacity.range
-
-    static func load(from defaults: UserDefaults = .standard) -> CGFloat {
-        guard defaults.object(forKey: defaultsKey) != nil else { return defaultValue }
-        return clamp(CGFloat(defaults.double(forKey: defaultsKey)))
-    }
-
-    static func save(_ value: CGFloat, to defaults: UserDefaults = .standard) {
-        defaults.set(Double(clamp(value)), forKey: defaultsKey)
-    }
-
-    static func clamp(_ value: CGFloat) -> CGFloat { OverlayOpacity.clamp(value) }
-}
-
 enum OverlayControlBarOpacity {
     static let defaultsKey = "overlayControlBarOpacity"
     static let defaultValue = AppDefaults.inactiveControlBarOpacity
@@ -1174,28 +1157,27 @@ enum OverlayIgnoresMouseEvents {
 }
 
 struct OverlayPresentationSettings: Equatable, Sendable {
-    var inactiveContentOpacity: CGFloat
-    var activeContentOpacity: CGFloat
+    var contentOpacity: CGFloat
     var inactiveControlBarOpacity: CGFloat
     var activeControlBarOpacity: CGFloat
     var regionBorderOpacity: CGFloat
+    var inactiveRegionBorderOpacity: CGFloat = AppDefaults.inactiveRegionBorderOpacity
     var ignoresMouseEvents: Bool
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
         Self(
-            inactiveContentOpacity: OverlayOpacity.load(from: defaults),
-            activeContentOpacity: OverlayActiveOpacity.load(from: defaults),
+            contentOpacity: OverlayOpacity.load(from: defaults),
             inactiveControlBarOpacity: OverlayControlBarOpacity.load(from: defaults),
             activeControlBarOpacity: OverlayControlBarActiveOpacity.load(from: defaults),
             regionBorderOpacity: RegionBorderOpacity.load(from: defaults),
+            inactiveRegionBorderOpacity: RegionBorderInactiveOpacity.load(from: defaults),
             ignoresMouseEvents: OverlayIgnoresMouseEvents.load(from: defaults)
         )
     }
 
     func normalized() -> Self {
         Self(
-            inactiveContentOpacity: OverlayOpacity.clamp(inactiveContentOpacity),
-            activeContentOpacity: OverlayActiveOpacity.clamp(activeContentOpacity),
+            contentOpacity: OverlayOpacity.clamp(contentOpacity),
             inactiveControlBarOpacity: OverlayControlBarOpacity.clamp(
                 inactiveControlBarOpacity
             ),
@@ -1203,14 +1185,16 @@ struct OverlayPresentationSettings: Equatable, Sendable {
                 activeControlBarOpacity
             ),
             regionBorderOpacity: RegionBorderOpacity.clamp(regionBorderOpacity),
+            inactiveRegionBorderOpacity: RegionBorderOpacity.clamp(inactiveRegionBorderOpacity),
             ignoresMouseEvents: ignoresMouseEvents
         )
     }
 
     func save(to defaults: UserDefaults = .standard) {
         let value = normalized()
-        OverlayOpacity.save(value.inactiveContentOpacity, to: defaults)
-        OverlayActiveOpacity.save(value.activeContentOpacity, to: defaults)
+        OverlayOpacity.save(value.contentOpacity, to: defaults)
+        defaults.removeObject(forKey: "overlayActiveOpacity")
+        RegionBorderInactiveOpacity.save(value.inactiveRegionBorderOpacity, to: defaults)
         OverlayControlBarOpacity.save(value.inactiveControlBarOpacity, to: defaults)
         OverlayControlBarActiveOpacity.save(value.activeControlBarOpacity, to: defaults)
         RegionBorderOpacity.save(value.regionBorderOpacity, to: defaults)
@@ -1839,5 +1823,19 @@ enum RegionInteractionPreference {
     }
     static func matches(_ flags: NSEvent.ModifierFlags) -> Bool {
         flags.intersection(modifiers) == modifiers
+    }
+}
+
+enum RegionBorderInactiveOpacity {
+    static let defaultsKey = "regionBorderInactiveOpacity"
+    static let defaultValue = AppDefaults.inactiveRegionBorderOpacity
+    static let range: ClosedRange<CGFloat> = 0...1
+    static func clamp(_ value: CGFloat) -> CGFloat { RegionBorderOpacity.clamp(value) }
+    static func load(from defaults: UserDefaults = .standard) -> CGFloat {
+        guard defaults.object(forKey: defaultsKey) != nil else { return defaultValue }
+        return RegionBorderOpacity.clamp(CGFloat(defaults.double(forKey: defaultsKey)))
+    }
+    static func save(_ value: CGFloat, to defaults: UserDefaults = .standard) {
+        defaults.set(Double(RegionBorderOpacity.clamp(value)), forKey: defaultsKey)
     }
 }
