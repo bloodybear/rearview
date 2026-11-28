@@ -123,7 +123,7 @@ build**, whose preferences and permissions are separate.
 | `--keep-app` | Keep the app bundle while resetting its state |
 | `--keep-permissions` | Preserve macOS permissions |
 | `--include-shared` | Also remove shared profiling reports, debug transcripts and diagnostic temporary files |
-| `--yes` | Skip confirmation; fail instead of waiting for manual work |
+| `--yes`, `-f` | Skip confirmation; fail instead of waiting for manual work |
 | `--help`, `-h` | Show help |
 
 The default cleanup unregisters the target login item, quits only processes with

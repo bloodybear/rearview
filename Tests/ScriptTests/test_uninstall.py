@@ -127,6 +127,13 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((backups[0].parent / 'manifest.txt').exists())
         self.assertNotIn('일반 버전', result.stdout)
 
+    def test_force_alias_skips_confirmation(self):
+        result = self.run_script('-f')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse(self.app.exists())
+        self.assertTrue(self.dev_app.exists())
+        self.assertIn('delete-defaults', [a[0] for a in self.actions()])
+
     def test_development_reset_preserves_app_and_permissions(self):
         result = self.run_script('dev', '--yes', '--keep-app', '--keep-permissions', '--lang', 'ko')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

@@ -86,7 +86,7 @@ while (( $# )); do
     --keep-app) KEEP_APP=1; shift ;;
     --keep-permissions) KEEP_PERMISSIONS=1; shift ;;
     --include-shared) INCLUDE_SHARED=1; shift ;;
-    --yes) ASSUME_YES=1; shift ;;
+    --yes|-f) ASSUME_YES=1; shift ;;
     --help|-h) HELP=1; shift ;;
     *) ARG_ERROR="$1"; ARG_KIND=unknown-option; shift ;;
   esac
@@ -138,7 +138,7 @@ msg() {
 help_text() {
   print -- 'usage: uninstall.sh [dev] [--app-path PATH] [--lang auto|ko|en|ja]'
   print -- '                    [--dry-run] [--keep-app] [--keep-permissions]'
-  print -- '                    [--include-shared] [--yes] [--help|-h]'
+  print -- '                    [--include-shared] [--yes|-f] [--help|-h]'
   case "$LANGUAGE" in
     ko) print -- '기본 대상: Rearview. dev: Rearview 개발 버전. 기본 실행은 확인 후 앱과 앱 상태를 정리합니다.
 --app-path PATH      대상 앱 경로 직접 지정
@@ -147,7 +147,7 @@ help_text() {
 --keep-app           앱을 남기고 설정·캐시·권한·로그인 항목 초기화
 --keep-permissions   macOS 권한 보존
 --include-shared     공유 진단·프로파일·임시 파일도 정리
---yes                확인 생략; 수동 처리가 필요하면 실패로 종료
+--yes, -f            확인 생략; 수동 처리가 필요하면 실패로 종료
 --help, -h           도움말
 종료 코드: 0 완료/미리보기, 1 실패/부분 완료, 2 옵션/사전 검증 오류, 130 취소.' ;;
     ja) print -- '既定の対象：Rearview。dev：Rearview 開発版。確認後にアプリとアプリの状態を削除します。
@@ -157,7 +157,7 @@ help_text() {
 --keep-app           アプリを保持し、設定・キャッシュ・権限・ログイン項目を初期化
 --keep-permissions   macOS 権限を保持
 --include-shared     共有診断・プロファイル・一時ファイルも削除
---yes                確認を省略。手動操作が必要な場合は失敗として終了
+--yes, -f            確認を省略。手動操作が必要な場合は失敗として終了
 --help, -h           ヘルプ
 終了コード：0 完了/プレビュー、1 失敗/部分完了、2 引数/事前検証エラー、130 キャンセル。' ;;
     *) print -- 'Default target: Rearview. dev: Rearview development build. Confirm before removing app and app-owned state.
@@ -167,7 +167,7 @@ help_text() {
 --keep-app           Keep app; reset settings, caches, permissions and login item
 --keep-permissions   Preserve macOS permissions
 --include-shared     Also remove shared diagnostics, profiles and temporary files
---yes                Skip confirmation; fail if manual action is needed
+--yes, -f            Skip confirmation; fail if manual action is needed
 --help, -h           Help
 Exit codes: 0 complete/dry run, 1 failed/partial, 2 arguments/preflight, 130 cancelled.' ;;
   esac
