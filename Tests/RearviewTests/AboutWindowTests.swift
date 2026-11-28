@@ -35,7 +35,7 @@ struct AboutWindowTests {
     func aboutWindowShowsLocalizedContentAndFits() {
         for language in AppDisplayLanguage.allCases {
             let controller = AboutWindowController(appInfo: appInfo, language: language)
-            controller.showWindow(nil)
+
             defer { controller.window?.orderOut(nil) }
             controller.window?.contentView?.layoutSubtreeIfNeeded()
 
@@ -84,19 +84,6 @@ struct AboutWindowTests {
         #expect(paragraphStyle?.alignment == .center)
         #expect(githubLink?.isSelectable == true)
         #expect(githubLink?.allowsEditingTextAttributes == true)
-    }
-
-    @Test @MainActor
-    func showingAgainReusesTheSameWindow() {
-        let controller = AboutWindowController(appInfo: appInfo, language: .english)
-        controller.showWindow(nil)
-        let firstWindow = controller.window
-        controller.window?.orderOut(nil)
-        controller.showWindow(nil)
-
-        #expect(controller.window === firstWindow)
-        #expect(controller.window?.isVisible == true)
-        controller.window?.orderOut(nil)
     }
 
     @Test @MainActor

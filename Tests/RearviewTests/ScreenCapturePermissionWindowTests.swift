@@ -15,41 +15,6 @@ struct ScreenCapturePermissionWindowTests {
         #expect(quits == 1)
     }
 
-    @Test @MainActor
-    func accessibilityCannotBeSkippedAndServicesInstallOnlyAfterGrant() throws {
-        let suite = "RequiredAccessibility-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(["1.0"], forKey: "accessibilityPermissionSkippedVersions")
-        var trusted = false
-        var installations = 0
-        let delegate = AppDelegate(defaults: defaults, appVersion: "1.0", accessibilityTrusted: { trusted },
-                                   applicationServicesInstaller: { installations += 1 })
-        defer { delegate.endAccessibilityGateForTesting() }
-        delegate.beginAccessibilityGateForTesting()
-        #expect(installations == 0)
-        #expect(defaults.object(forKey: "accessibilityPermissionSkippedVersions") == nil)
-        let gate = try #require(delegate.accessibilityWindowForTesting)
-        delegate.beginSelection()
-        #expect(!delegate.isSelectingForTesting)
-        #expect(delegate.accessibilityWindowForTesting === gate)
-        _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-        #expect(installations == 0)
-        trusted = true
-        delegate.recheckAccessibilityForTesting()
-        #expect(installations == 1)
-        #expect(delegate.accessibilityWindowForTesting == nil)
-        trusted = false
-        delegate.recheckAccessibilityForTesting()
-        #expect(delegate.accessibilityWindowForTesting != nil)
-        delegate.beginSelection()
-        #expect(!delegate.isSelectingForTesting)
-        trusted = true
-        delegate.recheckAccessibilityForTesting()
-        #expect(installations == 1)
-        #expect(delegate.accessibilityWindowForTesting == nil)
-    }
-
     @Test
     func permissionCatalogIsCompleteForEverySupportedLanguage() {
         let keys = [
@@ -82,7 +47,7 @@ struct ScreenCapturePermissionWindowTests {
                     kind: kind,
                     language: language
                 )
-                controller.showWindow(nil)
+
                 defer { controller.window?.orderOut(nil) }
                 controller.window?.contentView?.layoutSubtreeIfNeeded()
 

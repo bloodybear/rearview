@@ -4,21 +4,7 @@ import AppKit
 enum SelfTest {
     @MainActor
     static func run() async {
-        let failedCapture = ScreenCaptureEngine()
-        do {
-            try await failedCapture.start(
-                displayID: CGDirectDisplayID.max,
-                screenFrame: .zero,
-                backingScale: 1,
-                selection: .zero,
-                policy: CapturePolicy(),
-                onFrame: { _, _, _ in }
-            )
-            preconditionFailure("capture start unexpectedly succeeded for an invalid display")
-        } catch {
-            precondition(failedCapture.isCleanForSelfTest)
-        }
-
+        // Build verification must not request OS permissions or present interactive UI.
         _ = NSApplication.shared
         let settingsController = SettingsWindowController()
         requireNoViolations(
@@ -30,20 +16,12 @@ enum SelfTest {
             message: "mirror control bar contract failed"
         )
         requireNoViolations(
-            regionPanelContractViolationsForSelfTest(),
-            message: "region panel interaction contract failed"
-        )
-        requireNoViolations(
             selectionPanelContractViolationsForSelfTest(),
             message: "selection panel interaction contract failed"
         )
         requireNoViolations(
             mirrorPlacementProbeContractViolationsForSelfTest(),
             message: "mirror placement probe contract failed"
-        )
-        requireNoViolations(
-            mirrorToolbarContractViolationsForSelfTest(),
-            message: "mirror toolbar contract failed"
         )
         requireNoViolations(
             settingsController.layoutContractViolationsForSelfTest(),

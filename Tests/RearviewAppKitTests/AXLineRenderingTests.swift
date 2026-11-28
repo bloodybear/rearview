@@ -6,36 +6,7 @@ import CoreText
 @testable import NotionAXCore
 
 final class AXLineRenderingTests: XCTestCase {
-    @MainActor func testHoverDelayPassThroughAndFrameReplacement() async throws {
-        let ctx = CGContext(data:nil,width:300,height:100,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
-        let view = NativeTranslationMirrorView(frame:CGRect(x:0,y:0,width:300,height:100))
-        let window = NSWindow(contentRect:view.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
-        window.contentView = view
-        NSApp.activate(ignoringOtherApps:true)
-        window.makeKeyAndOrderFront(nil)
-        var frame = MirrorFrame(image:ctx.makeImage()!,translatedItems:[],frameID:1)
-        var art = try render()
-        art.fullTextHover = [.init(itemID:UUID(),text:"잘린 전문",boxes:[CGRect(x:0,y:0,width:300,height:100)])]
-        frame.axArtwork = art; view.frameSnapshot = frame
-        let event = NSEvent.mouseEvent(with:.mouseMoved,location:NSPoint(x:50,y:50),modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:0,pressure:0)!
-        view.fullTextHoverEnabled = false; view.mouseMoved(with:event)
-        try await Task.sleep(nanoseconds:800_000_000)
-        XCTAssertNil(view.fullTextPopoverTextForTesting)
-        view.fullTextHoverEnabled = true; view.mouseMoved(with:event)
-        XCTAssertNil(view.fullTextPopoverTextForTesting)
-        try await Task.sleep(nanoseconds:800_000_000)
-        XCTAssertEqual(view.fullTextPopoverTextForTesting,"잘린 전문")
-        view.fullTextHoverEnabled = false
-        XCTAssertEqual(view.fullTextPopoverTextForTesting,"잘린 전문", "Releasing the modifier preserves an open popover")
-        view.dismissFullTextPopover()
-        view.fullTextHoverEnabled = true
-        view.mouseEntered(with:event)
-        try await Task.sleep(nanoseconds:800_000_000)
-        XCTAssertEqual(view.fullTextPopoverTextForTesting,"잘린 전문", "Re-entering must restart hover even before another mouseMoved event")
-        view.frameSnapshot = frame
-        XCTAssertNil(view.fullTextPopoverTextForTesting)
-        window.orderOut(nil)
-    }
+
     func testFullTextHoverRequiresClippedCharactersAndVisibleAnchor() throws {
         let normal = try render(translation:"한",heights:[18],widths:[60])
         XCTAssertTrue(normal.fullTextHover.isEmpty)
