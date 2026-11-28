@@ -833,11 +833,8 @@ enum SelectionShortcutAction: String, CaseIterable, Sendable {
     case dockLeft
     case dockRight
 
-    static let experimentalWindowSelectionEnabled =
-        ProcessInfo.processInfo.environment["REARVIEW_EXPERIMENTAL_WINDOW_SELECTION"] == "1"
-
     static var availableActions: [Self] {
-        allCases.filter { $0 != .selectionMode || experimentalWindowSelectionEnabled }
+        allCases
     }
 
     var title: String {
