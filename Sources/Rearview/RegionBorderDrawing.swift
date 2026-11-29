@@ -21,9 +21,14 @@ enum RegionBorderTuning {
     static let joinedEdgeExtension: CGFloat = 0.5
     static let hoverHighlightEnabled = true
     static let hoverSegmentLength: CGFloat = 12
-    static let hoverLineWidth: CGFloat = 2.0
+    static let hoverLineWidth: CGFloat = 1.5
     static let hoverWhiteBlend: CGFloat = 0.65
     static let hoverAlphaBoost: CGFloat = 0.3
+    // Hover glow: layered wide strokes behind the hover segment to create
+    // a soft glow effect. Each tuple is (width multiplier, alpha).
+    static let hoverGlowLayers: [(widthMultiplier: CGFloat, alpha: CGFloat)] = [
+        (6.0, 0.22), (4.0, 0.44), (2.5, 0.78)
+    ]
 
     // Selection overlay.
     static let dimMaxAlpha: CGFloat = 0.30
@@ -137,6 +142,27 @@ enum RegionBorderDrawing {
         inverseShape.windingRule = .evenOdd
         NSColor.black.setFill()
         inverseShape.fill()
+    }
+
+    /// Layered wide strokes behind the hovered border segment to create a
+    /// soft glow effect. Each layer is wider and more transparent than the
+    /// next, painted from widest to narrowest so the final hover stroke on
+    /// top stays crisp.
+    static func drawHoverGlow(
+        path: NSBezierPath,
+        color: NSColor,
+        layers: [(widthMultiplier: CGFloat, alpha: CGFloat)],
+        opacity: CGFloat
+    ) {
+        guard opacity > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        for (widthMultiplier, alpha) in layers {
+            let glowPath = path.copy() as! NSBezierPath
+            glowPath.lineWidth = path.lineWidth * widthMultiplier
+            color.withAlphaComponent(opacity * alpha).setStroke()
+            glowPath.stroke()
+        }
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     /// Glowing seam band between the selection and a docked mirror: a soft

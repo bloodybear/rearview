@@ -1144,7 +1144,7 @@ private final class RegionVisualBorderView: NSView {
             // bounds.
             regionHoverColor(borderColor, opacity: opacity).setStroke()
         let hoverPath = NSBezierPath()
-        hoverPath.lineWidth = 3
+        hoverPath.lineWidth = RegionBorderTuning.hoverLineWidth
         hoverPath.lineCapStyle = .round
         let roundsTopCorners = hiddenEdge != .top
         let roundsBottomCorners = hiddenEdge != .bottom
@@ -1210,6 +1210,13 @@ private final class RegionVisualBorderView: NSView {
             }
             hoverPath.line(to: CGPoint(x: rect.maxX, y: rect.minY + length))
         }
+            RegionBorderDrawing.drawHoverGlow(
+                path: hoverPath,
+                color: borderColor,
+                layers: RegionBorderTuning.hoverGlowLayers,
+                opacity: opacity
+            )
+            regionHoverColor(borderColor, opacity: opacity).setStroke()
             hoverPath.stroke()
         }
         // The move handle renders on top of the border and its hover
