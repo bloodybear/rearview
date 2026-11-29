@@ -71,12 +71,12 @@ struct AXImageOCRResult: Sendable {
             if !waiters.isEmpty { active += 1; waiters.removeFirst().1.resume() }
         }
         func recognize(pixels:CGImage,ocr:any SessionOCRProvider,settings:OCRSettings,
-                       direction:TranslationDirection) async throws -> OCRService.RecognitionBatch {
+                       direction:TranslationDirection, includesEnglish:Bool) async throws -> OCRService.RecognitionBatch {
             try await acquire()
             defer { release() }
             try Task.checkCancellation()
             return try await ocr.recognize(image:pixels,mode:.realtime,regionOfInterest:nil,
-                includeRejectedAlternatives:false,settings:settings,direction:direction)
+                includeRejectedAlternatives:false,settings:settings,direction:direction,includesEnglish:includesEnglish)
         }
     }
 
@@ -115,7 +115,7 @@ struct AXImageOCRResult: Sendable {
         }
         func cancel() { tasks.values.forEach { $0.cancel() } }
         func recognize(key:String?, pixels:CGImage, ocr:any SessionOCRProvider,
-                       settings:OCRSettings, direction:TranslationDirection) async throws -> (OCRService.RecognitionBatch,Bool) {
+                       settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool) async throws -> (OCRService.RecognitionBatch,Bool) {
             try Task.checkCancellation()
             if let key, let value = completed[key] { retained[key] = value; return (value,true) }
             if let key, let task = tasks[key] {
@@ -128,7 +128,7 @@ struct AXImageOCRResult: Sendable {
             defer { active -= 1 }
             let task = Task {
                 try Task.checkCancellation()
-                return try await permits.recognize(pixels:pixels,ocr:ocr,settings:settings,direction:direction)
+                return try await permits.recognize(pixels:pixels,ocr:ocr,settings:settings,direction:direction,includesEnglish:includesEnglish)
             }
             // A missing digest is deliberately never shared.
             let identity = key ?? UUID().uuidString
@@ -169,7 +169,8 @@ struct AXImageOCRResult: Sendable {
     }
     func process(snapshot: AXExtractionSnapshot, image: CGImage, selection: CGRect,
                  ocr: any SessionOCRProvider, broker: any SessionTranslationProvider,
-                 settings: OCRSettings, direction: TranslationDirection,
+                 settings: OCRSettings, direction: TranslationDirection, includesEnglish: Bool = false,
+                 protectsNonSourceText: Bool = TranslationTextProtection.load(),
                  onCompletion: @escaping @MainActor @Sendable (Completion) -> Void = { _ in }) async throws -> AXImageOCRResult {
         let activeEpoch = epoch
         let jobs = Self.jobs(snapshot:snapshot,image:image,selection:selection)
@@ -182,7 +183,7 @@ struct AXImageOCRResult: Sendable {
             func submit(_ job:Job) {
                 group.addTask {
                     try await self.process(job:job,image:image,store:store,activeEpoch:activeEpoch,
-                        ocr:ocr,broker:broker,settings:settings,direction:direction,started:started)
+                        ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,started:started)
                 }
             }
             while next < min(concurrency,jobs.count) { submit(jobs[next]); next += 1 }
@@ -203,7 +204,7 @@ struct AXImageOCRResult: Sendable {
 
     private func process(job:Job, image:CGImage, store:RecognitionStore, activeEpoch:Int,
                          ocr:any SessionOCRProvider, broker:any SessionTranslationProvider,
-                         settings:OCRSettings, direction:TranslationDirection, started:ContinuousClock.Instant) async throws -> Completion {
+                         settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool, protectsNonSourceText:Bool, started:ContinuousClock.Instant) async throws -> Completion {
         try Task.checkCancellation()
         guard activeEpoch == epoch else { throw CancellationError() }
         let crop = job.crop
@@ -220,25 +221,27 @@ struct AXImageOCRResult: Sendable {
         }
         diagnostic.startedSeconds = elapsed()
         do {
-            let key = await Self.digest(pixels).map { "\($0):\(settings):\(direction):\(OCRRecognitionPolicy.minimumConfidence)" }
+            let key = await Self.digest(pixels).map { "\($0):\(settings):\(direction):\(OCRRecognitionPolicy.minimumConfidence):\(includesEnglish)" }
             try Task.checkCancellation()
             guard activeEpoch == epoch else { throw CancellationError() }
             let started = Date()
-            let (batch, hit) = try await store.recognize(key:key,pixels:pixels,ocr:ocr,settings:settings,direction:direction)
+            let (batch, hit) = try await store.recognize(key:key,pixels:pixels,ocr:ocr,settings:settings,direction:direction,includesEnglish:includesEnglish)
             diagnostic.cacheHit = hit
             diagnostic.ocrSeconds = Date().timeIntervalSince(started)
             try Task.checkCancellation()
             guard activeEpoch == epoch else { throw CancellationError() }
             let recognized = batch.lines.map { line in
-                RecognizedLine(sourceText:line.sourceText,normalizedRect:line.normalizedRect,confidence:line.confidence,
+                var result = RecognizedLine(sourceText:line.sourceText,normalizedRect:line.normalizedRect,confidence:line.confidence,
                     background:line.background,foreground:line.foreground,selectionFragments:line.selectionFragments,
                     selectionGeometrySource:line.selectionGeometrySource)
+                result.translationSource = line.translationSource ?? EnglishSentencePolicy.classify(line.sourceText, direction:direction,enabled:includesEnglish)
+                return result
             }
             let translationStart = Date()
             let translations = try await withThrowingTaskGroup(of:MirrorTranslation?.self) { group in
-                for line in recognized where LanguageProtector.containsSourceLanguage(line.sourceText,direction:direction) {
+                for line in recognized where line.translationSource != .excluded {
                     group.addTask {
-                        do { return MirrorTranslation(frameID:0,line:line,translatedText:try await broker.translate(line.sourceText)) }
+                        do { return MirrorTranslation(frameID:0,line:line,translatedText:try await broker.translate(line.sourceText, options:.init(protectsNonSourceText:protectsNonSourceText,context:"ocr",sourceLanguage:line.translationSource ?? .primary))) }
                         catch is CancellationError { throw CancellationError() }
                         catch { return nil }
                     }
@@ -253,7 +256,7 @@ struct AXImageOCRResult: Sendable {
             let items = makeMirrorItems(frameID:0,recognizedLines:recognized,translations:translations)
             let byID = Dictionary(uniqueKeysWithValues:translations.map { ($0.line.id,$0.translatedText) })
             diagnostic.lines = recognized.map { .init(source:$0.sourceText,translation:byID[$0.id],box:$0.normalizedRect) }
-            if recognized.contains(where: { LanguageProtector.containsSourceLanguage($0.sourceText,direction:direction) && byID[$0.id] == nil }) {
+            if recognized.contains(where: { $0.translationSource != .excluded && byID[$0.id] == nil }) {
                 diagnostic.status = "translation_failed"
             }
             let freshIDs = Dictionary(uniqueKeysWithValues:zip(batch.lines,recognized).map { ($0.0.id,$0.1.id) })

@@ -74,6 +74,9 @@ if CommandLine.arguments.contains("--collect-ax-report") {
 if CommandLine.arguments.contains("--translate-ax-report") {
     runAsyncCommand { await AXReportTranslationRunner.run() }
 }
+if CommandLine.arguments.contains("--english-translation-smoke") {
+    runAsyncCommand { await TranslationProviderSmokeRunner.runEnglish() }
+}
 if CommandLine.arguments.contains("--translation-provider-smoke") {
     runAsyncCommand { await TranslationProviderSmokeRunner.run() }
 }

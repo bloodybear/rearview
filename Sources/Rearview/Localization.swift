@@ -178,6 +178,9 @@ macOS 시작 시 자동 실행	Launch at Login	ログイン時に起動
 앱의 메뉴, 설정 및 번역 UI에 사용할 언어를 선택합니다.	Choose the language used for app menus, settings, and translation UI.	アプリのメニュー、設定、翻訳UIで使用する言語を選択します。
 번역 방향	Translation Direction	翻訳方向
 화면에서 번역할 소스 언어와 결과 언어를 선택합니다.	Choose the source and output languages to translate on screen.	画面上で翻訳する原文言語と出力言語を選択します。
+영어 번역을 준비하지 못했습니다. 언어팩 설치 상태를 확인하고 영어 번역을 다시 켜세요.	Could not prepare English translation. Check the language pack and turn English translation off and on again.	英語翻訳を準備できませんでした。言語パックを確認し、英語翻訳をオフにしてから再びオンにしてください。
+영어 문장도 번역	Translate English Sentences Too	英語の文も翻訳
+영어 중심 문장을 현재 목표 언어로 번역합니다. 원문 외 텍스트 보호가 켜져 있어도 적용하며, 코드 블록의 보호 정책은 유지합니다.	Translate predominantly English sentences into the current target language even when non-source text protection is on. Code block protection is preserved.	英語が中心の文を原文以外のテキスト保護がオンでも現在の翻訳先言語に翻訳します。コードブロックの保護は維持されます。
 원문 외 텍스트 보호	Protect Non-Source Text	原文以外のテキストを保護
 활성화하면 원문 언어 이외의 텍스트(영어·반대 언어·숫자)를 번역 대상에서 제외하고 원문 그대로 유지합니다. 번역은 분리된 텍스트 단위로 처리되므로 전체 문맥이 나뉠 수 있습니다. 비활성화하면 혼합된 텍스트 전체를 하나의 번역 단위로 처리해 문맥을 반영할 수 있지만, 영어·반대 언어·숫자도 번역되거나 변경될 수 있습니다.	When enabled, text outside the source language (English, the opposite language, and numbers) is excluded from translation and kept unchanged. Translation is performed in separate text units, so the overall context may be split. When disabled, the full mixed text is processed as one translation unit to preserve context, but English, the opposite language, and numbers may also be translated or changed.	有効にすると、原文言語以外のテキスト（英語・反対言語・数字）を翻訳対象から除外し、そのまま保持します。翻訳は分離されたテキスト単位で処理されるため、文全体の文脈が分かれる場合があります。無効にすると、混在したテキスト全体を1つの翻訳単位として処理し、文脈を反映しやすくなりますが、英語・反対言語・数字も翻訳または変更される場合があります。
 설정 관리	Settings Management	設定管理

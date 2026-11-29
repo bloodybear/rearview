@@ -8,13 +8,14 @@ import XCTest
 private actor ImageTestOCR: SessionOCRProvider {
     var calls = 0
     let fails: Bool
-    init(fails: Bool = false) { self.fails=fails }
+    let english: String
+    init(fails: Bool = false, english: String = "English") { self.fails=fails; self.english=english }
     func recognize(image:CGImage,mode:OCRMode,regionOfInterest:CGRect?,includeRejectedAlternatives:Bool,
                    settings:OCRSettings?,direction:TranslationDirection) async throws -> OCRService.RecognitionBatch {
         calls += 1
         if fails { throw CocoaError(.fileReadUnknown) }
         return .init(lines:[.init(sourceText:"設定",normalizedRect:CGRect(x:0.1,y:0.2,width:0.8,height:0.3),confidence:1,background:.lightBackground,foreground:.darkText),
-                           .init(sourceText:"English",normalizedRect:CGRect(x:0.1,y:0.6,width:0.8,height:0.2),confidence:1,background:.lightBackground,foreground:.darkText)],
+                           .init(sourceText:english,normalizedRect:CGRect(x:0.1,y:0.6,width:0.8,height:0.2),confidence:1,background:.lightBackground,foreground:.darkText)],
                      debugItems:[],rawObservationCount:2,missingCandidateCount:0,confidenceRejected:[])
     }
 }
@@ -81,10 +82,11 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
 }
 @MainActor private final class ImageTestBroker: SessionTranslationProvider {
     var calls: [String] = []
+    var options: [TranslationRequestOptions] = []
     var fails = false
     func setDirection(_ direction:TranslationDirection) {}
     func setProtectsNonSourceText(_ enabled:Bool) {}
-    func translate(_ source:String,options:TranslationRequestOptions) async throws -> String { try await translate(source) }
+    func translate(_ source:String,options:TranslationRequestOptions) async throws -> String { self.options.append(options); return try await translate(source) }
     func translate(_ source:String) async throws -> String {
         calls.append(source)
         if fails { throw CocoaError(.fileReadUnknown) }
@@ -103,6 +105,22 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
             ["node":$0,"status":"selected","box":box,"displayBoxes":[box]] as [String:Any]
         }])
     }
+    func testEnglishImageOCRRoutingAndPolicyCacheInvalidation() async throws {
+        let source = "Please select a window to continue."
+        let processor = AXImageOCRProcessor(), ocr = ImageTestOCR(english:source), broker = ImageTestBroker()
+        _ = try await processor.process(snapshot:snapshot(),image:image(),selection:selection,
+            ocr:ocr,broker:broker,settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean)
+        XCTAssertEqual(broker.calls,["設定"])
+        let result = try await processor.process(snapshot:snapshot(),image:image(),selection:selection,
+            ocr:ocr,broker:broker,settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean,
+            includesEnglish:true,protectsNonSourceText:true)
+        let calls = await ocr.calls
+        XCTAssertEqual(calls,2,"Eligibility settings must not reuse recognition filtered under the old policy")
+        XCTAssertTrue(broker.calls.contains(source))
+        XCTAssertTrue(broker.options.contains(where: { $0.sourceLanguage == .english && !$0.protectsNonSourceText }))
+        XCTAssertTrue(result.layers.first?.items.last?.isTranslated == true)
+    }
+
     func testTwoPixelImageCropIsSkipped() throws {
         let selection = CGRect(x: 100, y: 249, width: 100, height: 80)
         let snapshot = try snapshot()

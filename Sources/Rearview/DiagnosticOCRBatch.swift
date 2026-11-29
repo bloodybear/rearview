@@ -23,7 +23,7 @@ struct DiagnosticOCRBatch: Encodable {
         try c.encode(mode.rawValue,forKey:.mode);try c.encodeIfPresent(roi,forKey:.roi)
         try c.encode(batch.rawObservationCount,forKey:.rawObservations);try c.encode(batch.missingCandidateCount,forKey:.missingCandidates)
         let lines=batch.lines.map { Line(id:$0.id,source:$0.sourceText,box:$0.normalizedRect,confidence:$0.confidence,
-            sourceLanguage:LanguageProtector.containsSourceLanguage($0.sourceText,direction:direction),
+            sourceLanguage:($0.translationSource.map { $0 != .excluded } ?? LanguageProtector.containsSourceLanguage($0.sourceText,direction:direction)),
             fragments:$0.selectionFragments.isEmpty ? $0.selectionGeometrySource?.fragments() ?? [] : $0.selectionFragments,
             background:$0.background,foreground:$0.foreground) }
         try c.encode(lines,forKey:.lines);try c.encode(batch.confidenceRejected,forKey:.rejected);try c.encode(batch.debugItems,forKey:.debug)

@@ -64,6 +64,9 @@ extension SessionTargetResolver {
 }
 
 protocol SessionOCRProvider: AnyObject, Sendable {
+    func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
+        includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
+        includesEnglish: Bool) async throws -> OCRService.RecognitionBatch
     func recognize(
         image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
         includeRejectedAlternatives: Bool, settings: OCRSettings?,
@@ -71,10 +74,20 @@ protocol SessionOCRProvider: AnyObject, Sendable {
     ) async throws -> OCRService.RecognitionBatch
 }
 
+extension SessionOCRProvider {
+    func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
+        includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
+        includesEnglish: Bool) async throws -> OCRService.RecognitionBatch {
+        try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
+            includeRejectedAlternatives: includeRejectedAlternatives, settings: settings, direction: direction)
+    }
+}
+
 @MainActor
 protocol SessionTranslationProvider: AnyObject, Sendable {
     func setDirection(_ direction: TranslationDirection)
     func setProtectsNonSourceText(_ enabled: Bool)
+    func setIncludesEnglish(_ enabled: Bool)
     func translate(_ source: String) async throws -> String
     func translate(_ source: String, options: TranslationRequestOptions) async throws -> String
 }
@@ -90,6 +103,9 @@ extension ScreenCaptureEngine: SessionCaptureProvider {}
 extension CaptureApplicationPicker: SessionTargetResolver {}
 extension OCRService: SessionOCRProvider {}
 extension TranslationBroker: SessionTranslationProvider {}
+extension SessionTranslationProvider {
+    func setIncludesEnglish(_ enabled: Bool) {}
+}
 
 enum RefinementOCRDecision: Equatable {
     case skipHighConfidence
@@ -441,6 +457,7 @@ final class SessionCoordinator {
         createsOutputWindow: Bool = true,
         translatesAXParagraphs: Bool = true,
         initialTranslationDirection: TranslationDirection? = nil,
+        initialIncludesEnglish: Bool? = nil,
         initialTextExtractionMode: TextExtractionMode = .ocr,
         persistsExtractionMode: Bool = false
     ) {
@@ -449,6 +466,7 @@ final class SessionCoordinator {
         self.broker = broker
         self.translatesAXParagraphs = translatesAXParagraphs
         if let initialTranslationDirection { self.translationDirection = initialTranslationDirection }
+        if let initialIncludesEnglish { self.includesEnglish = initialIncludesEnglish }
         self.capture = capture
         self.targetResolver = targetResolver
         self.ocr = ocr
@@ -456,6 +474,7 @@ final class SessionCoordinator {
         self.outputSink = outputSink
         self.createsOutputWindow = createsOutputWindow
         (broker as? TranslationBroker)?.diagnosticRecorder=diagnostics
+        broker.setIncludesEnglish(includesEnglish)
     }
 
     var usesAXExtraction: Bool {
@@ -543,7 +562,7 @@ final class SessionCoordinator {
         let token = TranslationPrefetch()
         prefetchToken = token
         let ax = self.ax
-        let translator = AXParagraphTranslator(broker: broker, direction: translationDirection)
+        let translator = AXParagraphTranslator(broker: broker, direction: translationDirection, includesEnglish: includesEnglish)
         showProcessingStatus(.prefetching(completed: 0, total: total), frameID: frameID)
         prefetchTask = Task(priority: .utility) { [weak self] in
             defer {
@@ -917,7 +936,9 @@ final class SessionCoordinator {
                     self.latestAXRenderedFrame=presentation;self.display(presentation);self.onAXPresentation?(visible)
                 }
                 if self.translatesAXParagraphs {
-                    let translator = AXParagraphTranslator(broker: self.broker, direction: self.translationDirection)
+                    let translator = AXParagraphTranslator(broker: self.broker, direction: self.translationDirection, includesEnglish: self.includesEnglish)
+                    let englishEnabled = self.includesEnglish
+                    let requestProtection = self.protectsNonSourceText
                     let imageJobs = AXImageOCRProcessor.jobs(snapshot:result,image:frame.image,selection:request.selectionRegion)
                     let total = result.paragraphUnits.count + imageJobs.count
                     self.showProcessingStatus(.translating(completed:0,total:total),frameID:frame.id,origin:origin)
@@ -937,7 +958,7 @@ final class SessionCoordinator {
                                     if !imageJobs.isEmpty {
                                         group.addTask {
                                             _ = try await DiagnosticTaskScope.$context.withValue(diagnosticContext) { try await processor.process(snapshot:result,image:frame.image,
-                                                selection:request.selectionRegion,ocr:ocr,broker:broker,settings:settings,direction:direction,
+                                                selection:request.selectionRegion,ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:englishEnabled,protectsNonSourceText:requestProtection,
                                                 onCompletion: { continuation.yield(.images($0)) }) }
                                         }
                                     }
@@ -1030,7 +1051,13 @@ final class SessionCoordinator {
                     self.latestAXTranslation = translated
                     let attempts = entries.filter { ["failed", "translated", "partial"].contains($0.status) }
                     self.showProcessingStatus(.axCompleted(translationFailures:entries.filter { $0.status == "failed" }.count, imageFailures:imageOCR.failures, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
-                    if !attempts.isEmpty && attempts.allSatisfy({ $0.status == "failed" }) && imageOCR.layers.isEmpty { self.reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
+                    if (self.broker as? TranslationBroker)?.englishBroker?.preparationError != nil,
+                       entries.contains(where: { $0.sourceLanguage == "en" && $0.status == "failed" })
+                        || imageOCR.diagnostics.contains(where: { $0.lines.contains(where: {
+                            $0.translation == nil && EnglishSentencePolicy.accepts($0.source, direction: direction)
+                        }) }) {
+                        self.reportFailure(TranslatorError.englishLanguageModelUnavailable, stage: .translation, userInitiated: origin == .userAction)
+                    } else if !attempts.isEmpty && attempts.allSatisfy({ $0.status == "failed" }) && imageOCR.layers.isEmpty { self.reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
                     else if attempts.isEmpty && !imageOCR.diagnostics.isEmpty && imageOCR.failures == imageOCR.diagnostics.count {
                         let stage: SessionFailure.Stage = imageOCR.diagnostics.contains { $0.status == "failed" } ? .ocr : .translation
                         self.reportFailure(nil, stage: stage, userInitiated: origin == .userAction)
@@ -1504,8 +1531,27 @@ final class SessionCoordinator {
         scheduleOCR(frame, mode: .realtime, roi: nil)
     }
 
+    private(set) var includesEnglish = EnglishTranslationPreference.load()
+    var onEnglishTranslationChange: ((Bool) -> Void)?
     var currentTranslationDirection: TranslationDirection { translationDirection }
     var currentProtectsNonSourceText: Bool { protectsNonSourceText }
+
+    func setIncludesEnglish(_ enabled: Bool) {
+        guard includesEnglish != enabled else { return }
+        includesEnglish = enabled
+        EnglishTranslationPreference.save(enabled)
+        let captured = latestCapturedFrame
+        invalidateCapturedContent()
+        latestCapturedFrame = captured
+        lastRealtimeLines = []; lastRealtimeObservationCount = 0; lastRefinementEpoch = nil
+        broker.setIncludesEnglish(enabled)
+        mirror?.setIncludesEnglish(enabled)
+        onEnglishTranslationChange?(enabled)
+        refreshDiagnosticState()
+        if let captured, acceptingFrames, !captureSuspended, !paused, !modeTransitionInProgress {
+            scheduleOCR(captured, mode: .realtime, roi: nil, origin: .userAction)
+        }
+    }
 
     func setTranslationDirection(_ direction: TranslationDirection) {
         guard translationDirection != direction else { return }
@@ -1858,7 +1904,7 @@ final class SessionCoordinator {
             "architecture":Self.diagnosticArchitecture,
             "requestedMode":textExtractionMode == .ax ? "ax":"ocr", "effectiveMode":usesAXExtraction ? "ax":"ocr",
             "accessibilityTrusted":String(AXIsProcessTrusted()), "screenCapturePreflight":String(CGPreflightScreenCaptureAccess()),
-            "translationDirection":translationDirection.rawValue,"protectsNonSourceText":String(protectsNonSourceText),
+            "includesEnglish":String(includesEnglish),"translationDirection":translationDirection.rawValue,"protectsNonSourceText":String(protectsNonSourceText),
             "generation":String(generation),"revision":String(contentRevision),"task":String(ocrTaskSequence),
             "paused":String(paused),"refreshMode":refreshMode.rawValue,"displayMode":displayMode.rawValue,
             "createsOutputWindow":String(createsOutputWindow),"mirrorWindowExists":String(mirror != nil),"mirrorWindowVisible":String(mirror?.isVisible ?? false),"mirrorWindowFrame":String(describing:mirror?.frame),
@@ -2130,6 +2176,7 @@ final class SessionCoordinator {
         window.onTranslationDirectionChange = { [weak self] direction in
             self?.setTranslationDirection(direction)
         }
+        window.onEnglishTranslationChange = { [weak self] enabled in self?.setIncludesEnglish(enabled) }
         window.onNonSourceTextProtectionChange = { [weak self] enabled in
             self?.setProtectsNonSourceText(enabled)
         }
@@ -2166,6 +2213,7 @@ final class SessionCoordinator {
             }
         }
         window.setExtractionMode(textExtractionMode)
+        window.setIncludesEnglish(includesEnglish)
         window.setTranslationDirection(translationDirection)
         window.setProtectsNonSourceText(protectsNonSourceText)
         window.onOverlaySelectionDrag = { [weak self] rect, screen, change, finished in
@@ -2889,7 +2937,7 @@ final class SessionCoordinator {
                 guard self.generation == activeGeneration else { return }
                 self.lastRealtimeObservationCount = realtime.lines.count
                 self.lastRealtimeLines = realtime.lines.filter {
-                    LanguageProtector.containsSourceLanguage($0.sourceText, direction: self.translationDirection)
+                    ($0.translationSource ?? EnglishSentencePolicy.classify($0.sourceText, direction: self.translationDirection, enabled: self.includesEnglish)) != .excluded
                 }
                 _ = try await self.performOCR(
                     frame, mode: .refinement, roi: nil, purpose: .initialComparison
@@ -2940,7 +2988,7 @@ final class SessionCoordinator {
                 try await ocr.recognize(
                     image: frame.image, mode: mode, regionOfInterest: roi,
                     includeRejectedAlternatives: benchmarkDiagnostics && purpose == .initialComparison,
-                    settings: settings, direction: translationDirection
+                    settings: settings, direction: translationDirection, includesEnglish: includesEnglish
                 )
             }
             recordOCRDiagnostic(batch,mode:mode,roi:roi,purpose:purpose,id:diagnosticID,seconds:Double(DispatchTime.now().uptimeNanoseconds-diagnosticStart)/1e9)
@@ -3030,9 +3078,13 @@ final class SessionCoordinator {
             .languageFiltering, frameID: frame.id, itemCount: recognized.count,
             characterCount: recognized.reduce(0) { $0 + $1.sourceText.count }
         )
-        let lines = recognized.filter {
-            LanguageProtector.containsSourceLanguage($0.sourceText, direction: translationDirection)
+        let lines = recognized.compactMap { original -> RecognizedLine? in
+            var line = original
+            line.translationSource = original.translationSource ?? EnglishSentencePolicy.classify(original.sourceText,
+                direction: translationDirection, enabled: includesEnglish)
+            return line.translationSource == .excluded ? nil : line
         }
+        let requestProtection = protectsNonSourceText
         PerformanceProfiler.shared.end(languageSpan)
         diagnostics.event("ocr.language_filter",frame:diagnosticID,["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-languageStarted)/1e9)])
         PerformanceProfiler.shared.increment("ocr.observations", by: recognized.count)
@@ -3046,7 +3098,7 @@ final class SessionCoordinator {
             Task { [broker] in
                 do {
                     let started=Date()
-                    let translated = try await DiagnosticTaskScope.$context.withValue(diagnosticID.map { DiagnosticFrameContext(self.diagnostics,id:$0) }) { try await broker.translate(line.sourceText) }
+                    let translated = try await DiagnosticTaskScope.$context.withValue(diagnosticID.map { DiagnosticFrameContext(self.diagnostics,id:$0) }) { try await broker.translate(line.sourceText, options: .init(protectsNonSourceText: requestProtection, context: "ocr", sourceLanguage: line.translationSource ?? .primary)) }
                     self.diagnostics.add("translation-\(line.id).json",document:.init(["source":line.sourceText,"translation":translated,"status":"translated","seconds":String(Date().timeIntervalSince(started))],estimatedBytes:(line.sourceText.utf8.count+translated.utf8.count)*4+256),to:diagnosticID)
                     return TranslationResult(line: line, translated: translated)
                 } catch {
@@ -3099,7 +3151,10 @@ final class SessionCoordinator {
             showProcessingStatus(
                 .completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin
             )
-            if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
+            if lines.contains(where: { $0.translationSource == .english }),
+               (broker as? TranslationBroker)?.englishBroker?.preparationError != nil {
+                reportFailure(TranslatorError.englishLanguageModelUnavailable, stage: .translation, userInitiated: origin == .userAction)
+            } else if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
             else { failureDeduplicator.succeeded(.translation) }
             PerformanceProfiler.shared.increment("mirror.atomicFrame")
             PerformanceProfiler.shared.recordElapsed(
@@ -3170,7 +3225,10 @@ final class SessionCoordinator {
                 showProcessingStatus(
                     .completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin
                 )
-                if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
+                if lines.contains(where: { $0.translationSource == .english }),
+                   (broker as? TranslationBroker)?.englishBroker?.preparationError != nil {
+                    reportFailure(TranslatorError.englishLanguageModelUnavailable, stage: .translation, userInitiated: origin == .userAction)
+                } else if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
                 else { failureDeduplicator.succeeded(.translation) }
                 recordDebugCaptureText(
                     frameID: frame.id, mode: mode, recognizedLines: recognized,

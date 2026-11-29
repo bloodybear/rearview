@@ -19,6 +19,7 @@ enum AppDefaults {
     static let displayLanguage: AppDisplayLanguage = .english
     static let translationDirection: TranslationDirection = .japaneseToKorean
     static let protectNonSourceText = false
+    static let translateEnglish = false
 
     // MARK: Shortcuts
 
@@ -71,6 +72,8 @@ enum AppDefaults {
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_E), modifiers: command, keyLabel: "E", isEnabled: true)
         case .displayMode:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_2), modifiers: command, keyLabel: "2", isEnabled: true)
+        case .translateEnglish:
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_7), modifiers: command, keyLabel: "7", isEnabled: false)
         case .protectNonSourceText:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_4), modifiers: command, keyLabel: "4", isEnabled: true)
         case .modeSpecificDisplayControl:
@@ -235,7 +238,7 @@ enum AppSettings {
         // Legacy overlay toolbar size, retained only so Reset Settings removes it.
         "overlayToolbarSize",
         TranslationDirection.defaultsKey,
-        TranslationTextProtection.defaultsKey,
+        TranslationTextProtection.defaultsKey, EnglishTranslationPreference.defaultsKey,
         AppDisplayLanguage.defaultsKey,
     ] + ToolbarShortcutAction.allCases.flatMap { action in
             let key = "toolbarShortcut.\(action.rawValue)"
@@ -273,6 +276,17 @@ enum AppSettings {
         if defaults === UserDefaults.standard {
             NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
         }
+    }
+}
+
+enum EnglishTranslationPreference {
+    static let defaultsKey = "translation.includeEnglish"
+    static let defaultValue = AppDefaults.translateEnglish
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) == nil ? defaultValue : defaults.bool(forKey: defaultsKey)
+    }
+    static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
     }
 }
 
@@ -488,6 +502,7 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
     case extractionMode
     case translationDirection
     case protectNonSourceText
+    case translateEnglish
     case displayMode
     case refreshMode
     case sessionControlSingleKey
@@ -527,6 +542,7 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
         case .applicationCapture: L10n.text("캡처 대상 선택")
         case .extractionMode: L10n.text("AX/OCR 모드 전환")
         case .translationDirection: L10n.text("번역 방향 전환")
+        case .translateEnglish: L10n.text("영어 문장도 번역")
         case .protectNonSourceText: L10n.text("원문 외 텍스트 보호 전환")
         case .displayMode: L10n.text("미러/오버레이 모드 전환")
         case .refreshMode: L10n.text("자동/수동 갱신 전환")
@@ -566,6 +582,8 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
             L10n.text("현재 대상과 관계없이 공용 AX/OCR 모드를 전환합니다.")
         case .translationDirection:
             L10n.text("일→한과 한→일 번역 방향을 전환합니다.")
+        case .translateEnglish:
+            L10n.text("영어 중심 문장을 현재 목표 언어로 번역합니다. 원문 외 텍스트 보호가 켜져 있어도 적용하며, 코드 블록의 보호 정책은 유지합니다.")
         case .protectNonSourceText:
             L10n.text("영어·반대 언어·숫자를 번역에서 제외하거나 혼합 문맥을 유지하도록 전환합니다.")
         case .displayMode:
@@ -1626,6 +1644,7 @@ struct RecognizedLine: Sendable, Identifiable {
     let foreground: RGBAColor
     let selectionFragments: [RecognizedTextFragment]
     let selectionGeometrySource: OCRSelectionGeometrySource?
+    var translationSource: TranslationSource? = nil
 
     init(
         id: UUID = UUID(), sourceText: String, normalizedRect: CGRect,
@@ -1790,6 +1809,7 @@ enum TranslatorError: LocalizedError {
     case screenPermission
     case noDisplay
     case languageModelUnavailable
+    case englishLanguageModelUnavailable
     case translationSessionUnavailable
     case invalidSelection
     case captureApplicationUnavailable(String)
@@ -1798,6 +1818,7 @@ enum TranslatorError: LocalizedError {
         switch self {
         case .screenPermission: L10n.text("화면 기록 권한이 필요합니다.")
         case .noDisplay: L10n.text("캡처할 디스플레이를 찾을 수 없습니다.")
+        case .englishLanguageModelUnavailable: L10n.text("영어 번역을 준비하지 못했습니다. 언어팩 설치 상태를 확인하고 영어 번역을 다시 켜세요.")
         case .languageModelUnavailable: L10n.text("일본어·한국어 번역 언어팩을 설치해야 합니다.")
         case .translationSessionUnavailable: L10n.text("로컬 번역 세션을 준비하는 중입니다. 잠시 후 다시 시도하세요.")
         case .invalidSelection: L10n.text("한 모니터 안에서 충분한 크기의 영역을 선택하세요.")

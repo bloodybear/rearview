@@ -3,7 +3,7 @@ import NotionAXCore
 
 struct AXTranslationRequest: Codable, Sendable {
     let source: String
-    let protectNonSourceText: Bool
+    var protectNonSourceText: Bool
     let parts: [MathContentPart]?
     var cacheScope: String? = nil
     var codeSegments: [AXCodeSegment]? = nil
@@ -88,18 +88,27 @@ struct AXParagraphTranslator {
     let broker: any SessionTranslationProvider
     let direction: TranslationDirection
     let newlineContext: Bool
+    let includesEnglish: Bool
     init(broker: any SessionTranslationProvider, direction: TranslationDirection,
-         newlineContext: Bool = !CommandLine.arguments.contains("--ax-newline-independent")) {
-        self.broker = broker; self.direction = direction; self.newlineContext = newlineContext
+         newlineContext: Bool = !CommandLine.arguments.contains("--ax-newline-independent"), includesEnglish: Bool = false) {
+        self.broker = broker; self.direction = direction; self.newlineContext = newlineContext; self.includesEnglish = includesEnglish
     }
 
     func translate(_ request: AXTranslationRequest, node: Int) async throws -> AXParagraphTranslation {
         try Task.checkCancellation()
         let normal = request.parts.map { $0.filter { $0.kind == .text }.map { $0.text ?? "" }.joined() } ?? request.source
-        let eligible = LanguageProtector.containsSourceLanguage(normal, direction: direction)
+        var request = request
+        let sourceDecision = EnglishSentencePolicy.classify(normal, direction: direction,
+            enabled: includesEnglish && !request.protectNonSourceText)
+        if sourceDecision == .english { request.protectNonSourceText = false }
+        let eligible = sourceDecision != .excluded
+        let fragmentEligible: (String) -> Bool = { text in
+            sourceDecision == .english ? text.unicodeScalars.contains { $0.properties.isAlphabetic }
+                : LanguageProtector.containsSourceLanguage(text, direction: direction)
+        }
         let forward = direction == .japaneseToKorean
         var result = AXParagraphTranslation(node: node, source: request.source,
-            sourceLanguage: forward ? "ja" : "ko", targetLanguage: forward ? "ko" : "ja",
+            sourceLanguage: sourceDecision == .english ? "en" : (forward ? "ja" : "ko"), targetLanguage: forward ? "ko" : "ja",
             protectNonSourceText: request.protectNonSourceText, parts: request.parts,
             mathPolicy: request.parts == nil ? nil : MathTranslationPolicy.version,
             sourceLanguageEligible: eligible, status: eligible ? "pending" : "skipped_non_source_language")
@@ -131,7 +140,7 @@ struct AXParagraphTranslator {
                 let forceIndependent = request.protectNonSourceText || !newlineContext
                 var contextRequest = !forceIndependent
                 let outcome = try await MathTranslationPolicy.translate(expanded,
-                    eligible:{ LanguageProtector.containsSourceLanguage($0,direction:direction) },
+                    eligible:fragmentEligible,
                     forceIndependent:forceIndependent,
                     using:{ source in
                         let followUp = !contextRequest && !forceIndependent
@@ -140,7 +149,7 @@ struct AXParagraphTranslator {
                             try await broker.translate(source,options:.init(
                                 protectsNonSourceText:request.protectNonSourceText,
                                 context:"ax-hardbreak-code-syntax-v2-\(identity)",
-                                preservesCodeSyntax:request.protectNonSourceText))
+                                preservesCodeSyntax:request.protectNonSourceText, sourceLanguage:sourceDecision))
                         }
                     })
                 for i in logical.indices {
@@ -176,7 +185,7 @@ struct AXParagraphTranslator {
                 let identity = try encoder.encode(request).base64EncodedString()
                 var contextRequest = true
                 let outcome = try await MathTranslationPolicy.translate(parts,
-                    eligible: { LanguageProtector.containsSourceLanguage($0, direction: direction) },
+                    eligible: fragmentEligible,
                     using: { source in
                         let context = contextRequest ? "context" : "fallback"
                         contextRequest = false
@@ -184,7 +193,7 @@ struct AXParagraphTranslator {
                             try await broker.translate(source, options: .init(
                                 protectsNonSourceText: request.protectNonSourceText,
                                 context: "ax-code-syntax-v1-\(MathTranslationPolicy.version)-\(context)-\(identity)",
-                                preservesCodeSyntax:request.protectNonSourceText))
+                                preservesCodeSyntax:request.protectNonSourceText, sourceLanguage:sourceDecision))
                         }
                     })
                 result.status = outcome.status; result.translation = outcome.translation
@@ -194,7 +203,7 @@ struct AXParagraphTranslator {
             } else {
                 result.translation = try await broker.translate(request.source, options: .init(
                     protectsNonSourceText: request.protectNonSourceText, context: "ax-paragraph-code-syntax-v3",
-                    preservesCodeSyntax:request.protectNonSourceText))
+                    preservesCodeSyntax:request.protectNonSourceText, sourceLanguage:sourceDecision))
                 let plan = LanguageProtector.makeTranslationPlan(for: request.source, direction: direction,
                     protectNonSourceText: request.protectNonSourceText, preserveCodeSyntax:request.protectNonSourceText)
                 result.status = plan.translatableCharacterCount == 0 ? "preserved_by_policy" : "translated"

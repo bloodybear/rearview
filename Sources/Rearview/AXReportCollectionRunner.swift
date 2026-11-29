@@ -71,7 +71,7 @@ import NotionAXReportSupport
         let measureLiveDraw = CommandLine.arguments.contains("--ax-measure-live-draw")
         let measureAutoScroll = CommandLine.arguments.contains("--ax-measure-auto-scroll")
         let coordinator = SessionCoordinator(broker:broker,createsOutputWindow:measureLiveDraw,
-            translatesAXParagraphs:!skip,initialTranslationDirection:direction)
+            translatesAXParagraphs:!skip,initialTranslationDirection:direction,initialIncludesEnglish:false)
         var worker: Task<Void,Never>?
         var translationSession: TranslationSession?
         defer { worker?.cancel(); if #available(macOS 26, *) { translationSession?.cancel() } }

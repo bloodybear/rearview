@@ -110,7 +110,7 @@ struct SettingsAndShortcutTests {
 
     @Test func toolbarShortcutDefaultsAndPresentation() {
         withTestDefaults { defaults in
-            #expect(ToolbarShortcutAction.allCases.count == 29)
+            #expect(ToolbarShortcutAction.allCases.count == 30)
             #expect(ToolbarHotKey.defaultValue(for: .protectNonSourceText).keyCode == UInt32(kVK_ANSI_4))
             #expect(ToolbarHotKey.defaultValue(for: .refreshMode).keyCode == UInt32(kVK_ANSI_5))
             #expect(ToolbarHotKey.defaultValue(for: .modeSpecificDisplayControl).keyCode == UInt32(kVK_ANSI_6))
@@ -356,14 +356,14 @@ struct SettingsAndShortcutTests {
         #expect(overlayControlBarTranslationDirectionSymbolName(
             for: .koreanToJapanese
         ) == "character.square.ja")
-        #expect(overlayIDs.firstIndex(of: .protectNonSourceText)
+        #expect(overlayIDs.firstIndex(of: .translateEnglish)
             == overlayIDs.firstIndex(of: .translationDirection).map { $0 + 1 })
         #expect(overlay.contains(where: { $0.id == .search }))
         #expect(!overlay.contains(where: { $0.id == .zoomOut }))
-        #expect(overlayControlBarResponsiveLayout(width: 850, items: overlay)
+        #expect(overlayControlBarResponsiveLayout(width: 900, items: overlay)
             == OverlayControlBarResponsiveLayout(visibleItemIDs: overlayIDs, overflowItemIDs: []))
         let overlayCompactPresentation = overlayControlBarResponsivePresentation(
-            width: 782,
+            width: 814,
             items: overlay,
             includesChrome: true,
             minimumSpacerWidth: OverlayControlBarMetrics.itemSpacing

@@ -98,6 +98,17 @@ final class OCRService: @unchecked Sendable {
         settings: OCRSettings? = nil,
         direction: TranslationDirection = .japaneseToKorean
     ) async throws -> RecognitionBatch {
+        try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
+            includeRejectedAlternatives: includeRejectedAlternatives, settings: settings,
+            direction: direction, includesEnglish: false)
+    }
+
+    func recognize(
+        image: CGImage, mode: OCRMode, regionOfInterest: CGRect? = nil,
+        includeRejectedAlternatives: Bool = false,
+        settings: OCRSettings? = nil,
+        direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool
+    ) async throws -> RecognitionBatch {
         let effectiveSettings = settings ?? OCRSettings.defaultProfile(for: mode)
         if effectiveSettings.engine == .document {
             if #available(macOS 26.0, *) {
@@ -105,7 +116,7 @@ final class OCRService: @unchecked Sendable {
                     image: image,
                     regionOfInterest: regionOfInterest,
                     includeRejectedAlternatives: includeRejectedAlternatives,
-                    settings: effectiveSettings, direction: direction
+                    settings: effectiveSettings, direction: direction, includesEnglish: includesEnglish
                 )
             }
         }
@@ -113,14 +124,14 @@ final class OCRService: @unchecked Sendable {
             image: image,
             regionOfInterest: regionOfInterest,
             includeRejectedAlternatives: includeRejectedAlternatives,
-            settings: effectiveSettings, direction: direction
+            settings: effectiveSettings, direction: direction, includesEnglish: includesEnglish
         )
     }
 
     private func recognizeText(
         image: CGImage, regionOfInterest: CGRect?,
         includeRejectedAlternatives: Bool, settings: OCRSettings,
-        direction: TranslationDirection
+        direction: TranslationDirection, includesEnglish: Bool
     ) async throws -> RecognitionBatch {
         let diagnostic = DiagnosticTaskScope.context
         let timing = OCRDiagnosticTiming()
@@ -132,7 +143,7 @@ final class OCRService: @unchecked Sendable {
                     let preparedImage = ocrScaledImage(image, by: settings.imageScale)
                     guard preparedImage.width > 2, preparedImage.height > 2 else {
                         continuation.resume(returning: self.makeBatch(
-                            observations: [], image: image, direction: direction
+                            observations: [], image: image, direction: direction, includesEnglish: includesEnglish
                         ))
                         return
                     }
@@ -174,7 +185,7 @@ final class OCRService: @unchecked Sendable {
                         )
                     }
                     continuation.resume(returning: self.makeBatch(
-                        observations: parsed, image: image, direction: direction
+                        observations: parsed, image: image, direction: direction, includesEnglish: includesEnglish
                     ))
                 }
             }
@@ -190,11 +201,11 @@ final class OCRService: @unchecked Sendable {
     private func recognizeDocument(
         image: CGImage, regionOfInterest: CGRect?,
         includeRejectedAlternatives: Bool, settings: OCRSettings,
-        direction: TranslationDirection
+        direction: TranslationDirection, includesEnglish: Bool
     ) async throws -> RecognitionBatch {
         let preparedImage = ocrScaledImage(image, by: settings.imageScale)
         guard preparedImage.width > 2, preparedImage.height > 2 else {
-            return makeBatch(observations: [], image: image, direction: direction)
+            return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish)
         }
         var request = RecognizeDocumentsRequest()
         request.textRecognitionOptions.minimumTextHeightFraction = settings.minimumTextHeight
@@ -228,12 +239,12 @@ final class OCRService: @unchecked Sendable {
                 }
             )
         }
-        return makeBatch(observations: parsed, image: image, direction: direction)
+        return makeBatch(observations: parsed, image: image, direction: direction, includesEnglish: includesEnglish)
     }
 
     private func makeBatch(
         observations: [ParsedObservation], image: CGImage,
-        direction: TranslationDirection = .japaneseToKorean
+        direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool = false
     ) -> RecognitionBatch {
         var lines: [RecognizedLine] = []
         var debugItems: [OCRDebugItem] = []
@@ -254,11 +265,9 @@ final class OCRService: @unchecked Sendable {
                 ))
                 continue
             }
-            guard OCRRecognitionPolicy.accepts(
-                text: candidate.text, confidence: candidate.confidence,
-                visionLanguages: visionLanguages,
-                minimumConfidence: minimumConfidence, direction: direction
-            ) else {
+            let source = EnglishSentencePolicy.classify(candidate.text, direction: direction,
+                enabled: includesEnglish, visionLanguages: visionLanguages)
+            guard candidate.confidence >= minimumConfidence || source != .excluded else {
                 confidenceRejected.append(RejectedCandidate(
                     text: candidate.text,
                     normalizedRect: observation.normalizedRect,
@@ -277,9 +286,7 @@ final class OCRService: @unchecked Sendable {
                 ))
                 continue
             }
-            let isSourceLanguage = LanguageProtector.containsSourceLanguage(
-                candidate.text, direction: direction, visionLanguages: visionLanguages
-            )
+            let isSourceLanguage = source != .excluded
             let lineID = UUID()
             let colors = isSourceLanguage
                 ? ColorSampler.colors(in: image, normalizedRect: observation.normalizedRect)
@@ -293,6 +300,10 @@ final class OCRService: @unchecked Sendable {
                 foreground: colors.foreground,
                 selectionGeometrySource: observation.selectionGeometrySource
             ))
+            // Vision hints retain their legacy confidence/color behavior, but the old
+            // translation filter did not use those hints. Preserve that behavior while off.
+            lines[lines.count - 1].translationSource = includesEnglish ? source
+                : EnglishSentencePolicy.classify(candidate.text, direction:direction, enabled:false)
             debugItems.append(OCRDebugItem(
                 id: lineID,
                 status: isSourceLanguage ? .translationPending : .nonJapanese,

@@ -7,11 +7,13 @@ struct TranslationRequestOptions: Hashable, Sendable {
     let protectsNonSourceText: Bool
     let context: String
     let preservesCodeSyntax: Bool
+    let sourceLanguage: TranslationSource
 
-    init(protectsNonSourceText: Bool, context: String, preservesCodeSyntax: Bool = false) {
-        self.protectsNonSourceText = protectsNonSourceText
+    init(protectsNonSourceText: Bool, context: String, preservesCodeSyntax: Bool = false, sourceLanguage: TranslationSource = .primary) {
+        self.protectsNonSourceText = sourceLanguage == .english ? false : protectsNonSourceText
         self.context = context
-        self.preservesCodeSyntax = preservesCodeSyntax
+        self.preservesCodeSyntax = sourceLanguage == .english ? false : preservesCodeSyntax
+        self.sourceLanguage = sourceLanguage
     }
 }
 
@@ -58,6 +60,9 @@ final class TranslationBroker: ObservableObject {
     private var sessionReady = false
     private var sessionGeneration = 0
     private var policyGeneration = 0
+    @Published private(set) var englishBroker: TranslationBroker?
+    private let isEnglishWorker: Bool
+    var sourceLocale: Locale.Language { isEnglishWorker ? Locale.Language(identifier: "en") : direction.sourceLocale }
     @Published private(set) var direction: TranslationDirection
     @Published private(set) var protectsNonSourceText: Bool
 
@@ -66,22 +71,39 @@ final class TranslationBroker: ObservableObject {
     }
     var isReadyForTranslation: Bool { sessionReady }
     init(direction: TranslationDirection = TranslationDirection.load(),
-         protectsNonSourceText: Bool = TranslationTextProtection.load()) {
+         protectsNonSourceText: Bool = TranslationTextProtection.load(),
+         englishWorker: Bool = false) {
         self.direction = direction
         self.protectsNonSourceText = protectsNonSourceText
+        self.isEnglishWorker = englishWorker
     }
     func setDirection(_ direction: TranslationDirection) {
         guard self.direction != direction else { return }
         self.direction = direction
         direction.save()
+        englishBroker?.setDirection(direction)
         sessionGeneration += 1
         sessionReady = false
+        preparationError = nil
         clearPolicy()
     }
     func setProtectsNonSourceText(_ enabled: Bool) {
         guard protectsNonSourceText != enabled else { return }
         protectsNonSourceText = enabled
         clearPolicy()
+    }
+    func setIncludesEnglish(_ enabled: Bool) {
+        guard !isEnglishWorker else { return }
+        if enabled, englishBroker == nil {
+            let worker = TranslationBroker(direction: direction, protectsNonSourceText: false, englishWorker: true)
+            worker.diagnosticRecorder = diagnosticRecorder
+            englishBroker = worker
+        } else if !enabled, let worker = englishBroker {
+            worker.sessionGeneration += 1
+            worker.sessionReady = false
+            worker.clearPolicy()
+            englishBroker = nil
+        }
     }
     private func clearPolicy() {
         policyGeneration += 1
@@ -92,10 +114,27 @@ final class TranslationBroker: ObservableObject {
         try await translate(source, options: .init(protectsNonSourceText: protectsNonSourceText, context: "ocr"))
     }
     func translate(_ source: String, options: TranslationRequestOptions) async throws -> String {
+        if options.sourceLanguage == .english, !isEnglishWorker {
+            guard let worker = englishBroker else { throw CancellationError() }
+            let generation = worker.sessionGeneration
+            let deadline = ContinuousClock.now + .seconds(60)
+            while !worker.sessionReady, worker.preparationError == nil,
+                  worker.sessionGeneration == generation, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(12))
+            }
+            try Task.checkCancellation()
+            guard englishBroker === worker, worker.sessionGeneration == generation else { throw CancellationError() }
+            guard worker.sessionReady else {
+                if worker.preparationError == nil { worker.preparationError = "english_preparation_timeout" }
+                throw TranslatorError.englishLanguageModelUnavailable
+            }
+            return try await worker.translate(source, options: .init(protectsNonSourceText: false,
+                context: options.context, sourceLanguage: .english))
+        }
         guard let context=DiagnosticTaskScope.context,context.recorder?.enabled == true else { return try await performTranslate(source,options:options) }
         let requestID=UUID(),started=Date()
         let performanceStarted = DispatchTime.now().uptimeNanoseconds
-        var record=["source":source,"context":options.context,"protectsNonSourceText":String(options.protectsNonSourceText),"preservesCodeSyntax":String(options.preservesCodeSyntax),"direction":direction.rawValue]
+        var record=["source":source,"context":options.context,"protectsNonSourceText":String(options.protectsNonSourceText),"preservesCodeSyntax":String(options.preservesCodeSyntax),"direction":direction.rawValue,"sourceLanguage":sourceLocale.languageCode?.identifier ?? "unknown","targetLanguage":direction.targetLocale.languageCode?.identifier ?? "unknown"]
         record["status"]="pending"
         context.recorder?.event("translation.request",frame:context.id,["request":requestID.uuidString])
         context.recorder?.add("request-\(requestID).json",document:.init(record,estimatedBytes:source.utf8.count*4+1024),to:context.id)
@@ -114,7 +153,7 @@ final class TranslationBroker: ObservableObject {
         try Task.checkCancellation()
         PerformanceProfiler.shared.increment("translation.requested")
         // Preserve AX text exactly; the legacy OCR API keeps its trimming behavior.
-        let text = options.context == "ocr" ? source.trimmingCharacters(in: .whitespacesAndNewlines) : source
+        let text = options.context == "ocr" && options.sourceLanguage != .english ? source.trimmingCharacters(in: .whitespacesAndNewlines) : source
         let key = RequestKey(source: text, direction: direction, options: options)
         let diagnostic = DiagnosticTaskScope.context
         func metric(_ name:String) { (diagnostic?.recorder ?? diagnosticRecorder)?.event("translation."+name,frame:diagnostic?.id,["kind":TranslationPrefetch.current != nil ? "prefetch" : TranslationScheduling.isFollowUp ? "followup" : "foreground"]) }
@@ -390,9 +429,20 @@ struct TranslationBridgeView: View {
 
     @ViewBuilder
     var body: some View {
+        TranslationWorkerHost(broker: broker)
+        if let english = broker.englishBroker {
+            TranslationWorkerHost(broker: english).id(ObjectIdentifier(english))
+        }
+    }
+}
+
+private struct TranslationWorkerHost: View {
+    @ObservedObject var broker: TranslationBroker
+
+    @ViewBuilder var body: some View {
         if #available(macOS 26.4, *) {
             translationHost.translationTask(
-                source: broker.direction.sourceLocale,
+                source: broker.sourceLocale,
                 target: broker.direction.targetLocale,
                 preferredStrategy: TranslationStrategyPolicy.preferred()
             ) { session in
@@ -401,7 +451,7 @@ struct TranslationBridgeView: View {
             .id(broker.direction.rawValue)
         } else {
             translationHost.translationTask(
-                source: broker.direction.sourceLocale,
+                source: broker.sourceLocale,
                 target: broker.direction.targetLocale
             ) { session in
                 await broker.run(session: session)

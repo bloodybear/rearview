@@ -6,7 +6,7 @@ See the [user guide](user-guide/README.md) for detailed instructions in Korean, 
 
 ## Features
 
-- Japanese, Korean, and English screen text
+- Japanese and Korean screen text, with optional English sentence translation (off by default)
 - Mirror and overlay display modes
 - Automatic or manual refresh
 - Optional protection for non-source text (off by default)
@@ -16,12 +16,19 @@ See the [user guide](user-guide/README.md) for detailed instructions in Korean, 
 - On-device processing
 - Automatic daily update checks with optional background installation
 
+Enable **Translate English Sentences Too** in Settings or use the **EN** toolbar
+button. Predominantly Latin-script sentences are translated into the current
+output language, including when non-source text protection is enabled. Japanese
+characters take priority; AX code block protection stays unchanged. URLs, emails,
+mentions, numbers, and punctuation are ignored only for eligibility calculations
+and remain in the text submitted for translation.
+
 ## Requirements
 
 - macOS 15 or later
 - Apple Silicon Mac
 - Screen Recording and Accessibility permissions
-- Japanese and Korean translation language packs
+- Japanese and Korean translation language packs; English translation also requires the English pack
 
 ## Download and launch
 

@@ -537,6 +537,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .extractionMode, .overlayOriginalView: return true
         case .translationDirection:
             coordinator.setTranslationDirection(coordinator.currentTranslationDirection.toggled)
+        case .translateEnglish:
+            coordinator.setIncludesEnglish(!coordinator.includesEnglish)
         case .protectNonSourceText:
             coordinator.setProtectsNonSourceText(!coordinator.currentProtectsNonSourceText)
         case .displayMode:
@@ -1032,6 +1034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onTranslationDirectionChange = { [weak self] direction in
                 self?.coordinator.setTranslationDirection(direction)
             }
+            controller.onEnglishTranslationChange = { [weak self] in self?.coordinator.setIncludesEnglish($0) }
             controller.onNonSourceTextProtectionChange = { [weak self] enabled in
                 self?.coordinator.setProtectsNonSourceText(enabled)
             }
@@ -1105,6 +1108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             coordinator.onDisplayModeChange = { [weak controller] _ in controller?.refresh() }
             coordinator.onTranslationDirectionChange = { [weak controller] _ in controller?.refresh() }
+            coordinator.onEnglishTranslationChange = { [weak controller] _ in controller?.refresh() }
             coordinator.onNonSourceTextProtectionChange = { [weak controller] _ in controller?.refresh() }
             coordinator.onOverlayPresentationChange = { [weak controller] in
                 controller?.refresh()
@@ -1183,6 +1187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.setDisplayMode(mode)
         Task { await coordinator.setTextExtractionMode(TextExtractionPreference.load()) }
         coordinator.setTranslationDirection(TranslationDirection.load())
+        coordinator.setIncludesEnglish(EnglishTranslationPreference.load())
         coordinator.setProtectsNonSourceText(TranslationTextProtection.load())
         coordinator.setMirrorFollowsSelectionSize(MirrorFollowsSelectionSize.load())
         coordinator.setTargetApplicationTracking(TargetApplicationTracking.load())

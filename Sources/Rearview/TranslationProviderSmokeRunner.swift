@@ -82,6 +82,61 @@ enum TranslationProviderSmokeRunner {
         }
     }
 
+    /// Explicit developer-only English smoke; installed models only, never prompts or downloads.
+    static func runEnglish() async -> Int32 {
+        guard #available(macOS 26, *) else { return 2 }
+        var rows: [[String:String]] = []
+        var success = true
+        for direction in [TranslationDirection.japaneseToKorean, .koreanToJapanese] {
+            let broker = TranslationBroker(direction: direction, protectsNonSourceText: true)
+            broker.setIncludesEnglish(true)
+            guard let english = broker.englishBroker else { return 1 }
+            let availability: LanguageAvailability
+            let session: TranslationSession
+            if #available(macOS 26.4, *) {
+                availability = LanguageAvailability(preferredStrategy: TranslationStrategyPolicy.preferred())
+            } else { availability = LanguageAvailability() }
+            let status = await availability.status(from: english.sourceLocale, to: direction.targetLocale)
+            guard status == .installed else {
+                rows.append(["pair":"en-" + (direction.targetLocale.languageCode?.identifier ?? "unknown"),
+                    "status":"blocked-model-not-installed", "availability":String(describing:status)])
+                success = false; continue
+            }
+            if #available(macOS 26.4, *) {
+                session = TranslationSession(installedSource:english.sourceLocale,target:direction.targetLocale,
+                    preferredStrategy:TranslationStrategyPolicy.preferred())
+            } else { session = TranslationSession(installedSource:english.sourceLocale,target:direction.targetLocale) }
+            guard !session.canRequestDownloads else { return 2 }
+            let worker = Task { await english.run(session:session) }
+            let timeout = Task {
+                do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                session.cancel(); worker.cancel()
+            }
+            defer { timeout.cancel(); session.cancel(); worker.cancel(); broker.setIncludesEnglish(false) }
+            do {
+                let source = "Please select a window to continue."
+                let outcome = try await AXParagraphTranslator(broker:broker,direction:direction,includesEnglish:true)
+                    .translate(.init(plainSource:source),node:1)
+                let text = outcome.translation ?? ""
+                let targetScript = text.unicodeScalars.contains {
+                    direction == .japaneseToKorean ? LanguageProtector.isHangul($0)
+                        : (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value)
+                }
+                let valid = outcome.status == "translated" && !text.isEmpty && text != source && targetScript
+                rows.append(["pair":"en-" + (direction.targetLocale.languageCode?.identifier ?? "unknown"),
+                    "status":valid ? "passed":"failed", "source":source,"translation":text,"error":outcome.error ?? ""])
+                success = success && valid
+            } catch {
+                rows.append(["pair":direction.rawValue,"status":"failed","error":String(describing:error)])
+                success = false
+            }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject:rows,options:[.prettyPrinted,.sortedKeys]) {
+            print(String(decoding:data,as:UTF8.self))
+        }
+        return success ? 0 : 1
+    }
+
     private static func emit(status: String, completed: Int, errorRejected: Bool, submitted: Int = 0) -> Int32 {
         let report: [String: Any] = ["schemaVersion": 1, "status": status,
             "provider": "production-TranslationBroker", "expectedBlockCount": corpus.count,

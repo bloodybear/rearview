@@ -227,6 +227,7 @@ private final class TestTranslationProvider: SessionTranslationProvider {
     var gatedSources: Set<String>?
     var failingSources: Set<String>
     private(set) var calls: [String] = []
+    var options: [TranslationRequestOptions] = []
 
     init(
         translations: [String: String], gate: TestGate? = nil,
@@ -242,7 +243,8 @@ private final class TestTranslationProvider: SessionTranslationProvider {
     func setProtectsNonSourceText(_ enabled: Bool) {}
 
     func translate(_ source: String, options: TranslationRequestOptions) async throws -> String {
-        try await translate(source)
+        self.options.append(options)
+        return try await translate(source)
     }
 
     func translate(_ source: String) async throws -> String {
@@ -1544,6 +1546,62 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await fulfillment(of: [done], timeout: 2)
         XCTAssertEqual(coordinator.textExtractionMode, .ax)
         XCTAssertTrue(coordinator.usesAXExtraction)
+    }
+
+    func testEnglishToggleDiscardsLateResultsAndReusesLatestFrame() async throws {
+        let key = EnglishTranslationPreference.defaultsKey
+        let saved = UserDefaults.standard.object(forKey:key)
+        defer { if let saved { UserDefaults.standard.set(saved,forKey:key) } else { UserDefaults.standard.removeObject(forKey:key) } }
+        let english = "Please select a window to continue."
+        let gate = TestGate(), capture = TestCaptureProvider(), output = TestOutputSink()
+        let broker = TestTranslationProvider(translations:["設定":"설정",english:"영어 번역"],gate:gate)
+        broker.gatedSources = [english]
+        let (screen,selection) = try makeScreenAndSelection()
+        let coordinator = SessionCoordinator(broker:broker,capture:capture,targetResolver:TestTargetResolver(),
+            ocr:TestOCRProvider(batch:makeBatch(lines:[makeLine(sourceText:"設定"),makeLine(sourceText:english)])),
+            outputSink:output,createsOutputWindow:false,initialIncludesEnglish:true)
+        coordinatorsUnderTest.append(coordinator)
+        try await coordinator.start(screen:screen,selection:selection,mirrorUpdateStyle:.atomic,captureTarget:.allContent)
+        coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
+        capture.emit(makeImage(gray:60),frameID:1)
+        await gate.waitUntilStarted()
+        coordinator.setIncludesEnglish(false)
+        try await waitFor { output.frames.last?.translatedItems.contains(where: { $0.translatedText == "설정" }) == true }
+        let count = output.frames.count
+        await gate.release()
+        try await Task.sleep(for:.milliseconds(80))
+        XCTAssertEqual(output.frames.count,count)
+        XCTAssertTrue(output.frames.allSatisfy { !$0.translatedItems.contains(where: { $0.translatedText == "영어 번역" }) })
+        XCTAssertTrue(broker.options.contains(where: { $0.sourceLanguage == .english }))
+        XCTAssertFalse(coordinator.includesEnglish)
+        XCTAssertFalse(EnglishTranslationPreference.load())
+    }
+
+    func testEnglishTogglePreservesPauseAndAppliesOnResume() async throws {
+        let key = EnglishTranslationPreference.defaultsKey
+        let saved = UserDefaults.standard.object(forKey:key)
+        defer { if let saved { UserDefaults.standard.set(saved,forKey:key) } else { UserDefaults.standard.removeObject(forKey:key) } }
+        let english = "Please select a window to continue."
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let broker = TestTranslationProvider(translations:[english:"영어 번역"])
+        let (screen,selection) = try makeScreenAndSelection()
+        let coordinator = SessionCoordinator(broker:broker,capture:capture,targetResolver:TestTargetResolver(),
+            ocr:TestOCRProvider(batch:makeBatch(lines:[makeLine(sourceText:english)])),
+            outputSink:output,createsOutputWindow:false,initialIncludesEnglish:false)
+        coordinatorsUnderTest.append(coordinator)
+        try await coordinator.start(screen:screen,selection:selection,mirrorUpdateStyle:.atomic,captureTarget:.allContent)
+        coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
+        capture.emit(makeImage(gray:60),frameID:1)
+        try await waitFor { !output.frames.isEmpty }
+        XCTAssertTrue(broker.calls.isEmpty)
+        coordinator.setPaused(true)
+        coordinator.setIncludesEnglish(true)
+        let count = output.frames.count
+        try await Task.sleep(for:.milliseconds(30))
+        XCTAssertTrue(coordinator.isPaused); XCTAssertEqual(output.frames.count,count)
+        coordinator.setPaused(false)
+        try await waitFor { output.frames.last?.translatedItems.contains(where: { $0.translatedText == "영어 번역" }) == true }
+        XCTAssertTrue(broker.options.allSatisfy { $0.sourceLanguage == .english })
     }
 
     private func makeCoordinator(

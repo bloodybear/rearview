@@ -82,6 +82,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         onExtractionModeChange?(extractionPopup.indexOfSelectedItem == 0 ? .ax : .ocr)
     }
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
+    var onEnglishTranslationChange: ((Bool) -> Void)?
     var onNonSourceTextProtectionChange: ((Bool) -> Void)?
     var onOverlayOpacityChange: ((CGFloat) -> Void)?
     var onInactiveRegionBorderOpacityChange: ((CGFloat) -> Void)?
@@ -122,6 +123,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let displayModeControl = NSSegmentedControl()
     private let displayLanguagePopup = NSPopUpButton()
     private let translationDirectionControl = NSSegmentedControl()
+    private let translateEnglish = NSSwitch()
     private let protectNonSourceText = NSSwitch()
     private let overlayOpacityField = NSTextField()
     private let overlayOpacityStepper = NSStepper()
@@ -317,6 +319,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             at: AppDisplayLanguage.allCases.firstIndex(of: .load()) ?? 0
         )
         translationDirectionControl.selectedSegment = TranslationDirection.load() == .japaneseToKorean ? 0 : 1
+        translateEnglish.state = EnglishTranslationPreference.load() ? .on : .off
         protectNonSourceText.state = TranslationTextProtection.load() ? .on : .off
         overlayOpacityField.integerValue = Int((OverlayOpacity.load() * 100).rounded())
         overlayOpacityStepper.integerValue = overlayOpacityField.integerValue
@@ -421,7 +424,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let sessionControlShortcutSection = makeSection(title: L10n.text("번역 세션 제어"), rows:
             makeToolbarShortcutRows(for: [
                 .applicationCapture, .extractionMode, .displayMode, .translationDirection,
-                .protectNonSourceText,
+                .translateEnglish, .protectNonSourceText,
                 .refreshMode, .modeSpecificDisplayControl, .sessionControlSingleKey, .overlayOriginalView,
             ])
         )
@@ -476,6 +479,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 title: L10n.text("번역 방향"),
                 description: L10n.text("화면에서 번역할 소스 언어와 결과 언어를 선택합니다."),
                 control: translationDirectionControl
+            ),
+            makePreferenceRow(
+                title: L10n.text("영어 문장도 번역"),
+                description: L10n.text("영어 중심 문장을 현재 목표 언어로 번역합니다. 원문 외 텍스트 보호가 켜져 있어도 적용하며, 코드 블록의 보호 정책은 유지합니다."),
+                control: translateEnglish
             ),
             makePreferenceRow(
                 title: L10n.text("원문 외 텍스트 보호"),
@@ -788,6 +796,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         translationDirectionControl.target = self
         translationDirectionControl.action = #selector(translationDirectionChanged)
         translationDirectionControl.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        translateEnglish.target = self
+        translateEnglish.action = #selector(englishTranslationChanged)
         protectNonSourceText.target = self
         protectNonSourceText.action = #selector(nonSourceTextProtectionChanged)
 
@@ -1363,6 +1373,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         direction.save()
         onTranslationDirectionChange?(direction)
     }
+
+    @objc private func englishTranslationChanged() { onEnglishTranslationChange?(translateEnglish.state == .on) }
 
     @objc private func nonSourceTextProtectionChanged() {
         onNonSourceTextProtectionChange?(protectNonSourceText.state == .on)

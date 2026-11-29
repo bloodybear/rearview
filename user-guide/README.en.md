@@ -148,6 +148,10 @@ The following tokens can be used in the filename pattern.
 
 `{yyyy}`, `{MM}`, `{dd}`, `{HH}`, `{mm}`, `{ss}`, `{counter}`
 
+### Translate English Sentences Too
+
+Off by default. Enable it under Settings → General → Language and Translation or use the `EN` toolbar button. English is translated into Korean for Japanese→Korean and into Japanese for Korean→Japanese. Eligible sentences contain at least 80% Latin letters, three Latin words, and 12 Latin letters. Japanese characters take priority. URLs, emails, mentions, numbers, and punctuation are ignored only when deciding eligibility; they are not removed from the source. English prose is translated regardless of Protect Non-Source Text; AX code block protection remains unchanged. An English translation language pack may be required on first use.
+
 ### Protect Non-Source Text
 
 When `Protect Non-Source Text` is enabled, English, the opposite language, and numbers outside the source language are excluded from translation and kept unchanged. As a result, the text is split and the translation context may be divided.

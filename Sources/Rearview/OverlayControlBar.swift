@@ -143,6 +143,7 @@ enum OverlayControlBarItemID: String, CaseIterable, Sendable {
     case extractionMode
     case translationDirection
     case protectNonSourceText
+    case translateEnglish
     case refreshMode
     case mouseEvents
     case pause
@@ -174,6 +175,7 @@ enum OverlayControlBarOverflowPresentation: Sendable {
     case extractionModeAction
     case translationDirectionAction
     case protectNonSourceTextAction
+    case translateEnglishAction
     case refreshModeMenu
     case pauseAction
     case translateAction
@@ -251,6 +253,9 @@ enum OverlayControlBarCatalog {
               width: OverlayControlBarMetrics.displayModeWidth,
               compactWidth: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .translationDirectionAction),
+        .init(id: .translateEnglish, group: .leading,
+              width: OverlayControlBarMetrics.iconControlWidth,
+              overflowPresentation: .translateEnglishAction),
         .init(id: .protectNonSourceText, group: .leading,
               width: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .protectNonSourceTextAction),
@@ -333,6 +338,7 @@ func overlayControlBarShortcutSource(
     case .displayMode: .toolbar(.displayMode)
     case .extractionMode: .toolbar(.extractionMode)
     case .translationDirection: .toolbar(.translationDirection)
+    case .translateEnglish: .toolbar(.translateEnglish)
     case .protectNonSourceText: .toolbar(.protectNonSourceText)
     case .refreshMode: .toolbar(.refreshMode)
     case .mouseEvents: .toolbar(.modeSpecificDisplayControl)
@@ -895,6 +901,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     var onExtractionModeToggle: (() -> Void)?
     @objc private func toggleExtractionMode() { onExtractionModeToggle?() }
     private let translationDirectionButton = OverlayControlBarButton()
+    private let englishButton = OverlayControlBarButton()
+    private var includesEnglish = EnglishTranslationPreference.load()
     private let protectNonSourceTextButton = OverlayControlBarButton()
     private let refreshModeButton = OverlayControlBarButton()
     private let pauseButton = OverlayControlBarButton()
@@ -954,6 +962,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     var currentDocking: OverlayControlBarDocking { docking }
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
+    var onEnglishTranslationToggle: (() -> Void)?
     var onNonSourceTextProtectionToggle: (() -> Void)?
     var onApplicationCaptureChange: ((CaptureApplication?) -> Void)?
     var onApplicationListRequest: (() -> Void)?
@@ -1129,6 +1138,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         translationDirectionButton.imagePosition = .imageLeading
         translationDirectionButton.imageHugsTitle = true
         translationDirectionButton.alignment = .center
+        configureButton(englishButton, symbol: "character", toolTip: L10n.text("영어 문장도 번역"),
+                        action: #selector(toggleEnglishTranslation))
+        englishButton.image = nil
+        englishButton.title = "EN"
+        englishButton.imagePosition = .noImage
         configureButton(
             protectNonSourceTextButton, symbol: "shield.lefthalf.filled",
             toolTip: L10n.text("원문 외 텍스트 보호 전환"),
@@ -1391,6 +1405,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         case .displayMode: displayModeButton
         case .extractionMode: extractionModeButton
         case .translationDirection: translationDirectionButton
+        case .translateEnglish: englishButton
         case .protectNonSourceText: protectNonSourceTextButton
         case .refreshMode: refreshModeButton
         case .pause: pauseButton
@@ -1851,7 +1866,19 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             action: .translationDirection
         ), for: translationDirectionButton)
         translationDirectionButton.setAccessibilityLabel(translationDirectionButton.toolTip ?? direction.title)
+        setIncludesEnglish(includesEnglish)
         applyCompactButtonPresentation()
+    }
+
+    func setIncludesEnglish(_ enabled: Bool) {
+        includesEnglish = enabled
+        englishButton.state = enabled ? .on : .off
+        englishButton.contentTintColor = enabled ? .controlAccentColor : .labelColor
+        let label = L10n.text("영어 문장도 번역")
+        setTooltip(toolbarShortcutToolTip(label + " · " + (translationDirection.targetLocale.languageCode?.identifier ?? ""),
+            action: .translateEnglish), for: englishButton)
+        englishButton.setAccessibilityLabel(label)
+        englishButton.setAccessibilityValue(enabled ? 1 : 0)
     }
 
     func setProtectsNonSourceText(_ enabled: Bool) {
@@ -2001,6 +2028,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         updateDisplayModePresentation()
         setExtractionMode(extractionMode)
         setTranslationDirection(translationDirection)
+        setIncludesEnglish(includesEnglish)
         setProtectsNonSourceText(protectsNonSourceText)
         updateRefreshPresentation()
         updatePausePresentation()
@@ -2140,6 +2168,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         updateDisplayModePresentation()
         setExtractionMode(extractionMode)
         setTranslationDirection(translationDirection)
+        setIncludesEnglish(includesEnglish)
         setProtectsNonSourceText(protectsNonSourceText)
         updateRefreshPresentation()
         updatePausePresentation()
@@ -2433,6 +2462,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onTranslationDirectionChange?(translationDirection.toggled)
     }
 
+    @objc private func toggleEnglishTranslation() { onEnglishTranslationToggle?() }
+
     @objc private func toggleNonSourceTextProtection() {
         onNonSourceTextProtectionToggle?()
     }
@@ -2581,6 +2612,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 L10n.format("번역 방향: %@", translationDirection.title), symbol: "arrow.left.arrow.right",
                 action: #selector(toggleTranslationDirection)
             )
+        case .translateEnglishAction:
+            let item = actionMenuItem(L10n.text("영어 문장도 번역"), symbol: "character",
+                                      action: #selector(toggleEnglishTranslation))
+            item.state = includesEnglish ? .on : .off
+            return item
         case .protectNonSourceTextAction:
             let item = actionMenuItem(
                 protectsNonSourceText
@@ -3040,7 +3076,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             "overlay control bar: tooltip panel must not animate when ordered"
         )
 
-        let wideWidth: CGFloat = 850
+        let wideWidth: CGFloat = 900
         setDebugFeaturesEnabled(true)
         panel?.setFrame(
             CGRect(x: 0, y: 0, width: wideWidth, height: OverlayControlBarMetrics.height),

@@ -1457,6 +1457,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
     func setExtractionMode(_ mode: TextExtractionMode) { controlBars.forEach { $0.setExtractionMode(mode) } }
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
+    var onEnglishTranslationChange: ((Bool) -> Void)?
     var onNonSourceTextProtectionChange: ((Bool) -> Void)?
     var onFollowSelectionSizeChange: ((Bool) -> Void)?
     var onApplicationCaptureChange: ((CaptureApplication?) -> Void)?
@@ -1634,6 +1635,9 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         controlBar.onExtractionModeToggle = { [weak self] in self?.onExtractionModeToggle?() }
         controlBar.onTranslationDirectionChange = { [weak self] direction in
             self?.translationDirectionDidChange(direction)
+        }
+        controlBar.onEnglishTranslationToggle = { [weak self] in
+            self?.onEnglishTranslationChange?(!EnglishTranslationPreference.load())
         }
         controlBar.onNonSourceTextProtectionToggle = { [weak self] in
             self?.nonSourceTextProtectionDidChange()
@@ -2710,6 +2714,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         setTranslationDirection(direction)
         onTranslationDirectionChange?(direction)
     }
+
+    func setIncludesEnglish(_ enabled: Bool) { controlBars.forEach { $0.setIncludesEnglish(enabled) } }
 
     func setProtectsNonSourceText(_ enabled: Bool) {
         controlBars.forEach { $0.setProtectsNonSourceText(enabled) }
