@@ -111,9 +111,10 @@ struct SettingsAndShortcutTests {
     @Test func toolbarShortcutDefaultsAndPresentation() {
         withTestDefaults { defaults in
             #expect(ToolbarShortcutAction.allCases.count == 30)
-            #expect(ToolbarHotKey.defaultValue(for: .protectNonSourceText).keyCode == UInt32(kVK_ANSI_4))
-            #expect(ToolbarHotKey.defaultValue(for: .refreshMode).keyCode == UInt32(kVK_ANSI_5))
-            #expect(ToolbarHotKey.defaultValue(for: .modeSpecificDisplayControl).keyCode == UInt32(kVK_ANSI_6))
+            #expect(ToolbarHotKey.defaultValue(for: .translateEnglish).keyCode == UInt32(kVK_ANSI_4))
+            #expect(ToolbarHotKey.defaultValue(for: .protectNonSourceText).keyCode == UInt32(kVK_ANSI_5))
+            #expect(ToolbarHotKey.defaultValue(for: .refreshMode).keyCode == UInt32(kVK_ANSI_6))
+            #expect(ToolbarHotKey.defaultValue(for: .modeSpecificDisplayControl).keyCode == UInt32(kVK_ANSI_7))
             #expect(ToolbarHotKey.defaultValue(for: .dockTop).keyCode == UInt32(kVK_UpArrow))
             #expect(ToolbarHotKey.defaultValue(for: .dockBottom).keyCode == UInt32(kVK_DownArrow))
             #expect(ToolbarHotKey.defaultValue(for: .dockLeft).keyCode == UInt32(kVK_LeftArrow))
@@ -515,7 +516,7 @@ struct SettingsAndShortcutTests {
             AppSettings.reset(to: defaults)
             let reset = OverlayPresentationSettings.load(from: defaults)
             #expect(reset.contentOpacity == 0.90)
-            #expect(reset.regionBorderOpacity == 0.96)
+            #expect(reset.regionBorderOpacity == 0.84)
             #expect(reset.inactiveRegionBorderOpacity == 0.30)
             #expect(reset.inactiveControlBarOpacity == 0.20)
             #expect(reset.activeControlBarOpacity == 0.75)

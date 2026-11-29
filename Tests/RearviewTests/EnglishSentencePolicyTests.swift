@@ -50,7 +50,7 @@ extension EnglishSentencePolicyTests {
         #expect(EnglishTranslationPreference.load(from:defaults))
         AppSettings.reset(to:defaults)
         #expect(!EnglishTranslationPreference.load(from:defaults))
-        #expect(!ToolbarHotKey.defaultValue(for:.translateEnglish).isEnabled)
+        #expect(ToolbarHotKey.defaultValue(for:.translateEnglish).isEnabled)
         for language in [AppDisplayLanguage.english,.japanese] {
             #expect(L10n.hasTranslation(for:"영어 문장도 번역",language:language))
             #expect(L10n.hasTranslation(for:"영어 중심 문장을 현재 목표 언어로 번역합니다. 원문 외 텍스트 보호가 켜져 있어도 적용하며, 코드 블록의 보호 정책은 유지합니다.",language:language))

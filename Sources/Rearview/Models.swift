@@ -73,11 +73,11 @@ enum AppDefaults {
         case .displayMode:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_2), modifiers: command, keyLabel: "2", isEnabled: true)
         case .translateEnglish:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_7), modifiers: command, keyLabel: "7", isEnabled: false)
-        case .protectNonSourceText:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_4), modifiers: command, keyLabel: "4", isEnabled: true)
+        case .protectNonSourceText:
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_5), modifiers: command, keyLabel: "5", isEnabled: true)
         case .modeSpecificDisplayControl:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_6), modifiers: command, keyLabel: "6", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_7), modifiers: command, keyLabel: "7", isEnabled: true)
         case .followSelectionSize:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_8), modifiers: command, keyLabel: "8", isEnabled: true)
         case .dockTop:
@@ -101,7 +101,7 @@ enum AppDefaults {
         case .translationDirection:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_3), modifiers: command, keyLabel: "3", isEnabled: true)
         case .refreshMode:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_5), modifiers: command, keyLabel: "5", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_6), modifiers: command, keyLabel: "6", isEnabled: true)
         case .overlayOriginalView:
             ToolbarHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(shiftKey), keyLabel: "Space", isEnabled: true)
         case .sessionControlSingleKey:
@@ -139,7 +139,7 @@ enum AppDefaults {
     static let overlayIgnoresMouseEvents = true
 
     // Selection Area > Area Border Opacity
-    static let regionBorderOpacity: CGFloat = 0.96
+    static let regionBorderOpacity: CGFloat = 0.84
     static let inactiveRegionBorderOpacity: CGFloat = 0.30
 
     // MARK: Capture and OCR

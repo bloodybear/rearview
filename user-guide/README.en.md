@@ -85,7 +85,7 @@ Use **Switch Mirror/Overlay Mode** (`⌘2`) on the toolbar to switch the display
 
 ### Adjust the Mirror Window
 
-- **Always on Top** (`⌘6`): Keeps the mirror window above other windows.
+- **Always on Top** (`⌘7`): Keeps the mirror window above other windows.
 - **Follow Selection Size** (`⌘8`): Resizes the mirror window when the selection size changes.
 - **Translation Background Opacity**: Adjusts how visible the translation background is in the mirror window.
 - **Zoom Out** (`⌘-`), **Actual Size** (`⌘0`), **Zoom In** (`⌘=`): Adjusts the mirror display scale.
@@ -95,7 +95,7 @@ Use **Switch Mirror/Overlay Mode** (`⌘2`) on the toolbar to switch the display
 
 - The opacity of the translation display area can be adjusted separately for active and inactive states.
 - The opacity of the toolbar can be adjusted separately for active and inactive states.
-- When **Ignore Mouse Events in Selection** (`⌘6`) is enabled, the overlay does not intercept mouse input and passes it to the app behind it. It is enabled by default.
+- When **Ignore Mouse Events in Selection** (`⌘7`) is enabled, the overlay does not intercept mouse input and passes it to the app behind it. It is enabled by default.
 
 ### Dock the Mirror Window
 
@@ -114,7 +114,7 @@ In Mirror mode, running the docking shortcut for the same direction again undock
 
 The default is **Automatic Refresh**. When a screen change is detected, the current selection is recognized and translated again.
 
-- Use **Switch Refresh Mode** (`⌘5`) on the toolbar to switch between automatic and manual refresh.
+- Use **Switch Refresh Mode** (`⌘6`) on the toolbar to switch between automatic and manual refresh.
 - In automatic refresh, use **Pause/Resume/Translate Now** (`Space`) to pause and resume translation.
 - In manual refresh, use **Pause/Resume/Translate Now** (`Space`) to translate the current area.
 - **Translate Now** (`⌘⌥1`) immediately captures and translates the current area.
@@ -220,9 +220,10 @@ Shortcuts can be changed in `Settings → Shortcuts`. The table below shows the 
 | **Toggle AX/OCR Mode** | `⌘1` |
 | **Switch Mirror/Overlay Mode** | `⌘2` |
 | **Switch Translation Direction** | `⌘3` |
-| **Toggle Non-Source Text Protection** | `⌘4` |
-| **Switch Automatic/Manual Refresh** | `⌘5` |
-| **Toggle Mode-Specific Display Action** | `⌘6` |
+| **Translate English Sentences Too** | `⌘4` |
+| **Toggle Non-Source Text Protection** | `⌘5` |
+| **Switch Automatic/Manual Refresh** | `⌘6` |
+| **Toggle Mode-Specific Display Action** | `⌘7` |
 | **Pause/Resume/Translate Now** | `Space` |
 
 ### Text and Images
@@ -295,7 +296,7 @@ If macOS displays a security warning, launch the app once, then allow it to run 
 
 ### The Overlay Blocks Clicks in the App Behind It
 
-Check that `Settings → Display → Overlay → Ignore Mouse Events in Selection` is enabled. You can also toggle it with **Toggle Mode-Specific Display Action** (`⌘6`) on the toolbar.
+Check that `Settings → Display → Overlay → Ignore Mouse Events in Selection` is enabled. You can also toggle it with **Toggle Mode-Specific Display Action** (`⌘7`) on the toolbar.
 
 ### The Translation Area Does Not Follow a Moved Target App
 
