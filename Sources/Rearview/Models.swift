@@ -133,7 +133,7 @@ enum AppDefaults {
     static let imageSaveFilenameTemplate = "{yyyy-MM-dd_HH-mm-ss}_{counter}"
 
     // Overlay
-    static let inactiveOverlayOpacity: CGFloat = 0.85
+    static let inactiveOverlayOpacity: CGFloat = 0.90
     static let inactiveControlBarOpacity: CGFloat = 0.20
     static let activeControlBarOpacity: CGFloat = 0.75
     static let overlayIgnoresMouseEvents = true
