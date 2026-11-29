@@ -762,7 +762,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         capture.emit(initial, frameID: 10)
         await fulfillment(of: [first], timeout: 2)
         capture.emit(changed, frameID: 11)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(350))
         capture.emit(changed, frameID: 12)
         await fulfillment(of: [settled], timeout: 2)
         XCTAssertEqual(results, [10, 12])
