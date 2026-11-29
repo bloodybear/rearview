@@ -514,7 +514,7 @@ struct SettingsAndShortcutTests {
             MirrorBackgroundOpacity.save(0.36, to: defaults)
             AppSettings.reset(to: defaults)
             let reset = OverlayPresentationSettings.load(from: defaults)
-            #expect(reset.contentOpacity == 0.85)
+            #expect(reset.contentOpacity == 0.90)
             #expect(reset.regionBorderOpacity == 0.96)
             #expect(reset.inactiveRegionBorderOpacity == 0.30)
             #expect(reset.inactiveControlBarOpacity == 0.20)
