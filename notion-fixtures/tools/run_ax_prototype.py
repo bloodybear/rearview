@@ -164,6 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('scenarios', nargs='*', help='Scenario IDs; omitted means the active user-selected suite')
     parser.add_argument('--collector', choices=['evaluation', 'rearview'], default='evaluation')
+    parser.add_argument('--ocr-provider', choices=['vision', 'yomi'], help='Process-only OCR choice for the Rearview collector; does not save preferences')
     parser.add_argument('--skip-translation', action='store_true')
     parser.add_argument('--export-diagnostics', action='store_true', help='Export a local diagnostic ZIP from the Rearview collector')
     parser.add_argument('--ax-newline-context', action='store_true')
@@ -189,6 +190,8 @@ def main():
         parser.error('Rearview collector supports production extraction only')
     if args.collector != 'rearview' and args.ax_translation_direction != 'ja-ko':
         parser.error('Translation direction override requires --collector rearview')
+    if args.ocr_provider and args.collector != 'rearview':
+        parser.error('--ocr-provider requires --collector rearview')
     cases = json.loads((root / 'ax-prototype-cases.json').read_text())
     active = json.loads((root / "ax-active-scenarios.json").read_text())["scenarios"]
     if args.all_defined or not args.group:
@@ -235,7 +238,7 @@ def main():
         return result
 
     def finish():
-        summary = {'selected': len(selected), 'lineMethod': 'native-paragraph-reverse-with-markers-local-reverse-single-node', 'collector': args.collector, 'skipTranslation': args.skip_translation, 'activation': args.activation, 'tinyTextFilterEnabled': not args.disable_1pt_filter, 'succeeded': sum(row['status'] == 'ok' for row in rows), 'results': rows}
+        summary = {'selected': len(selected), 'lineMethod': 'native-paragraph-reverse-with-markers-local-reverse-single-node', 'collector': args.collector, 'ocrProvider': args.ocr_provider or 'saved-default', 'skipTranslation': args.skip_translation, 'activation': args.activation, 'tinyTextFilterEnabled': not args.disable_1pt_filter, 'succeeded': sum(row['status'] == 'ok' for row in rows), 'results': rows}
         (batch / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2))
         if args.control_title_study:
             study = run([sys.executable, str(root / 'tools/summarize_ax_control_text.py'), str(batch)], 'summarize-control-title-text')
@@ -311,6 +314,8 @@ def main():
             if unexpected:
                 raise ValueError('재생 검증 실패: ' + json.dumps(unexpected, ensure_ascii=False))
             collector_arguments = (['--ax-measure-live-draw', '--export-diagnostics'] if args.ax_measure_live_draw and not args.export_diagnostics else ['--ax-measure-live-draw'] if args.ax_measure_live_draw else []) + (['--ax-visible-first'] if args.ax_visible_first else []) + (['--ax-disable-branch-pruning'] if args.ax_disable_branch_pruning else []) + (['--export-diagnostics'] if args.export_diagnostics and args.collector == 'rearview' else []) + (['--ax-newline-context'] if args.ax_newline_context else []) + (['--ax-newline-independent'] if args.ax_newline_independent else []) + (['--ax-repeat', str(args.ax_repeat)] if args.collector == 'rearview' else []) + (['--ax-collect-parent-values'] if args.ax_collect_parent_values else []) + [ '--root', str(root), '--run-id', result['runId'], '--activation', args.activation] + (['--ax-translation-direction', args.ax_translation_direction] + (['--skip-translation'] if args.skip_translation else []) if args.collector == 'rearview' else []) + (['--offscreen-study'] if args.offscreen_study else []) + (['--disable-1pt-filter'] if args.disable_1pt_filter else []) + (['--control-title-study'] if args.control_title_study else [])
+            if args.ocr_provider:
+                collector_arguments += ['-ocr.provider', args.ocr_provider]
             if args.collector == 'rearview':
                 collected = run_rearview_app(repo / 'dist/Rearview-dev.app', collector_arguments, run, f'{scenario}-collect', batch)
             else:

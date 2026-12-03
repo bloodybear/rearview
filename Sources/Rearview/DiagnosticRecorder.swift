@@ -222,6 +222,16 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     weak var recorder: DiagnosticRecorder?
     let id: UUID
     init(_ recorder:DiagnosticRecorder,id:UUID) { self.recorder=recorder;self.id=id }
+    func recordYomi(_ result: YomiOCRResult) {
+        let characters = (result.lines ?? []).reduce(0) { total, line in
+            total + line.Words.reduce(0) { $0 + $1.Chars.count }
+        }
+        let file = "ocr-yomi-native-\(UUID().uuidString).json"
+        recorder?.add(file, document:.init(result,estimatedBytes:4096+characters*128), to:id)
+        recorder?.event("ocr.yomi.native", frame:id, ["file":file,"coordinates":"input-logical-top-left",
+            "modelMS":String(result.model_ms),"readMS":String(result.read_ms)])
+    }
+    func recordEvent(_ name: String, fields: [String:String]) { recorder?.event(name, frame: id, fields) }
     func recordTiming(_ stage:String,started:UInt64,entered:UInt64,ended:UInt64) {
         recorder?.event(stage,frame:id,["queueSeconds":String(Double(entered-started)/1e9),"seconds":String(Double(ended-entered)/1e9),"startedNanoseconds":String(started),"endedNanoseconds":String(ended)])
     }

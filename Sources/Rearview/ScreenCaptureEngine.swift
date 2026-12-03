@@ -45,7 +45,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             requestRecovery(expectedStream: stream)
         }
     }
-    private var onFrame: (@Sendable (CGImage, UInt64, UInt64) -> Void)?
+    private var onFrame: (@Sendable (CGImage, UInt64, UInt64, Double) -> Void)?
+    private let scaleLock = NSLock()
+    private var requestedScale: Double = 1
     private var nextFrameID: UInt64 = 0
     private var captureTarget: CaptureTarget = .allContent
     private var currentDisplayID: CGDirectDisplayID?
@@ -53,7 +55,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     func start(displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget = .allContent, policy: CapturePolicy,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void) async throws {
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void) async throws {
         try await start(displayID: displayID, screenFrame: screenFrame,
             backingScale: backingScale, selection: selection, target: target,
             policy: policy, preparation: nil, onFrame: onFrame)
@@ -62,7 +64,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func start(displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
         preparation: CaptureStartPreparation?,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void) async throws {
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void) async throws {
         recovery.begin()
         try await operations.run { [self] in
             try await startSerial(displayID: displayID, screenFrame: screenFrame,
@@ -79,7 +81,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         target: CaptureTarget = .allContent,
         policy: CapturePolicy,
         preparation: CaptureStartPreparation? = nil,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void
     ) async throws {
         if screenObserver == nil {
             screenObserver = NotificationCenter.default.addObserver(
@@ -97,6 +99,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 throw TranslatorError.noDisplay
             }
             let filter = try makeFilter(content: content, display: display, target: target)
+            scaleLock.withLock { requestedScale = Double(backingScale) }
             let scale = backingScale
             let sourceRect = pixelAlignedCaptureRect(
                 selection: selection, screenFrame: screenFrame, backingScale: scale
@@ -181,6 +184,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         let sourceRect = pixelAlignedCaptureRect(
             selection: selection, screenFrame: screenFrame, backingScale: backingScale
         )
+        scaleLock.withLock { requestedScale = Double(backingScale) }
         configuration.sourceRect = sourceRect
         configuration.width = max(1, Int((sourceRect.width * backingScale).rounded()))
         configuration.height = max(1, Int((sourceRect.height * backingScale).rounded()))
@@ -210,15 +214,16 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         record(currentPolicy, target: target)
     }
 
-    func captureStill() async throws -> (CGImage, UInt64, UInt64)? {
+    func captureStill() async throws -> (CGImage, UInt64, UInt64, Double)? {
         try await operations.run { [self] in
             guard let activeFilter, let configuration else { return nil }
+            let captureScale = scaleLock.withLock { requestedScale }
             let image = try await SCScreenshotManager.captureImage(
                 contentFilter: activeFilter, configuration: configuration)
             return await withCheckedContinuation { continuation in
                 queue.async {
                     self.nextFrameID &+= 1
-                    continuation.resume(returning: (image, self.nextFrameID, DispatchTime.now().uptimeNanoseconds))
+                    continuation.resume(returning: (image, self.nextFrameID, DispatchTime.now().uptimeNanoseconds, captureScale))
                 }
             }
         }
@@ -284,7 +289,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         PerformanceProfiler.shared.end(conversion)
         onPerformanceFrame?(frameID,receivedAt,DispatchTime.now().uptimeNanoseconds)
-        onFrame?(cgImage, frameID, receivedAt)
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
+        let frameScale = (attachments?.first?[.scaleFactor] as? NSNumber)?.doubleValue
+        let scale = frameScale.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil } ?? scaleLock.withLock { requestedScale }
+        onFrame?(cgImage, frameID, receivedAt, scale)
     }
 
     private func requestRecovery(expectedStream: SCStream? = nil) {

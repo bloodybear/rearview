@@ -2,7 +2,7 @@
 import AppKit
 @preconcurrency import Translation
 
-/// Developer-only validation: real capture + Vision + installed production translation + native mirror.
+/// Developer-only validation: real capture + selected OCR + installed production translation + native mirror.
 @MainActor enum DiagnosticSmokeRunner {
     private final class Output:SessionOutputSink {
         var finished=false
@@ -43,11 +43,29 @@ import AppKit
             while !output.finished,ContinuousClock.now<deadline { try await Task.sleep(for:.milliseconds(25)) }
             c.setPaused(true)
             try await Task.sleep(for:.milliseconds(150)) // Let the submitted frame's actual AppKit draw finish.
+            // A 5K capture plus composition can exceed the recorder's 128 MiB
+            // payload budget. Export the actual live view directly without raising
+            // production retention limits or treating an event as an image artifact.
+            func nativeView(_ view:NSView) -> NativeTranslationMirrorView? {
+                if let native=view as? NativeTranslationMirrorView { return native }
+                return view.subviews.lazy.compactMap(nativeView).first
+            }
+            let directComposite=destination.deletingPathExtension().appendingPathExtension("composite.png")
+            var wroteDirectComposite=false
+            let rendered=NSApplication.shared.windows.lazy.filter(\.isVisible).compactMap {
+                $0.contentView.flatMap(nativeView)?.compositedImage()?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            }.first
+            if let rendered,
+               let png=NSBitmapImageRep(cgImage:rendered).representation(using:.png,properties:[:]) {
+                try FileManager.default.createDirectory(at:directComposite.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try png.write(to:directComposite,options:.atomic)
+                wroteDirectComposite=true
+            }
             let snapshot=c.diagnosticSnapshot()
             let manifest=try await Task.detached { try DiagnosticBundleWriter.write(snapshot,options:.init(),destination:destination) }.value
             _ = try await Task.detached { try DiagnosticBundleWriter.write(snapshot,options:.init(includesContent:false),destination:destination.deletingPathExtension().appendingPathExtension("content-free.zip")) }.value
             await c.stop();worker?.cancel();installed.cancel()
-            guard output.finished,manifest.frames.contains(where: { $0.files.contains("composite.png") }) else { throw CocoaError(.coderValueNotFound) }
+            guard output.finished,manifest.frames.contains(where: { $0.files.contains("composite.png") }) || wroteDirectComposite else { throw CocoaError(.coderValueNotFound) }
             print(destination.path);return 0
         } catch {
             if let coordinator { await coordinator.stop() }

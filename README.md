@@ -174,3 +174,26 @@ never reset the developer's actual permissions or stop their running app:
 ```sh
 python3 -m unittest discover -s Tests/ScriptTests -v
 ```
+
+### OCR engine
+
+Settings → OCR → OCR Engine selects Vision
+(default) or Yomi. Yomi uses the original CJK model with four Go line workers for
+all input sizes; the choice also applies to AX image OCR. Vision-specific settings
+are retained and hidden while Yomi is selected. Runtime Yomi errors are reported
+without silently switching engines.
+
+Capture, OCR and AX have separate settings pages. Each OCR engine remembers its
+minimum automatic interval and confidence filter independently. Vision retains
+existing preferences; Yomi starts at 500 ms and 0.10 and runs a single pass for
+automatic and manual requests. Vision retains its realtime/refinement workflow.
+Capture FPS, translation and display preferences remain shared; AX refresh uses
+its own interval. Reset All Settings resets both engines and selects Vision.
+
+Building Yomi requires Go 1.27+ (`GO=/path/to/go` is supported). The build also
+checks Homebrew, `/usr/local/go`, and `~/.local/share/rearview/toolchains/go`
+when Go is absent from PATH, including GUI rebuilds. Run
+`scripts/build_yomi.sh` after `swift build` for an unbundled debug executable.
+`scripts/package_app.sh` builds, embeds and signs the bridge automatically; users
+of the packaged app do not need Go or a model download. See
+[OCR integration and verification](tools/yomi-bridge/INTEGRATION.md).

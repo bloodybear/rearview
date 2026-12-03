@@ -27,13 +27,16 @@ func ocrScaledImage(_ image: CGImage, by scale: Float) -> CGImage {
 }
 
 enum OCRRecognitionPolicy {
-    static let minimumConfidenceKey = "ocr.filter.minimumConfidence"
+    static var minimumConfidenceKey: String { key(for: .load()) }
+    static func key(for provider: OCRProvider) -> String { provider == .vision ? "ocr.filter.minimumConfidence" : "ocr.yomi.minimumConfidence" }
+    @TaskLocal static var requestConfidence: Float?
     static let defaultMinimumConfidence = AppDefaults.ocrMinimumConfidence
     static let minimumConfidenceRange: ClosedRange<Float> = 0...1
 
     static var minimumConfidence: Float { load() }
 
-    static func load(from defaults: UserDefaults = .standard) -> Float {
+    static func load(from defaults: UserDefaults = .standard, provider: OCRProvider = .load()) -> Float {
+        let minimumConfidenceKey = key(for: provider)
         guard defaults.object(forKey: minimumConfidenceKey) != nil else {
             return defaultMinimumConfidence
         }
@@ -61,6 +64,9 @@ enum OCRRecognitionPolicy {
 }
 
 final class OCRService: @unchecked Sendable {
+    private let yomi: YomiOCR
+    init(yomi: YomiOCR = .shared) { self.yomi = yomi }
+
     private struct CandidateValue: Sendable {
         let text: String
         let confidence: Float
@@ -109,6 +115,21 @@ final class OCRService: @unchecked Sendable {
         settings: OCRSettings? = nil,
         direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool
     ) async throws -> RecognitionBatch {
+        return try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
+            includeRejectedAlternatives: includeRejectedAlternatives, settings: settings,
+            direction: direction, includesEnglish: includesEnglish, context: OCRRequestContext())
+    }
+
+    func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect? = nil,
+        includeRejectedAlternatives: Bool = false, settings: OCRSettings? = nil,
+        direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool = false,
+        context: OCRRequestContext) async throws -> RecognitionBatch {
+        try await OCRRecognitionPolicy.$requestConfidence.withValue(context.minimumConfidence) {
+        if context.provider == .yomi {
+            try Task.checkCancellation()
+            return try await recognizeYomi(image: image, roi: regionOfInterest, context: context,
+                direction: direction, includesEnglish: includesEnglish)
+        }
         let effectiveSettings = settings ?? OCRSettings.defaultProfile(for: mode)
         if effectiveSettings.engine == .document {
             if #available(macOS 26.0, *) {
@@ -126,6 +147,80 @@ final class OCRService: @unchecked Sendable {
             includeRejectedAlternatives: includeRejectedAlternatives,
             settings: effectiveSettings, direction: direction, includesEnglish: includesEnglish
         )
+        }
+    }
+
+    private func recognizeYomi(image: CGImage, roi: CGRect?, context: OCRRequestContext,
+                               direction: TranslationDirection, includesEnglish: Bool) async throws -> RecognitionBatch {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let crop = Self.yomiPixelCrop(roi, imageSize: bounds.size)
+        guard !crop.isNull, crop.width > 2, crop.height > 2, let pixels = image.cropping(to: crop) else {
+            return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish)
+        }
+        let diagnostic = DiagnosticTaskScope.context
+        let started = DispatchTime.now().uptimeNanoseconds
+        do {
+            let result = try await yomi.recognize(pixels, scale: context.captureScale)
+            await diagnostic?.recordYomi(result)
+            let width = Double(pixels.width)/context.captureScale, height = Double(pixels.height)/context.captureScale
+            func mapped(_ box: YomiOCRResult.Box) -> CGRect {
+                AXImageOCRProcessor.normalized(box.normalized(width: width, height: height),
+                    in: CGRect(x: crop.minX, y: bounds.height-crop.maxY, width: crop.width, height: crop.height), frameSize: bounds.size)
+            }
+            let observations = try (result.lines ?? []).map { line -> ParsedObservation in
+                let text = line.Words.map(\.Text).joined(separator: " ")
+                var fragments: [RecognizedTextFragment] = []
+                for (index, word) in line.Words.enumerated() {
+                    guard word.Text.unicodeScalars.count == word.Chars.count else {
+                        throw NSError(domain: "YomiOCR", code: 4, userInfo: [NSLocalizedDescriptionKey: "Yomi OCR 문자와 박스 개수가 다릅니다."])
+                    }
+                    if index > 0 {
+                        let before = mapped(line.Words[index-1].Box), after = mapped(word.Box)
+                        fragments.append(.init(text: " ", normalizedRect: CGRect(x: before.maxX, y: after.minY,
+                            width: max(0, after.minX-before.maxX), height: after.height)))
+                    }
+                    var scalar = 0
+                    for character in word.Text {
+                        let count = String(character).unicodeScalars.count
+                        let rect = word.Chars[scalar..<scalar+count].map(mapped).reduce(CGRect.null) { $0.union($1) }
+                        fragments.append(.init(text: String(character), normalizedRect: rect))
+                        scalar += count
+                    }
+                }
+                return ParsedObservation(normalizedRect: mapped(line.textBox), recognitionLanguages: [],
+                    candidates: [.init(text: text, confidence: line.Words.map(\.Confidence).min() ?? 0)],
+                    selectionGeometrySource: OCRSelectionGeometrySource(fragments: fragments))
+            }
+            try Task.checkCancellation()
+            await diagnostic?.recordEvent("ocr.yomi", fields: ["provider": "yomi", "model": YomiOCR.modelVersion,
+                "workers": "4", "scale": String(context.captureScale), "roi": String(describing: roi),
+                "modelMS": String(result.model_ms), "readMS": String(result.read_ms),
+                "seconds": String(Double(DispatchTime.now().uptimeNanoseconds-started)/1e9)])
+            return makeBatch(observations: observations, image: image, direction: direction, includesEnglish: includesEnglish)
+        } catch {
+            await diagnostic?.recordEvent("ocr.yomi.failed", fields: ["model": YomiOCR.modelVersion,
+                "errorDomain": (error as NSError).domain, "errorCode": String((error as NSError).code)])
+            throw error
+        }
+    }
+
+    static func yomiPixelCrop(_ roi: CGRect?, imageSize: CGSize) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        guard let roi else { return bounds }
+        guard roi.minX.isFinite, roi.minY.isFinite, roi.width.isFinite, roi.height.isFinite,
+              roi.width > 0, roi.height > 0 else { return .null }
+        let clipped = roi.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clipped.isNull else { return .null }
+        // Avoid expanding an exact pixel edge because normalized decimal arithmetic
+        // produced e.g. 199.99999999999997 instead of 200.
+        func snap(_ value: CGFloat) -> CGFloat {
+            abs(value-value.rounded()) < 1e-7 ? value.rounded() : value
+        }
+        let left = floor(snap(clipped.minX*imageSize.width))
+        let top = floor(snap((1-clipped.maxY)*imageSize.height))
+        let right = ceil(snap(clipped.maxX*imageSize.width))
+        let bottom = ceil(snap((1-clipped.minY)*imageSize.height))
+        return CGRect(x: left, y: top, width: right-left, height: bottom-top).intersection(bounds)
     }
 
     private func recognizeText(
@@ -133,6 +228,7 @@ final class OCRService: @unchecked Sendable {
         includeRejectedAlternatives: Bool, settings: OCRSettings,
         direction: TranslationDirection, includesEnglish: Bool
     ) async throws -> RecognitionBatch {
+        let minimumConfidence = OCRRecognitionPolicy.requestConfidence ?? OCRRecognitionPolicy.minimumConfidence
         let diagnostic = DiagnosticTaskScope.context
         let timing = OCRDiagnosticTiming()
         let result: RecognitionBatch
@@ -143,7 +239,7 @@ final class OCRService: @unchecked Sendable {
                     let preparedImage = ocrScaledImage(image, by: settings.imageScale)
                     guard preparedImage.width > 2, preparedImage.height > 2 else {
                         continuation.resume(returning: self.makeBatch(
-                            observations: [], image: image, direction: direction, includesEnglish: includesEnglish
+                            observations: [], image: image, direction: direction, includesEnglish: includesEnglish, minimumConfidence: minimumConfidence
                         ))
                         return
                     }
@@ -185,7 +281,7 @@ final class OCRService: @unchecked Sendable {
                         )
                     }
                     continuation.resume(returning: self.makeBatch(
-                        observations: parsed, image: image, direction: direction, includesEnglish: includesEnglish
+                        observations: parsed, image: image, direction: direction, includesEnglish: includesEnglish, minimumConfidence: minimumConfidence
                     ))
                 }
             }
@@ -244,13 +340,13 @@ final class OCRService: @unchecked Sendable {
 
     private func makeBatch(
         observations: [ParsedObservation], image: CGImage,
-        direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool = false
+        direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool = false, minimumConfidence override: Float? = nil
     ) -> RecognitionBatch {
         var lines: [RecognizedLine] = []
         var debugItems: [OCRDebugItem] = []
         var missingCandidateCount = 0
         var confidenceRejected: [RejectedCandidate] = []
-        let minimumConfidence = OCRRecognitionPolicy.minimumConfidence
+        let minimumConfidence = override ?? OCRRecognitionPolicy.requestConfidence ?? OCRRecognitionPolicy.minimumConfidence
         for observation in observations {
             let visionLanguages = observation.recognitionLanguages
             let languageIdentifiers = visionLanguages.compactMap {
@@ -335,6 +431,15 @@ final class OCRSelectionGeometrySource: @unchecked Sendable {
     private let fallbackRect: CGRect
     private let lock = NSLock()
     private var cached: [RecognizedTextFragment]?
+    private var usesNativeFragments = false
+
+    init(fragments: [RecognizedTextFragment]) {
+        text = fragments.map(\.text).joined()
+        fallbackRect = fragments.reduce(CGRect.null) { $0.union($1.normalizedRect) }
+        boundingBoxProvider = { _ in nil }
+        cached = fragments
+        usesNativeFragments = true
+    }
 
     init(candidate: VNRecognizedText, fallbackRect: CGRect) {
         text = candidate.string
@@ -361,6 +466,9 @@ final class OCRSelectionGeometrySource: @unchecked Sendable {
             CGRect(x:(crop.minX+rect.minX*crop.width)/frameSize.width,
                    y:(crop.minY+rect.minY*crop.height)/frameSize.height,
                    width:rect.width*crop.width/frameSize.width,height:rect.height*crop.height/frameSize.height)
+        }
+        if usesNativeFragments, let fragments = lock.withLock({ cached }) {
+            return OCRSelectionGeometrySource(fragments: fragments.map { .init(text: $0.text, normalizedRect: convert($0.normalizedRect)) })
         }
         return OCRSelectionGeometrySource(text:text,fallbackRect:convert(fallbackRect),provider: { [self] range in
             boundingBoxProvider(range).map(convert)

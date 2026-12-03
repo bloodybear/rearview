@@ -134,6 +134,8 @@ swift build -c "$BUILD_CONFIGURATION" --disable-sandbox \
   --security-path "$ROOT/.swiftpm-security" \
   "${FEATURE_BUILD_ARGUMENTS[@]}"
 
+"$ROOT/scripts/build_yomi.sh" "$ROOT/.build/yomi"
+
 /bin/rm -rf "$APP"
 /bin/mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 /bin/cp "$ROOT/.build/$BUILD_CONFIGURATION/Rearview" \
@@ -153,6 +155,12 @@ if [[ -z "$SPARKLE_FRAMEWORK" || ! -d "$SPARKLE_FRAMEWORK" ]]; then
   exit 1
 fi
 /bin/mkdir -p "$APP/Contents/Frameworks"
+/bin/cp "$ROOT/.build/yomi/librearview_yomi.dylib" "$APP/Contents/Frameworks/"
+/usr/bin/codesign --force --sign "$SIGNING_IDENTITY" "$APP/Contents/Frameworks/librearview_yomi.dylib"
+/bin/mkdir -p "$APP/Contents/Resources/Licenses"
+/bin/cp "$ROOT/tools/yomi-bridge/LICENSE-Yomi" "$APP/Contents/Resources/Licenses/Yomi.txt"
+/bin/cp "$ROOT/tools/yomi-bridge/LICENSE-Go" "$APP/Contents/Resources/Licenses/Go.txt"
+/bin/cp "$ROOT/.build/yomi/yomi-build.json" "$APP/Contents/Resources/yomi-build.json"
 /usr/bin/ditto "$SPARKLE_FRAMEWORK" "$APP/Contents/Frameworks/Sparkle.framework"
 /usr/bin/install_name_tool -add_rpath '@loader_path/../Frameworks' \
   "$APP/Contents/MacOS/Rearview"

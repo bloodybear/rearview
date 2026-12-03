@@ -10,13 +10,13 @@ protocol SessionCaptureProvider: AnyObject, Sendable {
     func start(
         displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void
     ) async throws
     func start(
         displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
         preparation: CaptureStartPreparation?,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void
     ) async throws
     func update(policy: CapturePolicy) async throws
     func updateRegion(
@@ -25,7 +25,7 @@ protocol SessionCaptureProvider: AnyObject, Sendable {
     ) async throws
     func updateTarget(displayID: CGDirectDisplayID, target: CaptureTarget) async throws
     func stop() async
-    func captureStill() async throws -> (CGImage, UInt64, UInt64)?
+    func captureStill() async throws -> (CGImage, UInt64, UInt64, Double)?
 }
 
 // Immutable ScreenCaptureKit discovery snapshot, owned by a single startup request.
@@ -38,14 +38,14 @@ extension SessionCaptureProvider {
         displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
         preparation: CaptureStartPreparation?,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void
     ) async throws {
         try await start(displayID: displayID, screenFrame: screenFrame,
             backingScale: backingScale, selection: selection, target: target,
             policy: policy, onFrame: onFrame)
     }
 
-    func captureStill() async throws -> (CGImage, UInt64, UInt64)? { nil }
+    func captureStill() async throws -> (CGImage, UInt64, UInt64, Double)? { nil }
 }
 
 @MainActor
@@ -66,6 +66,9 @@ extension SessionTargetResolver {
 protocol SessionOCRProvider: AnyObject, Sendable {
     func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
         includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
+        includesEnglish: Bool, context: OCRRequestContext) async throws -> OCRService.RecognitionBatch
+    func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
+        includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
         includesEnglish: Bool) async throws -> OCRService.RecognitionBatch
     func recognize(
         image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
@@ -75,6 +78,14 @@ protocol SessionOCRProvider: AnyObject, Sendable {
 }
 
 extension SessionOCRProvider {
+    func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
+        includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
+        includesEnglish: Bool, context: OCRRequestContext) async throws -> OCRService.RecognitionBatch {
+        try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
+            includeRejectedAlternatives: includeRejectedAlternatives, settings: settings,
+            direction: direction, includesEnglish: includesEnglish)
+    }
+
     func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
         includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
         includesEnglish: Bool) async throws -> OCRService.RecognitionBatch {
@@ -146,6 +157,7 @@ final class SessionCoordinator {
         let image: CGImage
         let id: UInt64
         let receivedAt: UInt64
+        let captureScale: Double
     }
 
     private struct TranslationResult: Sendable {
@@ -405,7 +417,10 @@ final class SessionCoordinator {
     private var mirrorFollowsSelectionSize = MirrorFollowsSelectionSize.load()
     private var targetApplicationTracking = TargetApplicationTracking.load()
     private var capturePolicy = CapturePolicy.load()
-    private var refinementOCRPolicy = RefinementOCRPolicy.load()
+    private var refinementOCRPolicy: RefinementOCRPolicy {
+        OCRProvider.load() == .vision ? visionRefinementOCRPolicy : RefinementOCRPolicy(automaticStrategy: .realtimeImmediately, manualStrategy: .realtimeImmediately)
+    }
+    private var visionRefinementOCRPolicy = RefinementOCRPolicy.load()
     private var ocrSettings: [OCRMode: OCRSettings] = [
         .realtime: OCRSettings.load(mode: .realtime),
         .refinement: OCRSettings.load(mode: .refinement)
@@ -947,6 +962,7 @@ final class SessionCoordinator {
                     let settings = self.ocrSettings[.realtime] ?? OCRSettings.defaultProfile(for:.realtime)
                     let direction = self.translationDirection
                     let processor = self.imageOCRProcessor, ocr = self.ocr, broker = self.broker
+                    let ocrContext = OCRRequestContext(captureScale: frame.captureScale)
                     let (events, continuation) = AsyncThrowingStream<AXWorkResult, Error>.makeStream()
                     guard let capturedFrame = self.latestAXFrame else { return }
                     let rendering = AXLineRendering.Session(diagnostic:diagnosticContext)
@@ -958,7 +974,7 @@ final class SessionCoordinator {
                                     if !imageJobs.isEmpty {
                                         group.addTask {
                                             _ = try await DiagnosticTaskScope.$context.withValue(diagnosticContext) { try await processor.process(snapshot:result,image:frame.image,
-                                                selection:request.selectionRegion,ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:englishEnabled,protectsNonSourceText:requestProtection,
+                                                selection:request.selectionRegion,ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:englishEnabled,protectsNonSourceText:requestProtection,context:ocrContext,
                                                 onCompletion: { continuation.yield(.images($0)) }) }
                                         }
                                     }
@@ -1265,10 +1281,10 @@ final class SessionCoordinator {
             displayID: displayID, screenFrame: screen.frame,
             backingScale: screen.backingScaleFactor, selection: selection,
             target: captureTarget, policy: capturePolicy, preparation: preparation
-        ) { [weak self] image, frameID, receivedAt in
+        ) { [weak self] image, frameID, receivedAt, captureScale in
             Task { @MainActor [weak self] in
                 guard let self, self.captureEpoch == epoch, self.captureStreamID == streamID else { return }
-                self.receive(image, frameID: frameID, receivedAt: receivedAt)
+                self.receive(image, frameID: frameID, receivedAt: receivedAt, captureScale: captureScale)
             }
         }
     }
@@ -1595,6 +1611,19 @@ final class SessionCoordinator {
         }
     }
 
+    func ocrProviderChanged() {
+        capturePolicy = CapturePolicy.load()
+        let captured = latestCapturedFrame
+        invalidateCapturedContent()
+        // Keep capture pixels (not OCR results) so a static paused session can
+        // apply the selected provider on resume without waiting for a new frame.
+        latestCapturedFrame = captured
+        if let captured, acceptingFrames, !paused, !modeTransitionInProgress {
+            if usesAXExtraction { scheduleAX(captured, origin: .userAction) }
+            else { scheduleOCR(captured, mode: .realtime, roi: nil) }
+        }
+    }
+
     func setOCRSettings(_ settings: OCRSettings, mode: OCRMode) {
         guard ocrSettings[mode] != settings else { return }
         ocrSettings[mode] = settings
@@ -1609,7 +1638,7 @@ final class SessionCoordinator {
     }
 
     func setRefinementOCRPolicy(_ policy: RefinementOCRPolicy) {
-        refinementOCRPolicy = policy
+        visionRefinementOCRPolicy = policy
         policy.save()
         delayedRefinementTask?.cancel()
         delayedRefinementTask = nil
@@ -2641,14 +2670,14 @@ final class SessionCoordinator {
         )
     }
 
-    private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64) {
+    private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64, captureScale: Double) {
         updateWorkspaceVisibility()
         guard acceptingFrames, !captureSuspended, selectionSuspension == nil else { return }
         if startupTiming?.firstFrameAt == nil {
             startupTiming?.firstFrameAt = DispatchTime.now().uptimeNanoseconds
             diagnostics.event("session.firstFrame")
         }
-        let received = FrameEnvelope(image: image, id: frameID, receivedAt: receivedAt)
+        let received = FrameEnvelope(image: image, id: frameID, receivedAt: receivedAt, captureScale: captureScale)
         latestCapturedFrame = received
         diagnostics.event("capture.received", ["frameID":String(frameID),"receivedAt":String(receivedAt),"width":String(image.width),"height":String(image.height)])
         if diagnostics.current == nil { _ = diagnostics.startFrame(image:image,frameID:frameID,receivedAt:receivedAt,generation:generation,revision:contentRevision,task:ocrTaskSequence,mode:usesAXExtraction ? "ax":"ocr") }
@@ -2679,7 +2708,7 @@ final class SessionCoordinator {
         processingFrames = false
         if let frame = latestFrame, generation == activeGeneration {
             latestFrame = nil
-            receive(frame.image, frameID: frame.id, receivedAt: frame.receivedAt)
+            receive(frame.image, frameID: frame.id, receivedAt: frame.receivedAt, captureScale: frame.captureScale)
         }
     }
 
@@ -2711,8 +2740,8 @@ final class SessionCoordinator {
             var frame = self.latestCapturedFrame
             if let previous = frame, previous.receivedAt < self.axSettleFrameTime {
                 do {
-                    if let (image, id, receivedAt) = try await self.capture.captureStill() {
-                        frame = FrameEnvelope(image: image, id: id, receivedAt: receivedAt)
+                    if let (image, id, receivedAt, captureScale) = try await self.capture.captureStill() {
+                        frame = FrameEnvelope(image: image, id: id, receivedAt: receivedAt, captureScale: captureScale)
                     } else { frame = nil }
                 } catch { frame = nil }
             }
@@ -2892,6 +2921,7 @@ final class SessionCoordinator {
     private func scheduleRefinementAfterDelay(
         _ frame: FrameEnvelope, generation activeGeneration: Int, revision activeRevision: Int
     ) {
+        guard OCRProvider.load() == .vision else { return }
         delayedRefinementTask?.cancel()
         let policy = refinementOCRPolicy
         delayedRefinementTask = Task { [weak self] in
@@ -2984,11 +3014,16 @@ final class SessionCoordinator {
         )
         do {
             let settings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
+            let context = OCRRequestContext(captureScale: frame.captureScale)
+            diagnostics.mark("ocr.request", id:diagnosticID, ["provider":context.provider.rawValue,
+                "model":context.provider == .yomi ? YomiOCR.modelVersion : "vision",
+                "scale":String(context.captureScale),"roi":String(describing:roi)])
             let batch = try await DiagnosticTaskScope.$context.withValue(diagnosticID.map { DiagnosticFrameContext(diagnostics,id:$0) }) {
                 try await ocr.recognize(
                     image: frame.image, mode: mode, regionOfInterest: roi,
                     includeRejectedAlternatives: benchmarkDiagnostics && purpose == .initialComparison,
-                    settings: settings, direction: translationDirection, includesEnglish: includesEnglish
+                    settings: settings, direction: translationDirection, includesEnglish: includesEnglish,
+                    context: context
                 )
             }
             recordOCRDiagnostic(batch,mode:mode,roi:roi,purpose:purpose,id:diagnosticID,seconds:Double(DispatchTime.now().uptimeNanoseconds-diagnosticStart)/1e9)

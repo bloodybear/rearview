@@ -46,6 +46,10 @@ if CommandLine.arguments.contains("--unregister-login-item") {
     exit(EXIT_FAILURE)
 }
 
+if CommandLine.arguments.contains("--verify-yomi") || CommandLine.arguments.contains("--verify-vision") {
+    runAsyncCommand { await YomiIntegrationRunner.run() }
+}
+
 if CommandLine.arguments.contains("--self-test") {
     runAsyncCommand { await SelfTest.run(); return EXIT_SUCCESS }
 }

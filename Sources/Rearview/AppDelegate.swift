@@ -1100,6 +1100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onCapturePolicyChange = { [weak self] policy in
                 Task { await self?.coordinator.setCapturePolicy(policy) }
             }
+            controller.onOCRProviderChange = { [weak self] _ in
+                self?.coordinator.ocrProviderChanged()
+            }
             controller.onOCRSettingsChange = { [weak self] mode, settings in
                 self?.coordinator.setOCRSettings(settings, mode: mode)
             }
@@ -1197,6 +1200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
         Task { await coordinator.setMirrorUpdateStyle(mirrorUpdateStyle) }
         Task { await coordinator.setCapturePolicy(CapturePolicy.load()) }
+        coordinator.ocrProviderChanged()
         coordinator.setRefinementOCRPolicy(RefinementOCRPolicy.load())
         for mode in [OCRMode.realtime, .refinement] {
             coordinator.setOCRSettings(OCRSettings.load(mode: mode), mode: mode)

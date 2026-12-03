@@ -99,6 +99,12 @@ enum L10n {
     // Korean source strings remain the stable lookup keys. Tabs separate
     // Korean, English, and Japanese so all three catalogs stay in lockstep.
     private static let catalog = """
+선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다.	Minimum interval for automatic OCR with this engine. Does not apply to AX refresh or manual runs. Range: 100–2000 ms.	選択したエンジンの自動OCR開始間隔です。AX更新と手動実行には適用しません。範囲は100～2000msです。
+단축키, 표시 방식, 캡처, 모든 OCR 엔진 및 업데이트 설정을 기본값으로 되돌립니다. macOS 시스템 권한은 변경하지 않습니다.	Reset shortcuts, display, capture, all OCR engines and update settings. macOS permissions are unchanged.	ショートカット、表示、キャプチャ、すべてのOCRエンジン、更新設定を初期化します。macOSの権限は変更しません。
+OCR 엔진	OCR Engine	OCRエンジン
+아래 설정은 Vision에 저장됩니다.	These settings are saved for Vision.	以下の設定はVision用に保存されます。
+아래 설정은 Yomi에 저장됩니다. CJK · Worker 4 · 단일 인식	These settings are saved for Yomi. CJK · 4 workers · Single pass	以下の設定はYomi用に保存されます。CJK · 4ワーカー · 単一認識
+인식에 사용할 OCR 엔진을 선택합니다.	Choose the engine used for OCR.	文字認識に使用するOCRエンジンを選択します。
 화면 번역	Screen Translation	画面翻訳
 미러 도킹	Mirror Docking	ミラードッキング
 미러 도킹: %@	Mirror docking: %@	ミラードッキング：%@

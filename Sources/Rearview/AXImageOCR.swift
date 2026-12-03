@@ -7,6 +7,9 @@ struct AXImageOCRDiagnostic: Codable, Sendable {
     let box: CGRect
     let pixelBox: CGRect
     var status: String
+    var ocrProvider: String?
+    var modelVersion: String?
+    var captureScale: Double?
     var cacheHit = false
     var startedSeconds = 0.0
     var completedSeconds = 0.0
@@ -71,12 +74,12 @@ struct AXImageOCRResult: Sendable {
             if !waiters.isEmpty { active += 1; waiters.removeFirst().1.resume() }
         }
         func recognize(pixels:CGImage,ocr:any SessionOCRProvider,settings:OCRSettings,
-                       direction:TranslationDirection, includesEnglish:Bool) async throws -> OCRService.RecognitionBatch {
+                       direction:TranslationDirection, includesEnglish:Bool, context:OCRRequestContext) async throws -> OCRService.RecognitionBatch {
             try await acquire()
             defer { release() }
             try Task.checkCancellation()
             return try await ocr.recognize(image:pixels,mode:.realtime,regionOfInterest:nil,
-                includeRejectedAlternatives:false,settings:settings,direction:direction,includesEnglish:includesEnglish)
+                includeRejectedAlternatives:false,settings:settings,direction:direction,includesEnglish:includesEnglish,context:context)
         }
     }
 
@@ -115,7 +118,7 @@ struct AXImageOCRResult: Sendable {
         }
         func cancel() { tasks.values.forEach { $0.cancel() } }
         func recognize(key:String?, pixels:CGImage, ocr:any SessionOCRProvider,
-                       settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool) async throws -> (OCRService.RecognitionBatch,Bool) {
+                       settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool, context:OCRRequestContext) async throws -> (OCRService.RecognitionBatch,Bool) {
             try Task.checkCancellation()
             if let key, let value = completed[key] { retained[key] = value; return (value,true) }
             if let key, let task = tasks[key] {
@@ -128,7 +131,7 @@ struct AXImageOCRResult: Sendable {
             defer { active -= 1 }
             let task = Task {
                 try Task.checkCancellation()
-                return try await permits.recognize(pixels:pixels,ocr:ocr,settings:settings,direction:direction,includesEnglish:includesEnglish)
+                return try await permits.recognize(pixels:pixels,ocr:ocr,settings:settings,direction:direction,includesEnglish:includesEnglish,context:context)
             }
             // A missing digest is deliberately never shared.
             let identity = key ?? UUID().uuidString
@@ -170,7 +173,7 @@ struct AXImageOCRResult: Sendable {
     func process(snapshot: AXExtractionSnapshot, image: CGImage, selection: CGRect,
                  ocr: any SessionOCRProvider, broker: any SessionTranslationProvider,
                  settings: OCRSettings, direction: TranslationDirection, includesEnglish: Bool = false,
-                 protectsNonSourceText: Bool = TranslationTextProtection.load(),
+                 protectsNonSourceText: Bool = TranslationTextProtection.load(), context: OCRRequestContext = .init(),
                  onCompletion: @escaping @MainActor @Sendable (Completion) -> Void = { _ in }) async throws -> AXImageOCRResult {
         let activeEpoch = epoch
         let jobs = Self.jobs(snapshot:snapshot,image:image,selection:selection)
@@ -183,7 +186,7 @@ struct AXImageOCRResult: Sendable {
             func submit(_ job:Job) {
                 group.addTask {
                     try await self.process(job:job,image:image,store:store,activeEpoch:activeEpoch,
-                        ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,started:started)
+                        ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,context:context,started:started)
                 }
             }
             while next < min(concurrency,jobs.count) { submit(jobs[next]); next += 1 }
@@ -204,7 +207,7 @@ struct AXImageOCRResult: Sendable {
 
     private func process(job:Job, image:CGImage, store:RecognitionStore, activeEpoch:Int,
                          ocr:any SessionOCRProvider, broker:any SessionTranslationProvider,
-                         settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool, protectsNonSourceText:Bool, started:ContinuousClock.Instant) async throws -> Completion {
+                         settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool, protectsNonSourceText:Bool, context:OCRRequestContext, started:ContinuousClock.Instant) async throws -> Completion {
         try Task.checkCancellation()
         guard activeEpoch == epoch else { throw CancellationError() }
         let crop = job.crop
@@ -215,17 +218,20 @@ struct AXImageOCRResult: Sendable {
         }
         var result = AXImageOCRResult()
         var diagnostic = AXImageOCRDiagnostic(node:job.node,box:job.box,pixelBox:bottomBox,status:"complete")
+        diagnostic.ocrProvider = context.provider.rawValue
+        diagnostic.modelVersion = context.provider == .yomi ? YomiOCR.modelVersion : nil
+        diagnostic.captureScale = context.captureScale
         func elapsed() -> Double {
             let d = (ContinuousClock.now-started).components
             return Double(d.seconds) + Double(d.attoseconds)/1e18
         }
         diagnostic.startedSeconds = elapsed()
         do {
-            let key = await Self.digest(pixels).map { "\($0):\(settings):\(direction):\(OCRRecognitionPolicy.minimumConfidence):\(includesEnglish)" }
+            let key = await Self.digest(pixels).map { "\($0):\(context.cacheIdentity):\(settings):\(direction):\(context.minimumConfidence):\(includesEnglish)" }
             try Task.checkCancellation()
             guard activeEpoch == epoch else { throw CancellationError() }
             let started = Date()
-            let (batch, hit) = try await store.recognize(key:key,pixels:pixels,ocr:ocr,settings:settings,direction:direction,includesEnglish:includesEnglish)
+            let (batch, hit) = try await store.recognize(key:key,pixels:pixels,ocr:ocr,settings:settings,direction:direction,includesEnglish:includesEnglish,context:context)
             diagnostic.cacheHit = hit
             diagnostic.ocrSeconds = Date().timeIntervalSince(started)
             try Task.checkCancellation()

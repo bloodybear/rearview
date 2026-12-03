@@ -48,7 +48,7 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     var stopGate: TestGate?
     var startError: Error?
     let stillImage: CGImage?
-    private var onFrame: (@Sendable (CGImage, UInt64, UInt64) -> Void)?
+    private var onFrame: (@Sendable (CGImage, UInt64, UInt64, Double) -> Void)?
 
     init(startError: Error? = nil, stillImage: CGImage? = nil) {
         self.startError = startError
@@ -58,7 +58,7 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     func start(
         displayID: CGDirectDisplayID, screenFrame: CGRect, backingScale: CGFloat,
         selection: CGRect, target: CaptureTarget, policy: CapturePolicy,
-        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64) -> Void
+        onFrame: @escaping @Sendable (CGImage, UInt64, UInt64, Double) -> Void
     ) async throws {
         startCount += 1
         if let startGate { await startGate.wait() }
@@ -83,12 +83,12 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
         onFrame = nil
     }
 
-    func captureStill() async throws -> (CGImage, UInt64, UInt64)? {
-        stillImage.map { ($0, 100, DispatchTime.now().uptimeNanoseconds) }
+    func captureStill() async throws -> (CGImage, UInt64, UInt64, Double)? {
+        stillImage.map { ($0, 100, DispatchTime.now().uptimeNanoseconds, 2) }
     }
 
     func emit(_ image: CGImage, frameID: UInt64, receivedAt: UInt64 = DispatchTime.now().uptimeNanoseconds) {
-        onFrame?(image, frameID, receivedAt)
+        onFrame?(image, frameID, receivedAt, 2)
     }
 }
 
@@ -115,6 +115,16 @@ private final class TestOCRProvider: SessionOCRProvider, @unchecked Sendable {
     let batch: OCRService.RecognitionBatch
     let gate: TestGate?
     let gatedWidth: Int?
+    private let contextLock = NSLock()
+    private var recordedContexts: [OCRRequestContext] = []
+    var contexts: [OCRRequestContext] { contextLock.withLock { recordedContexts } }
+    func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
+        includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
+        includesEnglish: Bool, context: OCRRequestContext) async throws -> OCRService.RecognitionBatch {
+        contextLock.withLock { recordedContexts.append(context) }
+        return try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
+            includeRejectedAlternatives: includeRejectedAlternatives, settings: settings, direction: direction)
+    }
 
     init(batch: OCRService.RecognitionBatch, gate: TestGate? = nil, gatedWidth: Int? = nil) {
         self.batch = batch
@@ -1289,6 +1299,84 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
         XCTAssertEqual(output.frames.last?.frameID, 6)
         XCTAssertEqual(translator.calls, ["設定"])
+    }
+
+    func testPausedEngineSwitchReprocessesRetainedFrameOnResume() async throws {
+        let previous = UserDefaults.standard.object(forKey: OCRProvider.defaultsKey)
+        defer { UserDefaults.standard.set(previous, forKey: OCRProvider.defaultsKey) }
+        OCRProvider.vision.save()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let translator = TestTranslationProvider(translations: ["設定": "설정"])
+        let coordinator = try await makeCoordinator(capture: capture, ocr: ocr, translator: translator, output: output)
+        coordinator.setPaused(true)
+        capture.emit(makeImage(gray:80), frameID:43)
+        for _ in 0..<100 {
+            if coordinator.diagnosticSnapshot().events.contains(where: { $0.name == "capture.received" && $0.fields["frameID"] == "43" }) { break }
+            await Task.yield()
+        }
+        XCTAssertTrue(coordinator.diagnosticSnapshot().events.contains { $0.name == "capture.received" && $0.fields["frameID"] == "43" })
+        OCRProvider.yomi.save()
+        coordinator.ocrProviderChanged()
+        XCTAssertTrue(ocr.contexts.isEmpty)
+        let displayed = expectation(description: "retained paused frame uses new provider on resume")
+        output.onDisplay = { _ in displayed.fulfill() }
+        coordinator.setPaused(false)
+        await fulfillment(of:[displayed],timeout:2)
+        XCTAssertEqual(ocr.contexts.last?.provider,.yomi)
+        await coordinator.stop()
+    }
+
+    func testYomiIgnoresVisionRefinementAndRunsManualOnce() async throws {
+        let keys = [OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
+                    RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
+                    RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey]
+        let defaults = UserDefaults.standard
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        OCRProvider.yomi.save()
+        RefinementOCRPolicy(automaticStrategy: .realtimeThenRefinement,
+            manualStrategy: .realtimeThenRefinement, alwaysRun: true, delayMilliseconds: 20).save()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let coordinator = try await makeCoordinator(capture: capture, ocr: ocr,
+            translator: TestTranslationProvider(translations: ["設定": "설정"]), output: output)
+        capture.emit(makeImage(gray: 80), frameID: 99)
+        try await waitFor { output.frames.count == 1 }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(ocr.contexts.count, 1)
+        coordinator.translateImmediately()
+        try await waitFor { ocr.contexts.count == 2 }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(ocr.contexts.count, 2)
+        XCTAssertTrue(ocr.contexts.allSatisfy { $0.provider == .yomi })
+        XCTAssertEqual(RefinementOCRPolicy.load().automaticStrategy, .realtimeThenRefinement)
+        await coordinator.stop()
+    }
+
+    func testEngineSwitchDiscardsOldResultAndPassesFrameScale() async throws {
+        let previous = UserDefaults.standard.object(forKey: OCRProvider.defaultsKey)
+        defer { UserDefaults.standard.set(previous, forKey: OCRProvider.defaultsKey) }
+        OCRProvider.vision.save()
+        let gate = TestGate()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]), gate: gate)
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let translator = TestTranslationProvider(translations: ["設定": "설정"])
+        let coordinator = try await makeCoordinator(capture: capture, ocr: ocr, translator: translator, output: output)
+        let displayed = expectation(description: "selected engine result displayed")
+        output.onDisplay = { _ in displayed.fulfill() }
+        capture.emit(makeImage(gray: 80), frameID: 42)
+        await gate.waitUntilStarted()
+        XCTAssertEqual(ocr.contexts.first?.provider, .vision)
+        XCTAssertEqual(ocr.contexts.first?.captureScale, 2)
+        OCRProvider.yomi.save()
+        coordinator.ocrProviderChanged()
+        await gate.release()
+        await fulfillment(of: [displayed], timeout: 3)
+        XCTAssertEqual(ocr.contexts.last?.provider, .yomi)
+        XCTAssertEqual(output.frames.count, 1)
+        XCTAssertEqual(translator.calls, ["設定"])
+        await coordinator.stop()
     }
 
     func testStoppedGenerationDiscardsLateOCRResult() async throws {

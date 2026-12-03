@@ -257,10 +257,10 @@ enum AppSettings {
         "toolbarShortcut.pause.keyCode", "toolbarShortcut.pause.modifiers",
         "toolbarShortcut.pause.label", "toolbarShortcut.pause.enabled",
         AppDefaults.axScrollPreviewKey, AppDefaults.axScrollCoordinateCorrectionKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, CapturePolicy.axScrollMethodKey,
-        OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
+        "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
-        OCRRecognitionLanguageChoice.defaultsKey,
+        "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
     ] + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
@@ -1347,6 +1347,24 @@ enum AXScrollMethod: String, CaseIterable, Sendable {
     }
 }
 
+struct OCRProviderSettings: Equatable, Sendable {
+    let minimumIntervalMilliseconds: Int
+    let minimumConfidence: Float
+    static func intervalKey(for provider: OCRProvider) -> String {
+        provider == .vision ? "realtimeOCRIntervalMilliseconds" : "ocr.yomi.minimumIntervalMilliseconds"
+    }
+    static func load(provider: OCRProvider, from defaults: UserDefaults = .standard) -> Self {
+        let key = intervalKey(for: provider)
+        let interval = defaults.object(forKey: key) == nil ? 500 : defaults.integer(forKey: key)
+        return Self(minimumIntervalMilliseconds: min(2000, max(100, interval)),
+                    minimumConfidence: OCRRecognitionPolicy.load(from: defaults, provider: provider))
+    }
+    func save(provider: OCRProvider, to defaults: UserDefaults = .standard) {
+        defaults.set(min(2000, max(100, minimumIntervalMilliseconds)), forKey: Self.intervalKey(for: provider))
+        defaults.set(OCRRecognitionPolicy.clamp(minimumConfidence), forKey: OCRRecognitionPolicy.key(for: provider))
+    }
+}
+
 struct CapturePolicy: Equatable, Sendable {
     static let targetFPSKey = "captureTargetFPS"
     static let realtimeOCRIntervalMillisecondsKey = "realtimeOCRIntervalMilliseconds"
@@ -1388,8 +1406,9 @@ struct CapturePolicy: Equatable, Sendable {
         .milliseconds(Int64(usesAX ? axRefreshIntervalMilliseconds : realtimeOCRIntervalMilliseconds))
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> CapturePolicy {
-        CapturePolicy(
+    static func load(from defaults: UserDefaults = .standard, provider: OCRProvider = .load()) -> CapturePolicy {
+        let realtimeOCRIntervalMillisecondsKey = OCRProviderSettings.intervalKey(for: provider)
+        return CapturePolicy(
             targetFPS: defaults.object(forKey: targetFPSKey) == nil
                 ? defaultTargetFPS : defaults.integer(forKey: targetFPSKey),
             realtimeOCRIntervalMilliseconds:
@@ -1404,12 +1423,10 @@ struct CapturePolicy: Equatable, Sendable {
         )
     }
 
-    func save(to defaults: UserDefaults = .standard) {
+    func save(to defaults: UserDefaults = .standard, provider: OCRProvider = .load(), includesOCRInterval: Bool = true) {
+        let realtimeOCRIntervalMillisecondsKey = OCRProviderSettings.intervalKey(for: provider)
         defaults.set(targetFPS, forKey: Self.targetFPSKey)
-        defaults.set(
-            realtimeOCRIntervalMilliseconds,
-            forKey: Self.realtimeOCRIntervalMillisecondsKey
-        )
+        if includesOCRInterval { defaults.set(realtimeOCRIntervalMilliseconds, forKey: realtimeOCRIntervalMillisecondsKey) }
         defaults.set(axRefreshIntervalMilliseconds, forKey: Self.axRefreshIntervalMillisecondsKey)
         defaults.set(axSettleMilliseconds, forKey: Self.axSettleMillisecondsKey)
         defaults.set(axScrollMethod.rawValue, forKey: Self.axScrollMethodKey)
@@ -1520,6 +1537,18 @@ enum OCRRecognitionLanguageChoice: String, CaseIterable, Sendable {
 enum OCRRecognitionLevel: String, CaseIterable, Sendable {
     case accurate
     case fast
+}
+
+enum OCRProvider: String, CaseIterable, Sendable {
+    case vision, yomi
+    static let defaultsKey = "ocr.provider"
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: defaultsKey) ?? "") ?? .vision
+    }
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+    var title: String { self == .vision ? "Vision" : "Yomi" }
 }
 
 enum OCREngine: String, CaseIterable, Sendable {

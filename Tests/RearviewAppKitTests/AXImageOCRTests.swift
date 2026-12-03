@@ -59,12 +59,15 @@ private struct ImageOCRBenchmarkSample: Codable {
     let diagnostics: [AXImageOCRDiagnostic]
 }
 private actor TimedImageBenchmarkOCR: SessionOCRProvider {
-    let service = OCRService()
+    let service = OCRService(yomi:YomiOCR(libraryURL:URL(fileURLWithPath:#filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent(".build/debug/librearview_yomi.dylib")))
     let start: ContinuousClock.Instant
     var calls: [ImageOCRBenchmarkSample.Call] = []
     var active = 0
     var maximum = 0
-    init(start:ContinuousClock.Instant) { self.start = start }
+    let context: OCRRequestContext
+    init(start:ContinuousClock.Instant, context:OCRRequestContext = .init(provider:.vision)) { self.start = start; self.context = context }
     func seconds() -> Double {
         let d=(ContinuousClock.now-start).components
         return Double(d.seconds)+Double(d.attoseconds)/1e18
@@ -75,7 +78,7 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
         active += 1; maximum=max(maximum,active)
         defer { active -= 1 }
         let value=try await service.recognize(image:image,mode:mode,regionOfInterest:regionOfInterest,
-            includeRejectedAlternatives:includeRejectedAlternatives,settings:settings,direction:direction)
+            includeRejectedAlternatives:includeRejectedAlternatives,settings:settings,direction:direction,context:context)
         calls.append(.init(width:image.width,height:image.height,lines:value.lines.count,start:begun,end:seconds()))
         return value
     }
@@ -105,6 +108,19 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
             ["node":$0,"status":"selected","box":box,"displayBoxes":[box]] as [String:Any]
         }])
     }
+    func testProviderAndScaleInvalidateImageRecognitionCache() async throws {
+        let processor = AXImageOCRProcessor(), ocr = ImageTestOCR(), broker = ImageTestBroker()
+        for context in [OCRRequestContext(provider:.vision,captureScale:2),
+                        .init(provider:.vision,captureScale:2),
+                        .init(provider:.yomi,captureScale:2),
+                        .init(provider:.yomi,captureScale:1)] {
+            _ = try await processor.process(snapshot:snapshot(),image:image(),selection:selection,
+                ocr:ocr,broker:broker,settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean,context:context)
+        }
+        let calls = await ocr.calls
+        XCTAssertEqual(calls, 3)
+    }
+
     func testEnglishImageOCRRoutingAndPolicyCacheInvalidation() async throws {
         let source = "Please select a window to continue."
         let processor = AXImageOCRProcessor(), ocr = ImageTestOCR(english:source), broker = ImageTestBroker()
@@ -299,6 +315,8 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
         let r=metadata["selectionRegion"] as! [String:Double]
         let region=CGRect(x:r["x"]!,y:r["y"]!,width:r["width"]!,height:r["height"]!)
         let pixels=try XCTUnwrap(NSBitmapImageRep(data:read("render-source.png"))?.cgImage)
+        let provider=OCRProvider(rawValue:ProcessInfo.processInfo.environment["REARVIEW_IMAGE_OCR_PROVIDER"] ?? "vision") ?? .vision
+        let context=OCRRequestContext(provider:provider,captureScale:Double(pixels.width)/region.width)
         let jobs=AXImageOCRProcessor.jobs(snapshot:snapshot,image:pixels,selection:region)
         XCTAssertGreaterThanOrEqual(jobs.count,2)
         let captured=SessionCoordinator.AXTranslatedFrame(frame:.init(snapshot:snapshot,image:pixels,frameID:1,receivedAt:0),entries:[])
@@ -346,11 +364,11 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
                 let d=(ContinuousClock.now-start).components
                 return Double(d.seconds)+Double(d.attoseconds)/1e18
             }
-            let timed=TimedImageBenchmarkOCR(start:start)
+            let timed=TimedImageBenchmarkOCR(start:start,context:context)
             var firstReady: Double?,firstDisplay: Double?,allReady=0.0,allDisplay=0.0
             var completed: [Int:AXImageOCRResult] = [:]
             let result=try await processor.process(snapshot:snapshot,image:pixels,selection:region,
-                ocr:timed,broker:broker,settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean,
+                ocr:timed,broker:broker,settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean,context:context,
                 onCompletion: { value in
                     let ready=seconds();if firstReady == nil { firstReady=ready };allReady=ready
                     if !renders { if firstDisplay == nil { firstDisplay=ready };allDisplay=ready;return }
@@ -360,6 +378,10 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
                     frame.axArtwork=baseArtwork;frame.imageOCRLayers=layers
                     view.frameSnapshot=frame
                     XCTAssertNotNil(view.compositedImage())
+                    if let path=ProcessInfo.processInfo.environment["REARVIEW_IMAGE_OCR_BENCHMARK_OUTPUT"],let rendered=view.compositedImage()?.cgImage(forProposedRect:nil,context:nil,hints:nil) {
+                        let bitmap=NSBitmapImageRep(cgImage:rendered)
+                        try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path).deletingPathExtension().appendingPathExtension("png"))
+                    }
                     let displayed=seconds();if firstDisplay == nil { firstDisplay=displayed };allDisplay=displayed
                 })
             let calls=await timed.calls.sorted { $0.start < $1.start }
