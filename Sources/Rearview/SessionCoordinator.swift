@@ -3205,6 +3205,11 @@ final class SessionCoordinator {
 
     private func scheduleImageComparison(_ frame: FrameEnvelope) {
         guard comparisonTask == nil, ocrTask == nil, !modeTransitionInProgress else { return }
+        if usesPartialRefreshSchedule,
+           let kind = partialRefreshSchedule.comparisonWaitKind(
+               fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
+               partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now),
+           deferAutomaticOCR(frame, kind: kind) { return }
         let key = comparisonKey(frame)
         let reference = comparisonReference?.key == key ? comparisonReference?.image : nil
         let baselineFrame = comparisonReference?.image.frameID

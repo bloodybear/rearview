@@ -6,6 +6,17 @@ struct OCRRefreshSchedule: Sendable {
     private(set) var lastFull: ContinuousClock.Instant?
     private(set) var lastAny: ContinuousClock.Instant?
 
+    /// Before damage is known, wait only when neither recognition path can start.
+    func comparisonWaitKind(fullMilliseconds: Int, partialMilliseconds: Int,
+                            now: ContinuousClock.Instant) -> Kind? {
+        let full = remaining(for: .full, fullMilliseconds: fullMilliseconds,
+                             partialMilliseconds: partialMilliseconds, now: now)
+        let partial = remaining(for: .partial, fullMilliseconds: fullMilliseconds,
+                                partialMilliseconds: partialMilliseconds, now: now)
+        guard full > .zero, partial > .zero else { return nil }
+        return full <= partial ? .full : .partial
+    }
+
     func remaining(for kind: Kind, fullMilliseconds: Int, partialMilliseconds: Int,
                    now: ContinuousClock.Instant) -> Duration {
         let reference: ContinuousClock.Instant?
