@@ -3205,7 +3205,10 @@ final class SessionCoordinator {
 
     private func scheduleImageComparison(_ frame: FrameEnvelope) {
         guard comparisonTask == nil, ocrTask == nil, !modeTransitionInProgress else { return }
-        if usesPartialRefreshSchedule,
+        // Idle refinement has its own delay. Let it verify unchanged pixels without
+        // waiting for the automatic OCR interval; changed pixels still go through
+        // scheduleOCR's normal interval gate.
+        if usesPartialRefreshSchedule, !idleOCRRefinementIsDue,
            let kind = partialRefreshSchedule.comparisonWaitKind(
                fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
                partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now),
@@ -3247,10 +3250,14 @@ final class SessionCoordinator {
         }
     }
 
+    private var idleOCRRefinementIsDue: Bool {
+        OCRProvider.load() == .vision && refinementOCRPolicy.automaticStrategy == .realtimeThenRefinement
+            && lastMotion.duration(to: .now) >= refinementOCRPolicy.delay
+            && lastRefinementEpoch != stabilityEpoch
+    }
+
     private func scheduleIdleOCRRefinement(_ frame: FrameEnvelope) {
-        guard OCRProvider.load() == .vision, refinementOCRPolicy.automaticStrategy == .realtimeThenRefinement,
-              lastMotion.duration(to: .now) >= refinementOCRPolicy.delay,
-              lastRefinementEpoch != stabilityEpoch, ocrTask == nil else { return }
+        guard idleOCRRefinementIsDue, ocrTask == nil else { return }
         lastRefinementEpoch = stabilityEpoch
         switch decideRefinementOCR(observationCount: lastRealtimeObservationCount, japaneseLines: lastRealtimeLines, policy: refinementOCRPolicy) {
         case .skipHighConfidence: break

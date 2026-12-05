@@ -1858,6 +1858,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         } }
         XCTAssertLessThan(started.duration(to:.now),.milliseconds(1000))
         XCTAssertNil(ocr.regions.last!)
+        XCTAssertEqual(ocr.regions.count, 2, "Run realtime OCR followed by one idle refinement")
+        capture.emit(image, frameID: 3)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(ocr.regions.count, 2, "Unchanged frames must not repeat idle refinement")
         await coordinator.stop()
     }
 
