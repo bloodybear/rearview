@@ -260,7 +260,7 @@ enum AppSettings {
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
-        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
+        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, AXPartialPreference.key, AXPartialPreference.intervalKey, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
     ] + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
@@ -1392,6 +1392,17 @@ struct OCRProviderSettings: Equatable, Sendable {
     }
 }
 
+enum AXPartialPreference {
+    static let key = "ax.partialUpdates.enabled"
+    static let intervalKey = "ax.partialMinimumIntervalMilliseconds"
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
+    static func interval(in defaults: UserDefaults = .standard) -> Int {
+        defaults.object(forKey: intervalKey) == nil ? 100 : min(2000, max(0, defaults.integer(forKey: intervalKey)))
+    }
+}
+
 struct CapturePolicy: Equatable, Sendable {
     static let targetFPSKey = "captureTargetFPS"
     static let realtimeOCRIntervalMillisecondsKey = "realtimeOCRIntervalMilliseconds"
@@ -1409,6 +1420,7 @@ struct CapturePolicy: Equatable, Sendable {
     let targetFPS: Int
     let realtimeOCRIntervalMilliseconds: Int
     let axRefreshIntervalMilliseconds: Int
+    let axPartialIntervalMilliseconds: Int
     let axSettleMilliseconds: Int
     let axScrollMethod: AXScrollMethod
 
@@ -1418,12 +1430,14 @@ struct CapturePolicy: Equatable, Sendable {
         targetFPS: Int = defaultTargetFPS,
         realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds,
         axRefreshIntervalMilliseconds: Int = AppDefaults.axRefreshIntervalMilliseconds,
+        axPartialIntervalMilliseconds: Int = 100,
         axSettleMilliseconds: Int = defaultAXSettleMilliseconds,
         axScrollMethod: AXScrollMethod = Self.defaultAXScrollMethod
     ) {
         self.targetFPS = Self.targetFPSRange.clamp(targetFPS)
         self.realtimeOCRIntervalMilliseconds =
             Self.refreshIntervalMillisecondsRange.clamp(realtimeOCRIntervalMilliseconds)
+        self.axPartialIntervalMilliseconds = min(2000, max(0, axPartialIntervalMilliseconds))
         self.axSettleMilliseconds = Self.axSettleMillisecondsRange.clamp(axSettleMilliseconds)
         self.axScrollMethod = axScrollMethod
         self.axRefreshIntervalMilliseconds = Self.refreshIntervalMillisecondsRange.clamp(axRefreshIntervalMilliseconds)
@@ -1444,6 +1458,7 @@ struct CapturePolicy: Equatable, Sendable {
                 : defaults.integer(forKey: realtimeOCRIntervalMillisecondsKey),
             axRefreshIntervalMilliseconds: defaults.object(forKey: axRefreshIntervalMillisecondsKey) == nil
                 ? AppDefaults.axRefreshIntervalMilliseconds : defaults.integer(forKey: axRefreshIntervalMillisecondsKey),
+            axPartialIntervalMilliseconds: AXPartialPreference.interval(in: defaults),
             axSettleMilliseconds: defaults.object(forKey: axSettleMillisecondsKey) == nil
                 ? defaultAXSettleMilliseconds : defaults.integer(forKey: axSettleMillisecondsKey),
             axScrollMethod: defaults.string(forKey: axScrollMethodKey).flatMap(AXScrollMethod.init(rawValue:)) ?? defaultAXScrollMethod
@@ -1455,6 +1470,7 @@ struct CapturePolicy: Equatable, Sendable {
         defaults.set(targetFPS, forKey: Self.targetFPSKey)
         if includesOCRInterval { defaults.set(realtimeOCRIntervalMilliseconds, forKey: realtimeOCRIntervalMillisecondsKey) }
         defaults.set(axRefreshIntervalMilliseconds, forKey: Self.axRefreshIntervalMillisecondsKey)
+        defaults.set(axPartialIntervalMilliseconds, forKey: AXPartialPreference.intervalKey)
         defaults.set(axSettleMilliseconds, forKey: Self.axSettleMillisecondsKey)
         defaults.set(axScrollMethod.rawValue, forKey: Self.axScrollMethodKey)
     }

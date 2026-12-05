@@ -301,6 +301,11 @@ AX 좌표 보정	AX Coordinate Correction	AX座標補正
 스크롤 미리보기와 좌표 보정에 사용할 이동량 계산 방식을 선택합니다.	Selects how displacement is measured for scroll preview and coordinate correction.	スクロールプレビューと座標補正に使う移動量の計算方法を選びます。
 AX 안정 갱신 간격	AX Settling Interval	AX安定待ち時間
 화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다. 설정 범위는 0–2000ms입니다.	Time to wait after screen changes stop before the final refresh. Range: 0–2000 ms.	画面の変化が止まってから最終更新まで待つ時間です。範囲は0～2000msです。
+전체 AX 갱신의 최소 시작 간격입니다. 부분 갱신을 끄면 모든 자동 AX 갱신에 적용합니다. 범위는 100–2000ms입니다.	Minimum interval for full AX updates. Applies to all automatic AX updates when partial updates are off. Range: 100–2000 ms.	AX全体更新の最小開始間隔です。部分更新がオフの場合はすべての自動AX更新に適用します。範囲は100～2000msです。
+전체 AX 최소 간격	Minimum Full AX Interval	AX全体更新の最小間隔
+부분 AX 최소 간격	Minimum Partial AX Interval	AX部分更新の最小間隔
+변경된 영역의 AX 정보를 다시 수집하고 나머지는 재사용합니다.	Recollect AX information in changed areas and reuse the rest.	変更領域のAX情報を再収集し、残りを再利用します。
+부분 AX 갱신의 최소 시작 간격입니다. 0ms: 추가 대기 없음. 범위는 0–2000ms입니다.	Minimum interval between partial AX updates. 0 ms: no additional wait. Range: 0–2000 ms.	AX部分更新の最小開始間隔です。0msは追加待機なし。範囲は0～2000msです。
 AX 최소 간격	Minimum AX Interval	AXの最小間隔
 AX 모드에서 자동 갱신을 시작하는 최소 간격입니다. 설정 범위는 100–2000ms입니다.	Minimum time between automatic updates in AX mode. Range: 100–2000 ms.	AXモードでの自動更新の最小間隔です。範囲は100～2000msです。
 OCR 최소 간격	Minimum OCR Interval	OCRの最小間隔

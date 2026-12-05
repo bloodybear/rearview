@@ -326,7 +326,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await coordinator.setTextExtractionMode(.ax)
         try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
             CaptureApplication(processID:ProcessInfo.processInfo.processIdentifier,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
-        await coordinator.setCapturePolicy(CapturePolicy(targetFPS:30,axRefreshIntervalMilliseconds:100,axSettleMilliseconds:400))
+        await coordinator.setCapturePolicy(CapturePolicy(targetFPS:30,axRefreshIntervalMilliseconds:250,axPartialIntervalMilliseconds:100,axSettleMilliseconds:400))
         coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
         let first=expectation(description:"baseline committed"), second=expectation(description:"partial committed"), settled=expectation(description:"full settled")
         var seenSecond=false
@@ -339,6 +339,61 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         capture.emit(makeImage(width:320,height:240,gray:40),frameID:1)
         await fulfillment(of:[first],timeout:2)
         try await Task.sleep(for:.milliseconds(120))
+        capture.emit(changed,frameID:2)
+        await fulfillment(of:[second],timeout:2)
+        await fulfillment(of:[settled],timeout:2)
+        let requests=await ax.requests
+        if requests.count < 3 {
+            for event in coordinator.diagnosticSnapshot().events where event.name.hasPrefix("ax.") || event.name == "change.analyzed" { print(event.name,event.fields) }
+            XCTFail("Expected partial and settled requests, got \(requests.count)"); return
+        }
+        XCTAssertNil(requests[0].partialReference)
+        XCTAssertEqual(requests[1].partialReference,requests[0].diagnosticRequestID)
+        XCTAssertFalse(requests[1].changedRegions.isEmpty)
+        XCTAssertTrue(requests[1].changedRegions.allSatisfy { requests[1].selectionRegion.contains($0) })
+        XCTAssertNil(requests[2].partialReference,"Stable refresh must not reuse native reads")
+        XCTAssertTrue(ocr.regions.isEmpty)
+        let deadline=ContinuousClock.now + .seconds(1)
+        while await ax.commits.count < 3, ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(10)) }
+        let commits=await ax.commits
+        XCTAssertEqual(commits.count,3)
+        let manual=expectation(description:"manual full")
+        coordinator.onAXExtraction = { _,_,_ in manual.fulfill() }
+        coordinator.translateImmediately()
+        await fulfillment(of:[manual],timeout:2)
+        let last=await ax.lastRequest
+        XCTAssertNil(last?.partialReference,"Manual refresh must collect the whole tree")
+    }
+
+    func testAXZeroPartialIntervalRunsBeforeFullDeadline() async throws {
+        let context=try XCTUnwrap(CGContext(data:nil,width:320,height:240,bitsPerComponent:8,bytesPerRow:320,
+            space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray:40.0/255,alpha:1);context.fill(CGRect(x:0,y:0,width:320,height:240))
+        context.setFillColor(gray:1,alpha:1);context.fill(CGRect(x:140,y:100,width:32,height:32))
+        let changed=try XCTUnwrap(context.makeImage())
+        let snapshot=try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":"complete"])
+        let ax=TestAXProvider(snapshot:snapshot), capture=TestCaptureProvider(stillImage:changed), output=TestOutputSink()
+        let ocr=TestOCRProvider(batch:makeBatch(lines:[]))
+        let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,
+            targetResolver:TestTargetResolver(),ocr:ocr,ax:ax,outputSink:output,createsOutputWindow:false,translatesAXParagraphs:false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen,selection)=try makeScreenAndSelection()
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
+            CaptureApplication(processID:ProcessInfo.processInfo.processIdentifier,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
+        await coordinator.setCapturePolicy(CapturePolicy(targetFPS:30,axRefreshIntervalMilliseconds:250,axPartialIntervalMilliseconds:0,axSettleMilliseconds:400))
+        coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
+        let first=expectation(description:"baseline committed"), second=expectation(description:"partial committed"), settled=expectation(description:"full settled")
+        var seenSecond=false
+        coordinator.onAXExtraction = { _,_,id in
+            if id == 1 { first.fulfill() }
+            if id == 2 || id == 100 {
+                if seenSecond { settled.fulfill() } else { seenSecond=true;second.fulfill() }
+            }
+        }
+        capture.emit(makeImage(width:320,height:240,gray:40),frameID:1)
+        await fulfillment(of:[first],timeout:2)
+        try await Task.sleep(for:.milliseconds(20))
         capture.emit(changed,frameID:2)
         await fulfillment(of:[second],timeout:2)
         await fulfillment(of:[settled],timeout:2)
@@ -554,10 +609,9 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         capture.emit(initial,frameID:10)
         await gate.waitUntilStarted()
         capture.emit(changed,frameID:11)
+        capture.emit(changed,frameID:12)
         await gate.release()
         await fulfillment(of:[first],timeout:2)
-        try await Task.sleep(for:.milliseconds(120))
-        capture.emit(changed,frameID:12)
         await fulfillment(of:[latest],timeout:2)
         XCTAssertEqual(coordinator.latestAXTranslation?.frame.frameID,12)
     }
@@ -905,10 +959,9 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         capture.emit(firstImage,frameID:10)
         await gate.waitUntilStarted()
         capture.emit(newestImage,frameID:11)
+        capture.emit(newestImage,frameID:12)
         await gate.release()
         await fulfillment(of:[first],timeout:2)
-        try await Task.sleep(for:.milliseconds(120))
-        capture.emit(newestImage,frameID:12)
         await fulfillment(of:[latest],timeout:2)
         XCTAssertEqual(output.frames.last?.frameID,12)
     }

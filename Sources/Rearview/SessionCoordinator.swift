@@ -440,11 +440,26 @@ final class SessionCoordinator {
     private var comparisonStreamIdentity: UUID?
     private var axPartialBaseline: (requestID:UUID,key:String,image:FrameComparisonImage,fullEpoch:UInt64)?
     private var axFullCollectionEpoch: UInt64 = 0
+    private var axRefreshSchedule = OCRRefreshSchedule()
+    private var axIntervalWaiting = false
+    private var axPartialSetting = AXPartialPreference.enabled()
+    private func axIntervalSleep(_ remaining: Duration) -> Duration {
+        guard axSettleEpoch != nil else { return remaining }
+        let deadline = max(lastMotion.advanced(by: capturePolicy.axSettleInterval),
+            (axRefreshSchedule.lastFull ?? lastRealtimeOCR).advanced(by: capturePolicy.refreshInterval(usesAX: true)))
+        return min(remaining, max(.zero, ContinuousClock.now.duration(to: deadline)))
+    }
+    private var automaticRefreshInterval: Duration {
+        if usesAXExtraction && axPartialUpdatesEnabled {
+            return .zero // The selected full/partial path enforces its own deadline.
+        }
+        return capturePolicy.refreshInterval(usesAX: usesAXExtraction)
+    }
     private var axPartialUpdatesEnabled: Bool {
 #if !LST_EXCLUDE_DEBUG_FEATURES
         if CommandLine.arguments.contains("--ax-disable-partial-updates") { return false }
 #endif
-        return true
+        return AXPartialPreference.enabled()
     }
     private var scrollReference: (key: String, image: FrameComparisonImage)?
     private var lastScrollPreference: Bool?
@@ -911,7 +926,7 @@ final class SessionCoordinator {
         }
     }
 
-    private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false) {
+    private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
         cancelWaitingScrollPreview()
         cancelPrefetch()
         let activeGeneration = generation, activeRevision = contentRevision
@@ -941,6 +956,19 @@ final class SessionCoordinator {
             }
             var diagnosticRequestID:UUID?
             do {
+                if origin == .automatic && !settled && !bypassInterval && self.axPartialUpdatesEnabled,
+                   let kind = self.axRefreshSchedule.comparisonWaitKind(
+                    fullMilliseconds: self.capturePolicy.axRefreshIntervalMilliseconds,
+                    partialMilliseconds: self.capturePolicy.axPartialIntervalMilliseconds, now: .now) {
+                    let wait = self.axRefreshSchedule.remaining(for: kind,
+                        fullMilliseconds: self.capturePolicy.axRefreshIntervalMilliseconds,
+                        partialMilliseconds: self.capturePolicy.axPartialIntervalMilliseconds, now: .now)
+                    self.axIntervalWaiting = true
+                    defer { if self.ocrTaskSequence == sequence { self.axIntervalWaiting = false } }
+                    self.pendingAutomaticFrame.store(self.latestCapturedFrame ?? frame)
+                    try await Task.sleep(for: self.axIntervalSleep(wait))
+                    return
+                }
                 var collectionRequest = try self.axRequest()
                 diagnosticRequestID=collectionRequest.diagnosticRequestID
                 collectionRequest.trackScrollCoordinates = self.scrollCoordinateCorrectionEnabled
@@ -981,7 +1009,22 @@ final class SessionCoordinator {
                         "renderSeconds":String(difference.renderSeconds),"differenceSeconds":String(difference.differenceSeconds)])
                 }
                 let request = collectionRequest
+                if origin == .automatic && !settled && !bypassInterval {
+                    let kind: OCRRefreshSchedule.Kind = request.partialReference == nil ? .full : .partial
+                    let wait = self.axRefreshSchedule.remaining(for: kind,
+                        fullMilliseconds: self.capturePolicy.axRefreshIntervalMilliseconds,
+                        partialMilliseconds: self.capturePolicy.axPartialIntervalMilliseconds, now: .now)
+                    if wait > .zero {
+                        self.axIntervalWaiting = true
+                        defer { if self.ocrTaskSequence == sequence { self.axIntervalWaiting = false } }
+                        self.pendingAutomaticFrame.store(self.latestCapturedFrame ?? frame)
+                        self.diagnostics.event("ax.interval.wait", ["kind":String(describing:kind),"remaining":String(describing:wait)])
+                        try await Task.sleep(for:self.axIntervalSleep(wait))
+                        return
+                    }
+                }
                 try Task.checkCancellation()
+                self.axRefreshSchedule.started(request.partialReference == nil ? .full : .partial, at: .now)
                 let axStarted=DispatchTime.now().uptimeNanoseconds
                 self.diagnostics.event("ax.requested",frame:diagnosticID)
                 if correction == .yomi {
@@ -989,6 +1032,13 @@ final class SessionCoordinator {
                     yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion) }
                 }
                 let result = try await self.ax.collect(request)
+                if request.partialReference != nil,
+                   let metadata = (try? JSONSerialization.jsonObject(with: result.metadata)) as? [String:Any],
+                   let partial = metadata["partialCollection"] as? [String:Any], partial["strategy"] as? String == "full" {
+                    // A safety fallback has already completed. Conservatively start
+                    // its full cooldown now rather than immediately retrying again.
+                    self.axRefreshSchedule.started(.full, at: .now)
+                }
                 self.recordAXDiagnostic(result,id:diagnosticID)
                 let access=await self.ax.diagnosticSnapshot(for:request.diagnosticRequestID)
                 self.recordAXAccessDiagnostic(access,requestID:request.diagnosticRequestID,id:diagnosticID)
@@ -1563,6 +1613,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         stopping = true
@@ -1686,6 +1737,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         direction.save()
         cancelPrefetch()
@@ -1709,6 +1761,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         TranslationTextProtection.save(enabled)
         cancelPrefetch()
@@ -1853,6 +1906,21 @@ final class SessionCoordinator {
 
     func setCapturePolicy(_ policy: CapturePolicy) async {
         let previous = capturePolicy
+        if axIntervalWaiting {
+            ocrTaskSequence &+= 1
+            ocrTask?.cancel(); ocrTask = nil; ocrTaskRevision = nil
+            axIntervalWaiting = false
+            cancelProcessingStatus()
+        }
+        let partialChanged = axPartialSetting != AXPartialPreference.enabled()
+        axPartialSetting = AXPartialPreference.enabled()
+        if partialChanged && usesAXExtraction {
+            contentRevision += 1
+            ocrTask?.cancel(); ocrTask = nil; ocrTaskRevision = nil
+            axPartialBaseline = nil
+            axRefreshSchedule = OCRRefreshSchedule()
+            cancelProcessingStatus()
+        }
         cancelOCRWake()
         capturePolicy = policy
         _ = processPendingAutomaticFrameIfPossible()
@@ -2065,6 +2133,8 @@ final class SessionCoordinator {
             "targetBundleID":captureTarget.application?.bundleIdentifier ?? "all",
             "captureFPS":String(capturePolicy.targetFPS),"ocrIntervalMilliseconds":String(capturePolicy.realtimeOCRIntervalMilliseconds),
             "axIntervalMilliseconds":String(capturePolicy.axRefreshIntervalMilliseconds),
+            "axPartialEnabled":String(AXPartialPreference.enabled()),
+            "axPartialIntervalMilliseconds":String(AXPartialPreference.interval()),
             "axSettleMilliseconds":String(capturePolicy.axSettleMilliseconds),"axScrollMethod":capturePolicy.axScrollMethod.rawValue,
             "refinement":String(describing:refinementOCRPolicy),"selection":String(describing:selection),
             "screenFrame":String(describing:selectedScreen?.frame),"screenScale":String(describing:selectedScreen?.backingScaleFactor),
@@ -2248,6 +2318,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         cancelPrefetch()
@@ -2778,6 +2849,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         cancelPrefetch()
@@ -2872,7 +2944,7 @@ final class SessionCoordinator {
               refreshMode == .automatic, !paused else { return }
         let clock = ContinuousClock()
         let deadline = max(lastMotion.advanced(by: capturePolicy.axSettleInterval),
-                           lastRealtimeOCR.advanced(by: capturePolicy.refreshInterval(usesAX: true)))
+                           (axRefreshSchedule.lastFull ?? lastRealtimeOCR).advanced(by: capturePolicy.refreshInterval(usesAX: true)))
         let activeGeneration = generation, revision = contentRevision
         diagnostics.event("ax.settle.armed", ["delay": String(describing: clock.now.duration(to: deadline))])
         axSettleTask = Task { [weak self] in
@@ -2980,11 +3052,11 @@ final class SessionCoordinator {
                 }
                 lastRealtimeOCR = now
                 scheduleOCR(
-                    frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil
+                    frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil, bypassInterval:true
                 )
                 return
             }
-            guard lastRealtimeOCR.duration(to: now) >= capturePolicy.refreshInterval(usesAX: usesAXExtraction) else {
+            guard lastRealtimeOCR.duration(to: now) >= automaticRefreshInterval else {
                 diagnostics.event("frame.queued", ["frameID":String(frame.id)])
                 pendingAutomaticFrame.store(frame)
                 previewWhileWaiting(frame)
@@ -3039,7 +3111,7 @@ final class SessionCoordinator {
         origin: MirrorStatusOrigin = .automatic, allowPartial: Bool = true, bypassInterval: Bool = false
     ) {
         guard !modeTransitionInProgress else { return }
-        if usesAXExtraction { scheduleAX(frame, origin:origin); return }
+        if usesAXExtraction { scheduleAX(frame, origin:origin, bypassInterval:bypassInterval); return }
         let activeGeneration = generation
         let activeRevision = contentRevision
         ocrTaskSequence &+= 1
@@ -3150,7 +3222,7 @@ final class SessionCoordinator {
     @discardableResult
     private func processPendingAutomaticFrameIfPossible() -> Bool {
         let now = ContinuousClock.now
-        let intervalElapsed = lastRealtimeOCR.duration(to: now) >= capturePolicy.refreshInterval(usesAX: usesAXExtraction)
+        let intervalElapsed = lastRealtimeOCR.duration(to: now) >= automaticRefreshInterval
         guard refreshMode == .automatic, !paused, ocrTask == nil, ocrWakeTask == nil else { return false }
         if axSettleEpoch != nil, lastMotion.duration(to: now) >= capturePolicy.axSettleInterval {
             armAXSettle()
