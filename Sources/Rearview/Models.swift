@@ -1348,6 +1348,17 @@ enum AXScrollMethod: String, CaseIterable, Sendable {
 }
 
 struct OCRProviderSettings: Equatable, Sendable {
+    static let partialIntervalKey = "ocr.yomi.partialMinimumIntervalMilliseconds"
+    static let defaultPartialIntervalMilliseconds = 50
+    static let defaultVisionPartialIntervalMilliseconds = 100
+    static let visionPartialIntervalKey = "ocr.vision.partialMinimumIntervalMilliseconds"
+    static func partialIntervalKey(for provider: OCRProvider) -> String {
+        provider == .vision ? visionPartialIntervalKey : partialIntervalKey
+    }
+    static func partialInterval(provider: OCRProvider = .yomi, from defaults: UserDefaults = .standard) -> Int {
+        let key = partialIntervalKey(for: provider)
+        return defaults.object(forKey: key) == nil ? (provider == .vision ? defaultVisionPartialIntervalMilliseconds : defaultPartialIntervalMilliseconds) : min(2000, max(0, defaults.integer(forKey: key)))
+    }
     let minimumIntervalMilliseconds: Int
     let minimumConfidence: Float
     static func intervalKey(for provider: OCRProvider) -> String {

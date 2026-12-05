@@ -4,6 +4,18 @@ import XCTest
 @testable import Rearview
 
 @MainActor final class OCRProviderSettingsTests: XCTestCase {
+    func testPartialRefreshDefaultsUseUserSelectedIntervals() throws {
+        let suite = "partial-refresh-defaults-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .vision, from: defaults), 100)
+        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .yomi, from: defaults), 50)
+        defaults.set(250, forKey: OCRProviderSettings.partialIntervalKey(for: .vision))
+        defaults.set(350, forKey: OCRProviderSettings.partialIntervalKey(for: .yomi))
+        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .vision, from: defaults), 250)
+        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .yomi, from: defaults), 350)
+    }
+
     func testSelectionPersistsAndRestoresWithoutChangingVisionProfile() throws {
         let before = UserDefaults.standard.object(forKey: OCRProvider.defaultsKey)
         defer { UserDefaults.standard.set(before, forKey: OCRProvider.defaultsKey) }
