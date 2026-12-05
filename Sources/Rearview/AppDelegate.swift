@@ -1097,8 +1097,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onAXScrollOptionsChange = { [weak self] in
                 self?.coordinator.scrollOptionsChanged()
             }
-            controller.onCapturePolicyChange = { [weak self] policy in
-                Task { await self?.coordinator.setCapturePolicy(policy) }
+            controller.onCapturePolicyChange = { [weak self] _ in
+                // Editing can end immediately before an engine switch. Read the
+                // current provider's saved policy when this queued task executes.
+                Task { await self?.coordinator.setCapturePolicy(CapturePolicy.load()) }
             }
             controller.onOCRProviderChange = { [weak self] _ in
                 self?.coordinator.ocrProviderChanged()

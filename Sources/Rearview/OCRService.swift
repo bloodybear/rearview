@@ -29,6 +29,8 @@ func ocrScaledImage(_ image: CGImage, by scale: Float) -> CGImage {
 enum OCRRecognitionPolicy {
     static var minimumConfidenceKey: String { key(for: .load()) }
     static func key(for provider: OCRProvider) -> String { provider == .vision ? "ocr.filter.minimumConfidence" : "ocr.yomi.minimumConfidence" }
+    @TaskLocal static var requestMinimumTextHeight: Float?
+    @TaskLocal static var requestLanguageChoice: OCRRecognitionLanguageChoice?
     @TaskLocal static var requestConfidence: Float?
     static let defaultMinimumConfidence = AppDefaults.ocrMinimumConfidence
     static let minimumConfidenceRange: ClosedRange<Float> = 0...1
@@ -124,6 +126,7 @@ final class OCRService: @unchecked Sendable {
         includeRejectedAlternatives: Bool = false, settings: OCRSettings? = nil,
         direction: TranslationDirection = .japaneseToKorean, includesEnglish: Bool = false,
         context: OCRRequestContext) async throws -> RecognitionBatch {
+        try await OCRRecognitionPolicy.$requestLanguageChoice.withValue(context.recognitionLanguageChoice) {
         try await OCRRecognitionPolicy.$requestConfidence.withValue(context.minimumConfidence) {
         if context.provider == .yomi {
             try Task.checkCancellation()
@@ -131,6 +134,20 @@ final class OCRService: @unchecked Sendable {
                 direction: direction, includesEnglish: includesEnglish)
         }
         let effectiveSettings = settings ?? OCRSettings.defaultProfile(for: mode)
+        if let regionOfInterest {
+            let crop = Self.yomiPixelCrop(regionOfInterest, imageSize: CGSize(width: image.width, height: image.height))
+            guard !crop.isNull, crop.width > 2, crop.height > 2, let pixels = image.cropping(to: crop) else {
+                return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish)
+            }
+            // Preserve the source-image minimum text height after physically cropping.
+            let minimumHeight = effectiveSettings.minimumTextHeight * Float(image.height) / Float(pixels.height)
+            if minimumHeight > 1 { return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish) }
+            let batch = try await OCRRecognitionPolicy.$requestMinimumTextHeight.withValue(minimumHeight) {
+                try await recognize(image: pixels, mode: mode, includeRejectedAlternatives: includeRejectedAlternatives,
+                    settings: effectiveSettings, direction: direction, includesEnglish: includesEnglish, context: context)
+            }
+            return Self.mapCroppedBatch(batch, crop: crop, size: CGSize(width: image.width, height: image.height))
+        }
         if effectiveSettings.engine == .document {
             if #available(macOS 26.0, *) {
                 return try await recognizeDocument(
@@ -148,6 +165,24 @@ final class OCRService: @unchecked Sendable {
             settings: effectiveSettings, direction: direction, includesEnglish: includesEnglish
         )
         }
+        }
+    }
+
+    private static func mapCroppedBatch(_ batch: RecognitionBatch, crop: CGRect, size: CGSize) -> RecognitionBatch {
+        let bottomLeft = CGRect(x: crop.minX, y: size.height-crop.maxY, width: crop.width, height: crop.height)
+        func mapped(_ rect: CGRect) -> CGRect { AXImageOCRProcessor.normalized(rect, in: bottomLeft, frameSize: size) }
+        return RecognitionBatch(lines: batch.lines.map { line in
+            var result = RecognizedLine(id: line.id, sourceText: line.sourceText, normalizedRect: mapped(line.normalizedRect),
+                confidence: line.confidence, background: line.background, foreground: line.foreground,
+                selectionFragments: line.selectionFragments.map { .init(text: $0.text, normalizedRect: mapped($0.normalizedRect)) },
+                selectionGeometrySource: line.selectionGeometrySource?.mapped(to: bottomLeft, frameSize: size))
+            result.translationSource = line.translationSource
+            return result
+        }, debugItems: batch.debugItems.map { item in
+            OCRDebugItem(id: item.id, status: item.status, rawText: item.rawText, confidence: item.confidence,
+                recognitionLanguages: item.recognitionLanguages, translatedText: item.translatedText, normalizedRect: mapped(item.normalizedRect))
+        }, rawObservationCount: batch.rawObservationCount, missingCandidateCount: batch.missingCandidateCount,
+           confidenceRejected: batch.confidenceRejected.map { .init(text: $0.text, normalizedRect: mapped($0.normalizedRect), confidence: $0.confidence, alternatives: $0.alternatives) })
     }
 
     private func recognizeYomi(image: CGImage, roi: CGRect?, context: OCRRequestContext,
@@ -229,7 +264,9 @@ final class OCRService: @unchecked Sendable {
         direction: TranslationDirection, includesEnglish: Bool
     ) async throws -> RecognitionBatch {
         let minimumConfidence = OCRRecognitionPolicy.requestConfidence ?? OCRRecognitionPolicy.minimumConfidence
+        let minimumTextHeight = OCRRecognitionPolicy.requestMinimumTextHeight ?? settings.minimumTextHeight
         let diagnostic = DiagnosticTaskScope.context
+        let languageChoice = OCRRecognitionPolicy.requestLanguageChoice ?? .load()
         let timing = OCRDiagnosticTiming()
         let result: RecognitionBatch
         do { result = try await withCheckedThrowingContinuation { continuation in
@@ -249,12 +286,12 @@ final class OCRService: @unchecked Sendable {
                     request.revision = VNRecognizeTextRequest.currentRevision
                     // Vision applies one dominant language model to an observation. The
                     // user can choose either supported ordering, or let Vision decide.
-                    if let languages = OCRRecognitionLanguageChoice.load().languages {
+                    if let languages = languageChoice.languages {
                         request.recognitionLanguages = languages
                     }
                     request.automaticallyDetectsLanguage = settings.automaticallyDetectsLanguage
                     request.usesLanguageCorrection = settings.usesLanguageCorrection
-                    request.minimumTextHeight = settings.minimumTextHeight
+                    request.minimumTextHeight = minimumTextHeight
                     if let regionOfInterest { request.regionOfInterest = regionOfInterest }
                     do {
                         try VNImageRequestHandler(cgImage: preparedImage, options: [:]).perform([request])
@@ -304,14 +341,14 @@ final class OCRService: @unchecked Sendable {
             return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish)
         }
         var request = RecognizeDocumentsRequest()
-        request.textRecognitionOptions.minimumTextHeightFraction = settings.minimumTextHeight
+        request.textRecognitionOptions.minimumTextHeightFraction = OCRRecognitionPolicy.requestMinimumTextHeight ?? settings.minimumTextHeight
         request.textRecognitionOptions.automaticallyDetectLanguage =
             settings.automaticallyDetectsLanguage
         request.textRecognitionOptions.useLanguageCorrection = settings.usesLanguageCorrection
         request.textRecognitionOptions.maximumCandidateCount =
             includeRejectedAlternatives ? 10 : 1
         request.textRecognitionOptions.recognitionLanguages =
-            (OCRRecognitionLanguageChoice.load().languages ?? []).map {
+            ((OCRRecognitionPolicy.requestLanguageChoice ?? .load()).languages ?? []).map {
                 Locale.Language(identifier: $0)
             }
         request.barcodeDetectionOptions.enabled = false

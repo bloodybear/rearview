@@ -26,6 +26,7 @@ protocol SessionCaptureProvider: AnyObject, Sendable {
     func updateTarget(displayID: CGDirectDisplayID, target: CaptureTarget) async throws
     func stop() async
     func captureStill() async throws -> (CGImage, UInt64, UInt64, Double)?
+    func frameGeneration(for frameID: UInt64) -> UUID?
 }
 
 // Immutable ScreenCaptureKit discovery snapshot, owned by a single startup request.
@@ -45,6 +46,7 @@ extension SessionCaptureProvider {
             policy: policy, onFrame: onFrame)
     }
 
+    func frameGeneration(for frameID: UInt64) -> UUID? { nil }
     func captureStill() async throws -> (CGImage, UInt64, UInt64, Double)? { nil }
 }
 
@@ -158,6 +160,8 @@ final class SessionCoordinator {
         let id: UInt64
         let receivedAt: UInt64
         let captureScale: Double
+        var comparison: OCRComparisonImage? = nil
+        var changedRegions: [CGRect]? = nil
     }
 
     private struct TranslationResult: Sendable {
@@ -426,6 +430,29 @@ final class SessionCoordinator {
         .refinement: OCRSettings.load(mode: .refinement)
     ]
     private var generation = 0
+    private var lastReceivedCaptureFrameID: UInt64?
+    private var comparisonStreamIdentity: UUID?
+    private var partialSnapshot: OCRPartialSnapshot?
+    private let comparisonWorker = OCRComparisonWorker()
+    private var comparisonReference: (key: String, image: OCRComparisonImage)?
+    private var comparisonTask: Task<Void, Never>?
+    private var comparisonSequence: UInt64 = 0
+    private var comparisonDisabledKey: String?
+    private var lastPartialPreference: Bool?
+    private var partialRefreshSchedule = OCRRefreshSchedule()
+    private var ocrWakeTask: Task<Void, Never>?
+    private var ocrWakeSequence: UInt64 = 0
+    private var ocrWakeKind: OCRRefreshSchedule.Kind?
+    private var usesPartialRefreshSchedule: Bool {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        if CommandLine.arguments.contains("--legacy-ocr-schedule") { return false }
+#endif
+        return !usesAXExtraction && OCRPartialPreference.enabled()
+    }
+    var automaticOCRSettled: Bool {
+        ocrTask == nil && comparisonTask == nil && ocrWakeTask == nil && pendingAutomaticFrame.value == nil
+    }
+    private var fullComparisonAfterFrame: UInt64?
     private var contentRevision = 0
     private var processingFrames = false
     private var latestFrame: FrameEnvelope?
@@ -1194,6 +1221,14 @@ final class SessionCoordinator {
         configuration: StartConfiguration, resolution: CaptureTargetResolution,
         preparation: CaptureStartPreparation?, request: Int
     ) async throws {
+        cancelOCRWake()
+        partialRefreshSchedule = OCRRefreshSchedule()
+        lastReceivedCaptureFrameID = nil
+        partialSnapshot = nil
+        comparisonReference = nil
+        comparisonTask?.cancel(); comparisonTask = nil
+        comparisonDisabledKey = nil
+        fullComparisonAfterFrame = nil
         self.captureTarget = resolution.target
         // Once discovery identifies a target, cancellation restores that exact
         // target rather than resolving whatever happens to overlap it later.
@@ -1281,10 +1316,14 @@ final class SessionCoordinator {
             displayID: displayID, screenFrame: screen.frame,
             backingScale: screen.backingScaleFactor, selection: selection,
             target: captureTarget, policy: capturePolicy, preparation: preparation
-        ) { [weak self] image, frameID, receivedAt, captureScale in
+        ) { [weak self, capture] image, frameID, receivedAt, captureScale in
+            let stamp = capture.frameGeneration(for: frameID)
+            if OCRPartialPreference.enabled(), capture is ScreenCaptureEngine, stamp == nil { return }
             Task { @MainActor [weak self] in
                 guard let self, self.captureEpoch == epoch, self.captureStreamID == streamID else { return }
-                self.receive(image, frameID: frameID, receivedAt: receivedAt, captureScale: captureScale)
+                if OCRPartialPreference.enabled(), capture is ScreenCaptureEngine,
+                   capture.frameGeneration(for: frameID) != stamp { return }
+                self.receive(image, frameID: frameID, receivedAt: receivedAt, captureScale: captureScale, stamp: stamp)
             }
         }
     }
@@ -1457,6 +1496,7 @@ final class SessionCoordinator {
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         stopping = true
+        cancelOCRWake()
         captureEpoch += 1
         captureStreamID = nil
         if let workspaceObserver {
@@ -1535,6 +1575,7 @@ final class SessionCoordinator {
         mirrorUpdateStyle = style
         guard selectedScreen != nil else { return }
         cancelPrefetch()
+        cancelOCRWake()
         contentRevision += 1
         ocrTask?.cancel()
         ocrTask = nil
@@ -1577,6 +1618,7 @@ final class SessionCoordinator {
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         direction.save()
         cancelPrefetch()
+        cancelOCRWake()
         contentRevision += 1
         ocrTask?.cancel(); ocrTask = nil; ocrTaskRevision = nil
         delayedRefinementTask?.cancel(); delayedRefinementTask = nil
@@ -1612,6 +1654,7 @@ final class SessionCoordinator {
     }
 
     func ocrProviderChanged() {
+        partialRefreshSchedule = OCRRefreshSchedule()
         capturePolicy = CapturePolicy.load()
         let captured = latestCapturedFrame
         invalidateCapturedContent()
@@ -1738,7 +1781,9 @@ final class SessionCoordinator {
 
     func setCapturePolicy(_ policy: CapturePolicy) async {
         let previous = capturePolicy
+        cancelOCRWake()
         capturePolicy = policy
+        _ = processPendingAutomaticFrameIfPossible()
         if previous.axScrollMethod != policy.axScrollMethod { invalidateScrollWork(cancelCorrection: true) }
         if previous.axSettleInterval != policy.axSettleInterval ||
             previous.axRefreshIntervalMilliseconds != policy.axRefreshIntervalMilliseconds {
@@ -1854,6 +1899,8 @@ final class SessionCoordinator {
 
     private func processLatestFrameImmediately(strategy: OCRExecutionStrategy) {
         guard !captureSuspended, let frame = latestCapturedFrame, ocrTask == nil else { return }
+        cancelOCRWake()
+        comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
         latestFrame = nil
         pendingAutomaticFrame.clear()
         _ = prepareFrame(frame)
@@ -1904,6 +1951,11 @@ final class SessionCoordinator {
         }
         debugCaptureTranscript.record(frameID: frameID, mode: mode, lines: records)
     }
+
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    /// Measurement must not run code-signing queries or collect AX state on every poll.
+    var diagnosticEventsForMeasurement: [DiagnosticEvent] { diagnostics.events }
+#endif
 
     func diagnosticSnapshot() -> DiagnosticSnapshot {
         refreshDiagnosticState()
@@ -2115,6 +2167,8 @@ final class SessionCoordinator {
     }
 
     private func suspendAutomaticProcessing() {
+        cancelOCRWake()
+        comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
         clearAXSettle()
         bodyRetention.reset()
         imageOCRProcessor.reset()
@@ -2642,6 +2696,8 @@ final class SessionCoordinator {
     }
 
     private func invalidateCapturedContent() {
+        cancelOCRWake()
+        comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
         diagnostics.event("content.invalidate", ["generation":String(generation),"revision":String(contentRevision)])
         bodyRetention.reset()
         imageOCRProcessor.reset()
@@ -2670,7 +2726,19 @@ final class SessionCoordinator {
         )
     }
 
-    private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64, captureScale: Double) {
+    private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64, captureScale: Double, stamp: UUID? = nil) {
+        let enabled = OCRPartialPreference.enabled()
+        if lastPartialPreference != enabled {
+            cancelOCRWake()
+            lastPartialPreference = enabled
+            comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
+            comparisonReference = nil; partialSnapshot = nil; comparisonDisabledKey = nil
+            fullComparisonAfterFrame = nil
+        }
+        if OCRPartialPreference.enabled(), !usesAXExtraction,
+           let lastReceivedCaptureFrameID, frameID <= lastReceivedCaptureFrameID { return }
+        lastReceivedCaptureFrameID = frameID
+        comparisonStreamIdentity = stamp
         updateWorkspaceVisibility()
         guard acceptingFrames, !captureSuspended, selectionSuspension == nil else { return }
         if startupTiming?.firstFrameAt == nil {
@@ -2790,6 +2858,20 @@ final class SessionCoordinator {
 
     private func processMirrorFrame(_ frame: FrameEnvelope) {
         let change = prepareFrame(frame)
+        let partialEnabled = !usesAXExtraction && OCRPartialPreference.enabled()
+        if partialEnabled, comparisonDisabledKey != comparisonKey(frame) {
+            if change.motion.kind == .scroll || change.motion.kind == .sceneChange {
+                fullComparisonAfterFrame = frame.id
+                if usesPartialRefreshSchedule, case .partial? = ocrWakeKind { cancelOCRWake() }
+            }
+            if ocrTask != nil || comparisonTask != nil || ocrWakeTask != nil || (!usesPartialRefreshSchedule && lastRealtimeOCR.duration(to: .now) < capturePolicy.refreshInterval(usesAX: false)) {
+                pendingAutomaticFrame.store(frame)
+            } else {
+                pendingAutomaticFrame.clear()
+                scheduleImageComparison(frame)
+            }
+            return
+        }
         let hasVisualChange = change.changedRatio > 0
         let needsAXSettle = usesAXExtraction && hasVisualChange && change.motion.kind != .initial
         if needsAXSettle {
@@ -2867,13 +2949,13 @@ final class SessionCoordinator {
                 return
             }
             lastRefinementEpoch = stabilityEpoch
-            scheduleOCR(frame, mode: .refinement, roi: nil)
+            scheduleOCR(frame, mode: .refinement, roi: nil, allowPartial: false, bypassInterval: true)
         }
     }
 
     private func scheduleOCR(
         _ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?, followWithRefinement: Bool = false,
-        origin: MirrorStatusOrigin = .automatic
+        origin: MirrorStatusOrigin = .automatic, allowPartial: Bool = true, bypassInterval: Bool = false
     ) {
         guard !modeTransitionInProgress else { return }
         if usesAXExtraction { scheduleAX(frame, origin:origin); return }
@@ -2894,7 +2976,7 @@ final class SessionCoordinator {
         }
         ocrTaskRevision = activeRevision
         showProcessingStatus(.recognizing, frameID: frame.id, origin: origin)
-        if mirrorUpdateStyle == .progressive {
+        if mirrorUpdateStyle == .progressive && !OCRPartialPreference.enabled() {
             display(MirrorFrame(image: frame.image, translatedItems: [], frameID: frame.id))
             PerformanceProfiler.shared.increment("mirror.progressiveFrame")
         }
@@ -2902,7 +2984,7 @@ final class SessionCoordinator {
             guard let self else { return }
             await self.executeOCR(
                 frame, mode: mode, roi: roi, generation: activeGeneration,
-                revision: activeRevision, origin: origin, diagnosticID:diagnosticID
+                revision: activeRevision, origin: origin, diagnosticID:diagnosticID, allowPartial: allowPartial, bypassInterval: bypassInterval
             )
             if self.generation == activeGeneration, self.ocrTaskRevision == activeRevision,
                self.ocrTaskSequence == taskSequence {
@@ -2946,7 +3028,7 @@ final class SessionCoordinator {
             case .skipHighConfidence:
                 PerformanceProfiler.shared.increment("ocr.refinementSkippedHighConfidence")
             case .fullFrameFallback, .lowConfidenceROI:
-                self.scheduleOCR(frame, mode: .refinement, roi: nil)
+                self.scheduleOCR(frame, mode: .refinement, roi: nil, allowPartial: false, bypassInterval: true)
             }
             self.delayedRefinementTask = nil
         }
@@ -2988,24 +3070,27 @@ final class SessionCoordinator {
     private func processPendingAutomaticFrameIfPossible() -> Bool {
         let now = ContinuousClock.now
         let intervalElapsed = lastRealtimeOCR.duration(to: now) >= capturePolicy.refreshInterval(usesAX: usesAXExtraction)
-        guard refreshMode == .automatic, !paused, ocrTask == nil else { return false }
+        guard refreshMode == .automatic, !paused, ocrTask == nil, ocrWakeTask == nil else { return false }
         if axSettleEpoch != nil, lastMotion.duration(to: now) >= capturePolicy.axSettleInterval {
             armAXSettle()
             return true
         }
-        guard let frame = pendingAutomaticFrame.take(when: intervalElapsed) else { return false }
+        guard let frame = pendingAutomaticFrame.take(when: usesPartialRefreshSchedule || intervalElapsed) else { return false }
         PresentationTrace.shared.record("pending.consume", [
             "frame": frame.id, "epoch": stabilityEpoch
         ])
-        lastRealtimeOCR = now
-        scheduleOCR(
-            frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil
-        )
+        if !usesAXExtraction, OCRPartialPreference.enabled(), comparisonDisabledKey != comparisonKey(frame) {
+            guard comparisonTask == nil else { pendingAutomaticFrame.store(frame); return false }
+            scheduleImageComparison(frame)
+        } else {
+            lastRealtimeOCR = now
+            scheduleOCR(frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil)
+        }
         return true
     }
 
     private func performOCR(
-        _ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?, purpose: OCRDiagnosticPurpose, diagnosticID:UUID? = nil
+        _ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?, purpose: OCRDiagnosticPurpose, diagnosticID:UUID? = nil, requestContext: OCRRequestContext? = nil, requestSettings: OCRSettings? = nil
     ) async throws -> OCRService.RecognitionBatch {
         let diagnosticStart=DispatchTime.now().uptimeNanoseconds
         let stage: ProfileStage = mode == .realtime ? .ocrRealtime : .ocrRefinement
@@ -3013,8 +3098,8 @@ final class SessionCoordinator {
             stage, frameID: frame.id, mode: mode.rawValue
         )
         do {
-            let settings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
-            let context = OCRRequestContext(captureScale: frame.captureScale)
+            let settings = requestSettings ?? ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
+            let context = requestContext ?? OCRRequestContext(captureScale: frame.captureScale)
             diagnostics.mark("ocr.request", id:diagnosticID, ["provider":context.provider.rawValue,
                 "model":context.provider == .yomi ? YomiOCR.modelVersion : "vision",
                 "scale":String(context.captureScale),"roi":String(describing:roi)])
@@ -3067,15 +3152,206 @@ final class SessionCoordinator {
         }
     }
 
+    private func comparisonKey(_ frame: FrameEnvelope) -> String {
+        let context = OCRRequestContext(captureScale: frame.captureScale)
+        let profiles = context.provider == .vision ? "\(String(reflecting: ocrSettings[.realtime])):\(String(reflecting: ocrSettings[.refinement])):\(refinementOCRPolicy.automaticStrategy)" : "yomi"
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(profiles):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRPartialPreference.enabled())"
+    }
+
+    private func cancelOCRWake() {
+        ocrWakeSequence &+= 1
+        ocrWakeTask?.cancel(); ocrWakeTask = nil; ocrWakeKind = nil
+    }
+
+    private func deferAutomaticOCR(_ frame: FrameEnvelope, kind: OCRRefreshSchedule.Kind) -> Bool {
+        let remaining = partialRefreshSchedule.remaining(for: kind,
+            fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
+            partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now)
+        guard remaining > .zero else { return false }
+        pendingAutomaticFrame.store(latestCapturedFrame ?? frame)
+        cancelOCRWake()
+        ocrWakeKind = kind
+        let sequence = ocrWakeSequence, activeGeneration = generation, revision = contentRevision
+        diagnostics.event("ocr.interval.wait", ["kind":String(describing:kind),"remaining":String(describing:remaining)])
+        ocrWakeTask = Task { [weak self] in
+            do { try await Task.sleep(for: remaining) } catch { return }
+            guard let self, self.ocrWakeSequence == sequence else { return }
+            self.ocrWakeTask = nil; self.ocrWakeKind = nil
+            guard self.generation == activeGeneration, self.contentRevision == revision,
+                  self.acceptingFrames, !self.captureSuspended, self.selectionSuspension == nil else { return }
+            _ = self.processPendingAutomaticFrameIfPossible()
+        }
+        return true
+    }
+
+    private func scheduleImageComparison(_ frame: FrameEnvelope) {
+        guard comparisonTask == nil, ocrTask == nil, !modeTransitionInProgress else { return }
+        let key = comparisonKey(frame)
+        let reference = comparisonReference?.key == key ? comparisonReference?.image : nil
+        let baselineFrame = comparisonReference?.image.frameID
+        comparisonSequence &+= 1
+        let sequence = comparisonSequence
+        comparisonTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.comparisonWorker.compare(frame.image, frameID: frame.id, reference: reference)
+            guard self.comparisonSequence == sequence else { return }
+            self.comparisonTask = nil
+            guard !Task.isCancelled, self.comparisonKey(frame) == key,
+                  self.comparisonReference?.image.frameID == baselineFrame,
+                  self.ocrTask == nil, self.refreshMode == .automatic, !self.paused,
+                  self.acceptingFrames, !self.captureSuspended, self.selectionSuspension == nil else { return }
+            self.diagnostics.event("ocr.comparison", ["frameID": String(frame.id),
+                "renderSeconds": String(result.renderSeconds), "differenceSeconds": String(result.differenceSeconds),
+                "regions": String(result.regions?.count ?? -1), "divisor": String(OCRComparisonProfile.divisor),
+                "threshold": String(OCRComparisonProfile.threshold)])
+            guard let current = result.current else {
+                self.comparisonDisabledKey = key
+                self.lastRealtimeOCR = .now
+                self.scheduleOCR(frame, mode: self.initialOCRMode(for: self.refinementOCRPolicy.automaticStrategy), roi: nil, allowPartial: false)
+                return
+            }
+            if result.regions?.isEmpty == true && !(self.usesPartialRefreshSchedule && self.fullComparisonAfterFrame != nil) {
+                if !self.processPendingAutomaticFrameIfPossible() { self.scheduleIdleOCRRefinement(frame) }
+                return
+            }
+            self.lastMotion = .now
+            self.stabilityEpoch &+= 1
+            var candidate = frame
+            candidate.comparison = current; candidate.changedRegions = result.regions
+            self.lastRealtimeOCR = .now
+            self.scheduleOCR(candidate, mode: self.initialOCRMode(for: self.refinementOCRPolicy.automaticStrategy), roi: nil)
+        }
+    }
+
+    private func scheduleIdleOCRRefinement(_ frame: FrameEnvelope) {
+        guard OCRProvider.load() == .vision, refinementOCRPolicy.automaticStrategy == .realtimeThenRefinement,
+              lastMotion.duration(to: .now) >= refinementOCRPolicy.delay,
+              lastRefinementEpoch != stabilityEpoch, ocrTask == nil else { return }
+        lastRefinementEpoch = stabilityEpoch
+        switch decideRefinementOCR(observationCount: lastRealtimeObservationCount, japaneseLines: lastRealtimeLines, policy: refinementOCRPolicy) {
+        case .skipHighConfidence: break
+        case .fullFrameFallback, .lowConfidenceROI: scheduleOCR(frame, mode: .refinement, roi: nil, allowPartial: false, bypassInterval: true)
+        }
+    }
+
+    private func partialKey(_ frame: FrameEnvelope, mode: OCRMode) -> String {
+        let context = OCRRequestContext(captureScale: frame.captureScale)
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRRecognitionLanguageChoice.load()):\(OCRPartialPreference.enabled())"
+    }
+
+    private func planPartialOCR(_ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?,
+        origin: MirrorStatusOrigin, allowPartial: Bool, key: String,
+        context: OCRRequestContext, diagnosticID: UUID?) -> (OCRPartialSnapshot, OCRRegionPlan)? {
+        guard OCRPartialPreference.enabled() else { return nil }
+        let started = DispatchTime.now().uptimeNanoseconds
+        var reason = "not_automatic_update"
+        var selected: OCRRegionPlan?
+        defer {
+            diagnostics.event("ocr.partial.plan", frame: diagnosticID, ["reason": reason,
+                "strategy": selected == nil ? "full" : "partial", "regions": String(selected?.regions.count ?? 0),
+                "seconds": String(Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9)])
+        }
+        guard allowPartial, origin == .automatic, roi == nil else { return nil }
+        reason = "no_compatible_baseline"
+        guard let snapshot = partialSnapshot, snapshot.key == key, snapshot.frameID <= frame.id else { return nil }
+        reason = "unknown_damage"
+        guard let dirty = frame.changedRegions else { return nil }
+        if let required = fullComparisonAfterFrame, required <= frame.id { reason = "motion_requires_full"; return nil }
+        reason = "uncalibrated_profile"
+        let settings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
+        guard context.provider == .yomi || settings == OCRSettings.defaultProfile(for: .realtime) else { return nil }
+        reason = "cost_area_or_planning_budget"
+        guard let plan = OCRRegionCost.plan(dirty: dirty, snapshot: snapshot,
+            provider: context.provider, settings: settings, scale: frame.captureScale) else { return nil }
+        selected = plan; reason = "estimated_saving"
+        return (snapshot, plan)
+    }
+
     private func executeOCR(
         _ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?, generation activeGeneration: Int,
-        revision activeRevision: Int, origin: MirrorStatusOrigin, diagnosticID:UUID?
+        revision activeRevision: Int, origin: MirrorStatusOrigin, diagnosticID:UUID?, allowPartial: Bool, bypassInterval: Bool
     ) async {
+        let key = partialKey(frame, mode: mode)
+        let context = OCRRequestContext(captureScale: frame.captureScale)
+        let requestSettings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
+        let referenceKey = comparisonKey(frame)
+        var candidateComparison = frame.comparison
+        if OCRPartialPreference.enabled(), candidateComparison == nil, comparisonDisabledKey != referenceKey {
+            candidateComparison = await comparisonWorker.compare(frame.image, frameID: frame.id, reference: nil).current
+            if candidateComparison == nil { comparisonDisabledKey = referenceKey }
+        }
+        var appliedRegions: [CGRect]?
+        var retainedTranslations: [UUID: String] = [:]
+        var addedIDs: Set<UUID>?
         let batch: OCRService.RecognitionBatch
         do {
-            batch = try await performOCR(
-                frame, mode: mode, roi: roi, purpose: .runtime, diagnosticID:diagnosticID
-            )
+            let prepared = planPartialOCR(frame, mode: mode, roi: roi, origin: origin,
+                allowPartial: allowPartial, key: key, context: context, diagnosticID: diagnosticID)
+            guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
+                  key == partialKey(frame, mode: mode) else { return }
+            if usesPartialRefreshSchedule, !bypassInterval, origin == .automatic, partialRefreshSchedule.lastFull != nil,
+               deferAutomaticOCR(frame, kind: prepared == nil ? .full : .partial) { return }
+            if let (snapshot, plan) = prepared {
+                partialRefreshSchedule.started(.partial, at: .now)
+                let dirty = frame.changedRegions ?? []
+                do {
+                    var fresh: [OCRService.RecognitionBatch] = []
+                    for region in plan.regions {
+                        try Task.checkCancellation()
+                        let result = try await performOCR(frame, mode: mode,
+                            roi: OCRPartialSnapshot.normalized(region, size: snapshot.size),
+                            purpose: .runtime, diagnosticID: diagnosticID, requestContext: context, requestSettings: requestSettings)
+                        // An empty crop cannot distinguish deletion from a recognition miss.
+                        // Verify with full OCR before removing previously recognized content.
+                        if result.lines.isEmpty && plan.replaced.contains(where: {
+                            region.intersects(OCRPartialSnapshot.pixels(snapshot.batch.lines[$0].normalizedRect, size: snapshot.size))
+                        }) { throw OCRPartialError.emptyRecognition }
+                        guard OCRRegionBoundary.accepts(result.lines, region: region, size: snapshot.size) else { throw OCRPartialError.boundary }
+                        fresh.append(result)
+                    }
+                    let removed = Set(plan.replaced.map { snapshot.batch.lines[$0].id })
+                    let kept = snapshot.batch.lines.filter { !removed.contains($0.id) }
+                    let added = fresh.flatMap(\.lines)
+                    addedIDs = Set(added.map(\.id))
+                    appliedRegions = plan.regions
+                    retainedTranslations = snapshot.translations.filter { !removed.contains($0.key) }
+                    let keptDebug = snapshot.batch.debugItems.filter { item in
+                        !plan.regions.contains { $0.intersects(OCRPartialSnapshot.pixels(item.normalizedRect, size: snapshot.size)) }
+                    }
+                    batch = OCRService.RecognitionBatch(lines: kept + added,
+                        debugItems: keptDebug + fresh.flatMap(\.debugItems),
+                        rawObservationCount: keptDebug.count + fresh.reduce(0) { $0 + $1.rawObservationCount },
+                        missingCandidateCount: keptDebug.filter { $0.status == .noCandidate }.count + fresh.reduce(0) { $0 + $1.missingCandidateCount },
+                        confidenceRejected: snapshot.batch.confidenceRejected.filter { rejected in
+                            !plan.regions.contains { $0.intersects(OCRPartialSnapshot.pixels(rejected.normalizedRect, size: snapshot.size)) }
+                        } + fresh.flatMap(\.confidenceRejected))
+                    diagnostics.add("ocr-partial-plan.json", document: .init([
+                        "dirtyPixels": dirty.map { [$0.minX, $0.minY, $0.width, $0.height] },
+                        "regionsPixels": plan.regions.map { [$0.minX, $0.minY, $0.width, $0.height] }
+                    ], estimatedBytes: (dirty.count + plan.regions.count) * 128), to: diagnosticID)
+                    diagnostics.add("ocr-partial-replacement-ids.json", document: .init(plan.replaced.map {
+                        snapshot.batch.lines[$0].id.uuidString
+                    }, estimatedBytes: plan.replaced.count * 48), to: diagnosticID)
+                    diagnostics.event("ocr.partial.prepared", frame: diagnosticID, [
+                        "regions": String(plan.regions.count), "removed": String(removed.count),
+                        "added": String(added.count), "retained": String(kept.count)])
+                } catch {
+                    try Task.checkCancellation()
+                    diagnostics.event("ocr.partial.fallback", frame: diagnosticID, ["domain": (error as NSError).domain, "code": String((error as NSError).code)])
+                    if usesPartialRefreshSchedule {
+                        fullComparisonAfterFrame = frame.id
+                        if origin == .automatic, deferAutomaticOCR(frame, kind: .full) { return }
+                    }
+                    partialRefreshSchedule.started(.full, at: .now)
+                    batch = try await performOCR(frame, mode: mode, roi: nil, purpose: .runtime,
+                        diagnosticID: diagnosticID, requestContext: context, requestSettings: requestSettings)
+                }
+            } else {
+                diagnostics.event("ocr.partial.selection", frame: diagnosticID, ["strategy": "full"])
+                partialRefreshSchedule.started(.full, at: .now)
+                batch = try await performOCR(frame, mode: mode, roi: roi, purpose: .runtime,
+                    diagnosticID: diagnosticID, requestContext: context, requestSettings: requestSettings)
+            }
         } catch {
             diagnostics.error(error,stage:"ocr",id:diagnosticID)
             logger.error("OCR failed: \(error.localizedDescription, privacy: .public)")
@@ -3086,7 +3362,8 @@ final class SessionCoordinator {
             }
             return
         }
-        guard generation == activeGeneration, contentRevision == activeRevision else {
+        guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
+              key == partialKey(frame, mode: mode) else {
             diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_ocr"])
             PerformanceProfiler.shared.increment("ocr.staleResult")
             return
@@ -3129,7 +3406,7 @@ final class SessionCoordinator {
             lastRealtimeLines = lines
         }
 
-        let translationTasks: [Task<TranslationResult?, Never>] = lines.map { line in
+        let translationTasks: [Task<TranslationResult?, Never>] = lines.filter { addedIDs == nil || addedIDs!.contains($0.id) }.map { line in
             Task { [broker] in
                 do {
                     let started=Date()
@@ -3150,10 +3427,38 @@ final class SessionCoordinator {
             .translating(completed: 0, total: lines.count), frameID: frame.id, origin: origin
         )
 
+        let retained = lines.compactMap { line in
+            retainedTranslations[line.id].map { TranslationResult(line: line, translated: $0) }
+        }
+        func commitPartialState(_ translations: [TranslationResult]) {
+            guard !Task.isCancelled, key == partialKey(frame, mode: mode) else { return }
+            guard OCRPartialPreference.enabled() else {
+                partialSnapshot = nil
+                comparisonReference = nil
+                return
+            }
+            let translated = Dictionary(uniqueKeysWithValues: translations.map { ($0.line.id, $0.translated) })
+            if partialSnapshot?.frameID == frame.id, partialSnapshot?.key == key {
+                partialSnapshot?.translations = translated
+                return
+            }
+            partialSnapshot = OCRPartialSnapshot(batch: batch, key: key, frameID: frame.id,
+                size: CGSize(width: frame.image.width, height: frame.image.height), scale: frame.captureScale,
+                translations: translated, previous: partialSnapshot)
+            if let candidateComparison {
+                if let appliedRegions, var reference = comparisonReference, reference.key == referenceKey {
+                    reference.image.apply(candidateComparison, inside: appliedRegions)
+                    comparisonReference = reference
+                } else { comparisonReference = (referenceKey, candidateComparison) }
+            } else { comparisonReference = nil }
+            if addedIDs == nil, let required = fullComparisonAfterFrame, required <= frame.id { fullComparisonAfterFrame = nil }
+            diagnostics.event("ocr.partial.committed", frame: diagnosticID, ["kind": addedIDs == nil ? "full" : "partial",
+                "frameID": String(frame.id), "lines": String(batch.lines.count)])
+        }
         if mirrorUpdateStyle == .atomic {
-            var completed: [TranslationResult] = []
+            var completed: [TranslationResult] = retained
             completed.reserveCapacity(translationTasks.count)
-            var finishedCount = 0
+            var finishedCount = retained.count
             for task in translationTasks {
                 if let result = await task.value { completed.append(result) }
                 finishedCount += 1
@@ -3164,6 +3469,8 @@ final class SessionCoordinator {
                 )
             }
             guard generation == activeGeneration, contentRevision == activeRevision else { return }
+            guard !Task.isCancelled, key == partialKey(frame, mode: mode) else { return }
+            commitPartialState(completed)
             let items = makeMirrorItems(
                 frameID: frame.id,
                 recognizedLines: recognized,
@@ -3204,10 +3511,14 @@ final class SessionCoordinator {
         }
 
         if mirrorUpdateStyle == .progressive {
+            guard !Task.isCancelled, key == partialKey(frame, mode: mode) else { return }
+            commitPartialState(retained)
             display(MirrorFrame(
                 image: frame.image,
                 translatedItems: makeMirrorItems(
-                    frameID: frame.id, recognizedLines: recognized, translations: []
+                    frameID: frame.id, recognizedLines: recognized, translations: retained.map {
+                        MirrorTranslation(frameID: frame.id, line: $0.line, translatedText: $0.translated)
+                    }
                 ),
                 ocrDebugItems: debugItems,
                 frameID: frame.id
@@ -3216,18 +3527,19 @@ final class SessionCoordinator {
                 for task in translationTasks {
                     group.addTask { await task.value }
                 }
-                var completed: [TranslationResult] = []
-                completed.reserveCapacity(translationTasks.count)
-                var finishedCount = 0
+                var completed: [TranslationResult] = retained
+                completed.reserveCapacity(lines.count)
+                var finishedCount = retained.count
                 while let next = await group.next() {
                     guard generation == activeGeneration, contentRevision == activeRevision,
-                          mirrorUpdateStyle == .progressive else {
+                          mirrorUpdateStyle == .progressive, !Task.isCancelled, key == partialKey(frame, mode: mode) else {
                         group.cancelAll()
                         return
                     }
                     finishedCount += 1
                     if let result = next {
                         completed.append(result)
+                        commitPartialState(completed)
                         let items = makeMirrorItems(
                             frameID: frame.id,
                             recognizedLines: recognized,

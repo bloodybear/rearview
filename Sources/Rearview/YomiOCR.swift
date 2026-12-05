@@ -5,12 +5,14 @@ import Darwin
 struct OCRRequestContext: Sendable, Equatable {
     var provider: OCRProvider
     var minimumConfidence: Float
+    var recognitionLanguageChoice: OCRRecognitionLanguageChoice
     var captureScale: Double
     init(provider: OCRProvider = .load(), captureScale: Double = 1) {
         self.provider = provider; self.captureScale = captureScale
+        self.recognitionLanguageChoice = .load()
         self.minimumConfidence = OCRRecognitionPolicy.load(provider: provider)
     }
-    var cacheIdentity: String { "\(provider.rawValue):\(provider == .yomi ? YomiOCR.modelVersion : "vision"):confidence=\(minimumConfidence):scale=\(captureScale)" }
+    var cacheIdentity: String { "\(provider.rawValue):\(provider == .yomi ? YomiOCR.modelVersion : "vision"):confidence=\(minimumConfidence):scale=\(captureScale):languages=\(recognitionLanguageChoice.rawValue)" }
 }
 
 struct YomiOCRResult: Codable, Sendable {

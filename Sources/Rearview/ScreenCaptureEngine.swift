@@ -49,6 +49,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private let scaleLock = NSLock()
     private var requestedScale: Double = 1
     private var nextFrameID: UInt64 = 0
+    private let frameStamp = CaptureFrameStamp()
+    func frameGeneration(for frameID: UInt64) -> UUID? { frameStamp.token(for: frameID) }
+    private func invalidateFrameGeneration() { frameStamp.invalidate() }
     private var captureTarget: CaptureTarget = .allContent
     private var currentDisplayID: CGDirectDisplayID?
     private var currentPolicy = CapturePolicy()
@@ -89,6 +92,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 object: nil, queue: nil
             ) { [weak self] _ in self?.requestRecovery() }
         }
+        invalidateFrameGeneration()
         self.onFrame = onFrame
         currentPolicy = policy
         do {
@@ -117,6 +121,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
             self.stream = stream
+            frameStamp.activate(stream)
             self.activeFilter = filter
             self.configuration = configuration
             captureTarget = target
@@ -152,6 +157,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
         configuration.minimumFrameInterval = interval
         do {
+            invalidateFrameGeneration()
             try await stream.updateConfiguration(configuration)
         } catch {
             configuration.minimumFrameInterval = previousInterval
@@ -177,8 +183,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                 throw TranslatorError.noDisplay
             }
             let filter = try makeFilter(content: content, display: display, target: captureTarget)
+            invalidateFrameGeneration()
             try await stream.updateContentFilter(filter)
-        activeFilter = filter
+            activeFilter = filter
             currentDisplayID = displayID
         }
         let sourceRect = pixelAlignedCaptureRect(
@@ -188,6 +195,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         configuration.sourceRect = sourceRect
         configuration.width = max(1, Int((sourceRect.width * backingScale).rounded()))
         configuration.height = max(1, Int((sourceRect.height * backingScale).rounded()))
+        invalidateFrameGeneration()
         try await stream.updateConfiguration(configuration)
         PerformanceProfiler.shared.setSelection(width: configuration.width, height: configuration.height)
     }
@@ -208,6 +216,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             throw TranslatorError.noDisplay
         }
         let filter = try makeFilter(content: content, display: display, target: target)
+        invalidateFrameGeneration()
         try await stream.updateContentFilter(filter)
         activeFilter = filter
         captureTarget = target
@@ -236,6 +245,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     private func stopSerial() async {
+        frameStamp.deactivate()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
@@ -266,7 +276,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of outputType: SCStreamOutputType
     ) {
-        guard outputType == .screen else { return }
+        guard outputType == .screen, let sampleGeneration = frameStamp.begin(stream) else { return }
         // Stop notifications can have no image buffer. Inspect status before pixel guards.
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
             as? [[SCStreamFrameInfo: Any]],
@@ -281,17 +291,17 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         nextFrameID &+= 1
         let frameID = nextFrameID
         let receivedAt = DispatchTime.now().uptimeNanoseconds
+        let frameAttachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         let conversion = PerformanceProfiler.shared.begin(.captureConversion, frameID: frameID)
-        let image = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(image, from: image.extent) else {
+        guard let cgImage = CaptureImageRenderer.makeImage(from: pixelBuffer, context: ciContext) else {
             PerformanceProfiler.shared.end(conversion)
             return
         }
         PerformanceProfiler.shared.end(conversion)
-        onPerformanceFrame?(frameID,receivedAt,DispatchTime.now().uptimeNanoseconds)
-        let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
-        let frameScale = (attachments?.first?[.scaleFactor] as? NSNumber)?.doubleValue
+        let frameScale = (frameAttachments?.first?[.scaleFactor] as? NSNumber)?.doubleValue
         let scale = frameScale.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil } ?? scaleLock.withLock { requestedScale }
+        guard frameStamp.publish(stream, generation: sampleGeneration, frameID: frameID) else { return }
+        onPerformanceFrame?(frameID,receivedAt,DispatchTime.now().uptimeNanoseconds)
         onFrame?(cgImage, frameID, receivedAt, scale)
     }
 

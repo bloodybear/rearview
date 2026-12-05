@@ -112,6 +112,9 @@ private final class TestTargetResolver: SessionTargetResolver {
 }
 
 private final class TestOCRProvider: SessionOCRProvider, @unchecked Sendable {
+    var batchForROI: (@Sendable (CGRect?) throws -> OCRService.RecognitionBatch)?
+    var regions: [CGRect?] { contextLock.withLock { recordedRegions } }
+    private var recordedRegions: [CGRect?] = []
     let batch: OCRService.RecognitionBatch
     let gate: TestGate?
     let gatedWidth: Int?
@@ -121,7 +124,7 @@ private final class TestOCRProvider: SessionOCRProvider, @unchecked Sendable {
     func recognize(image: CGImage, mode: OCRMode, regionOfInterest: CGRect?,
         includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
         includesEnglish: Bool, context: OCRRequestContext) async throws -> OCRService.RecognitionBatch {
-        contextLock.withLock { recordedContexts.append(context) }
+        contextLock.withLock { recordedContexts.append(context); recordedRegions.append(regionOfInterest) }
         return try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
             includeRejectedAlternatives: includeRejectedAlternatives, settings: settings, direction: direction)
     }
@@ -138,7 +141,7 @@ private final class TestOCRProvider: SessionOCRProvider, @unchecked Sendable {
         direction: TranslationDirection
     ) async throws -> OCRService.RecognitionBatch {
         if let gate, gatedWidth == nil || gatedWidth == image.width { await gate.wait() }
-        return batch
+        return try batchForROI?(regionOfInterest) ?? batch
     }
 }
 
@@ -1690,6 +1693,279 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         coordinator.setPaused(false)
         try await waitFor { output.frames.last?.translatedItems.contains(where: { $0.translatedText == "영어 번역" }) == true }
         XCTAssertTrue(broker.options.allSatisfy { $0.sourceLanguage == .english })
+    }
+
+    func testPartialOCRReplacesOnlyIntersectingLinesForBothProviders() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
+                    "realtimeOCRIntervalMilliseconds", "ocr.yomi.minimumIntervalMilliseconds"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) } } }
+        defaults.set(true, forKey: OCRPartialPreference.key)
+        defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue, forKey: RefinementOCRPolicy.automaticStrategyKey)
+        defaults.set(100, forKey: "realtimeOCRIntervalMilliseconds")
+        defaults.set(100, forKey: "ocr.yomi.minimumIntervalMilliseconds")
+        for provider in OCRProvider.allCases {
+            provider.save()
+            for style in [MirrorUpdateStyle.atomic, .progressive] {
+                let first = RecognizedLine(sourceText: "価格一", normalizedRect: CGRect(x: 0.1, y: 0.7, width: 0.2, height: 0.05), confidence: 1, background: .lightBackground, foreground: .darkText)
+                let unchanged = RecognizedLine(sourceText: "在庫", normalizedRect: CGRect(x: 0.6, y: 0.2, width: 0.2, height: 0.05), confidence: 1, background: .lightBackground, foreground: .darkText)
+                let replacement = RecognizedLine(sourceText: "価格二", normalizedRect: first.normalizedRect, confidence: 1, background: .lightBackground, foreground: .darkText)
+                let extra = (0..<8).map { row in
+                    RecognizedLine(sourceText: "設定を保存して次のページへ進みます", normalizedRect: CGRect(x: 0.6, y: 0.32 + Double(row) * 0.07, width: 0.3, height: 0.025), confidence: 1, background: .lightBackground, foreground: .darkText)
+                }
+                let initial = makeBatch(lines: [first, unchanged] + extra)
+                let changed = makeBatch(lines: [replacement])
+                let ocr = TestOCRProvider(batch: initial)
+                ocr.batchForROI = { roi in roi == nil ? initial : changed }
+                let capture = TestCaptureProvider(), output = TestOutputSink()
+                let translator = TestTranslationProvider(translations: ["価格一":"가격1", "価格二":"가격2", "在庫":"재고"])
+                let (screen, selection) = try makeScreenAndSelection()
+                let coordinator = SessionCoordinator(broker: translator, capture: capture, targetResolver: TestTargetResolver(), ocr: ocr, outputSink: output, createsOutputWindow: false)
+                coordinatorsUnderTest.append(coordinator)
+                try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: style, captureTarget: .allContent)
+                coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
+                func pixels(_ patch: UInt8? = nil, background: UInt8 = 40) -> CGImage {
+                    var values = [UInt8](repeating: background, count: 1000 * 1000)
+                    if let patch { for y in 260..<290 { for x in 120..<280 { values[y*1000+x] = patch } } }
+                    return CGImage(width: 1000, height: 1000, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: 1000,
+                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                        provider: CGDataProvider(data: Data(values) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+                }
+                let image = pixels()
+                capture.emit(image, frameID: 1)
+                try await waitFor { output.frames.last?.translatedItems.count == 10 }
+                try await Task.sleep(for: .milliseconds(130))
+                capture.emit(pixels(180), frameID: 2)
+                try await waitFor { output.frames.last?.translatedItems.contains { $0.translatedText == "가격2" } == true }
+                XCTAssertEqual(output.frames.last?.translatedItems.count, 10)
+                XCTAssertTrue(output.frames.last?.translatedItems.contains { $0.id == unchanged.id } == true)
+                XCTAssertEqual(translator.calls.filter { $0 == "在庫" }.count, 1)
+                XCTAssertEqual(ocr.regions.count, 2)
+                XCTAssertNotNil(ocr.regions.last!)
+                let empty = makeBatch(lines: [])
+                let deleted = makeBatch(lines: initial.lines.filter { $0.id != first.id })
+                ocr.batchForROI = { roi in roi == nil ? deleted : empty }
+                try await Task.sleep(for: .milliseconds(130))
+                capture.emit(pixels(220), frameID: 3)
+                try await waitFor { output.frames.last?.frameID == 3 && output.frames.last?.translatedItems.count == 9 }
+                XCTAssertEqual(output.frames.last?.translatedItems.first?.id, unchanged.id)
+                XCTAssertNil(ocr.regions.last!, "Empty replacement must be verified by full OCR")
+                // An ROI failure must not commit a half-replacement; full fallback restores a coherent result.
+                ocr.batchForROI = { roi in if roi != nil { throw TestSessionError.captureStart }; return initial }
+                try await Task.sleep(for: .milliseconds(130))
+                capture.emit(pixels(255), frameID: 4)
+                try await waitFor { output.frames.last?.frameID == 4 && output.frames.last?.translatedItems.count == 10 }
+                XCTAssertNil(ocr.regions.last!)
+                // A scene-wide pixel change must use full recognition.
+                try await Task.sleep(for: .milliseconds(130))
+                capture.emit(pixels(background: 120), frameID: 5)
+                try await waitFor { output.frames.last?.frameID == 5 && output.frames.last?.translatedItems.count == 10 }
+                XCTAssertNil(ocr.regions.last!)
+                // Identical pixels must not create an OCR storm.
+                let before = ocr.regions.count
+                capture.emit(pixels(background: 120), frameID: 6)
+                try await Task.sleep(for: .milliseconds(150))
+                XCTAssertEqual(ocr.regions.count, before)
+                // A new narrow pixel change wakes OCR after idle; the configured ROI failure still falls back.
+                capture.emit(pixels(220, background: 120), frameID: 7)
+                try await waitFor { output.frames.last?.frameID == 7 }
+                XCTAssertNil(ocr.regions.last!)
+                await coordinator.stop()
+            }
+        }
+    }
+
+    func testVisionUnsupportedPartialProfilesUseFullInterval() async throws {
+        let defaults = UserDefaults.standard
+        let profileKeys = [OCRMode.realtime, .refinement].flatMap { mode in
+            ["engine","level","minimumTextHeight","revision","languageCorrection","autoLanguage","imageScale"].map { "ocr.\(mode.rawValue)." + $0 }
+        }
+        let keys = profileKeys + [OCRProvider.defaultsKey, OCRPartialPreference.key,
+            OCRProviderSettings.intervalKey(for:.vision), OCRProviderSettings.visionPartialIntervalKey,
+            RefinementOCRPolicy.automaticStrategyKey, RefinementOCRPolicy.manualStrategyKey,
+            RefinementOCRPolicy.alwaysRunKey, RefinementOCRPolicy.confidenceThresholdKey,
+            RefinementOCRPolicy.delayMillisecondsKey]
+        let saved = keys.map { defaults.object(forKey:$0) }
+        defer { for (key,value) in zip(keys,saved) {
+            if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}
+        } }
+        OCRProvider.vision.save()
+        defaults.set(true,forKey:OCRPartialPreference.key)
+        defaults.set(500,forKey:OCRProviderSettings.intervalKey(for:.vision))
+        defaults.set(0,forKey:OCRProviderSettings.visionPartialIntervalKey)
+        let line = makeLine(sourceText:"設定項目の説明文")
+        for strategy in [OCRExecutionStrategy.realtimeImmediately, .refinementImmediately] {
+            RefinementOCRPolicy(automaticStrategy:strategy).save()
+            OCRSettings.defaultProfile(for:.refinement).save(mode:.refinement)
+            OCRSettings(usesLanguageCorrection:!OCRSettings.defaultUsesLanguageCorrection).save(mode:.realtime)
+            let capture = TestCaptureProvider(), output = TestOutputSink()
+            let ocr = TestOCRProvider(batch:makeBatch(lines:[line]))
+            let coordinator = try await makeCoordinator(capture:capture,ocr:ocr,
+                translator:TestTranslationProvider(translations:["設定項目の説明文":"설정 설명"]),output:output)
+            let first = makeImage(width:1000,height:1000,gray:40)
+            capture.emit(first,frameID:1)
+            try await waitFor {output.frames.count == 1 && coordinator.automaticOCRSettled}
+            var pixels = [UInt8](repeating:40,count:1000*1000)
+            for y in 260..<290 {for x in 120..<280 {pixels[y*1000+x]=180}}
+            let changed = CGImage(width:1000,height:1000,bitsPerComponent:8,bitsPerPixel:8,bytesPerRow:1000,
+                space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.none.rawValue),
+                provider:CGDataProvider(data:Data(pixels) as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
+            capture.emit(changed,frameID:2)
+            try await waitFor {coordinator.diagnosticSnapshot().events.contains {
+                $0.name == "ocr.interval.wait" && $0.fields["kind"] == "full"
+            }}
+            try await waitFor {output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled}
+            XCTAssertEqual(ocr.regions.count,2)
+            XCTAssertTrue(ocr.regions.allSatisfy {$0 == nil})
+            let mode = strategy == .refinementImmediately ? "refinement":"realtime"
+            XCTAssertTrue(coordinator.diagnosticSnapshot().events.contains {
+                $0.name == "ocr.finished" && $0.fields["ocrMode"] == mode
+            })
+            await coordinator.stop()
+        }
+    }
+
+    func testVisionIdleRefinementBypassesAutomaticFullInterval() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key,
+            OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.visionPartialIntervalKey,
+            RefinementOCRPolicy.automaticStrategyKey, RefinementOCRPolicy.manualStrategyKey,
+            RefinementOCRPolicy.alwaysRunKey, RefinementOCRPolicy.confidenceThresholdKey,
+            RefinementOCRPolicy.delayMillisecondsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key,value) in zip(keys,saved) {
+            if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) }
+        } }
+        OCRProvider.vision.save()
+        defaults.set(true,forKey:OCRPartialPreference.key)
+        defaults.set(2000,forKey:OCRProviderSettings.intervalKey(for: .vision))
+        defaults.set(2000,forKey:OCRProviderSettings.visionPartialIntervalKey)
+        RefinementOCRPolicy(automaticStrategy:.realtimeThenRefinement,
+            alwaysRun:true,delayMilliseconds:50).save()
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let ocr = TestOCRProvider(batch:makeBatch(lines:[makeLine(sourceText:"設定")]))
+        let coordinator = try await makeCoordinator(capture:capture,ocr:ocr,
+            translator:TestTranslationProvider(translations:["設定":"설정"]),output:output)
+        let image = makeImage(width:1000,height:1000,gray:80)
+        capture.emit(image,frameID:1)
+        try await waitFor { output.frames.count == 1 && coordinator.automaticOCRSettled }
+        try await Task.sleep(for:.milliseconds(80))
+        let started = ContinuousClock.now
+        capture.emit(image,frameID:2)
+        try await waitFor { coordinator.diagnosticSnapshot().events.contains {
+            $0.name == "ocr.finished" && $0.fields["ocrMode"] == "refinement"
+        } }
+        XCTAssertLessThan(started.duration(to:.now),.milliseconds(1000))
+        XCTAssertNil(ocr.regions.last!)
+        await coordinator.stop()
+    }
+
+    func testYomiSeparateIntervalsWakeLatestFrameAndThrottleFailedPartial() async throws {
+        try await verifySeparateIntervals(provider: .yomi)
+    }
+    func testVisionSeparateIntervalsWakeLatestFrameAndThrottleFailedPartial() async throws {
+        try await verifySeparateIntervals(provider: .vision)
+    }
+    private func verifySeparateIntervals(provider: OCRProvider) async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRPartialPreference.key, OCRProvider.defaultsKey, OCRProviderSettings.partialIntervalKey(for: provider),
+                    OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi), RefinementOCRPolicy.automaticStrategyKey]
+        let saved = keys.map { defaults.object(forKey:$0) }
+        defer { for (key,value) in zip(keys,saved) { if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)} } }
+        provider.save()
+        defaults.set(true,forKey:OCRPartialPreference.key)
+        defaults.set(100,forKey:OCRProviderSettings.partialIntervalKey(for: provider))
+        defaults.set(500,forKey:OCRProviderSettings.intervalKey(for: provider))
+        let first = RecognizedLine(sourceText:"価格一",normalizedRect:CGRect(x:0.1,y:0.7,width:0.2,height:0.05),confidence:1,background:.lightBackground,foreground:.darkText)
+        let next = RecognizedLine(sourceText:"価格二",normalizedRect:first.normalizedRect,confidence:1,background:.lightBackground,foreground:.darkText)
+        let extra = (0..<8).map { row in RecognizedLine(sourceText:"設定項目の説明文",normalizedRect:CGRect(x:0.6,y:0.2+Double(row)*0.07,width:0.3,height:0.025),confidence:1,background:.lightBackground,foreground:.darkText) }
+        let initial = makeBatch(lines:[first]+extra), changed = makeBatch(lines:[next])
+        let ocr = TestOCRProvider(batch:initial)
+        ocr.batchForROI = { roi in roi == nil ? initial : changed }
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let coordinator = try await makeCoordinator(capture:capture,ocr:ocr,translator:TestTranslationProvider(translations:["価格一":"가격1","価格二":"가격2"]),output:output)
+        func image(_ value:UInt8, background:UInt8 = 40) -> CGImage {
+            var values = [UInt8](repeating:background,count:1000*1000)
+            for y in 260..<290 {for x in 120..<280 {values[y*1000+x]=value}}
+            return CGImage(width:1000,height:1000,bitsPerComponent:8,bitsPerPixel:8,bytesPerRow:1000,
+                space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.none.rawValue),provider:CGDataProvider(data:Data(values) as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
+        }
+        capture.emit(image(40),frameID:1)
+        try await waitFor {output.frames.last?.translatedItems.count == 9}
+        capture.emit(image(180),frameID:2)
+        try await waitFor {coordinator.diagnosticSnapshot().events.contains {$0.name == "ocr.interval.wait" && $0.fields["kind"] == "partial"}}
+        capture.emit(image(200),frameID:3)
+        // No more captures: the timer must wake, consume the latest pixels and use ROI.
+        try await waitFor {output.frames.last?.frameID == 3}
+        XCTAssertFalse(output.frames.contains {$0.frameID == 2})
+        XCTAssertEqual(ocr.regions.count,2)
+        XCTAssertNotNil(ocr.regions.last!)
+        ocr.batchForROI = { roi in if roi != nil {throw TestSessionError.captureStart};return initial }
+        capture.emit(image(240),frameID:4)
+        try await waitFor {coordinator.diagnosticSnapshot().events.contains {$0.name == "ocr.partial.fallback"}}
+        XCTAssertEqual(output.frames.last?.frameID,3)
+        capture.emit(image(255),frameID:5)
+        try await waitFor {output.frames.last?.frameID == 5}
+        XCTAssertNil(ocr.regions.last!)
+        XCTAssertFalse(output.frames.contains {$0.frameID == 4})
+        XCTAssertEqual(ocr.regions.count,4)
+        try await waitFor {coordinator.automaticOCRSettled}
+        defaults.set(1000,forKey:OCRProviderSettings.partialIntervalKey(for: provider))
+        ocr.batchForROI = {roi in roi == nil ? initial : changed}
+        let waits = coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count
+        capture.emit(image(180),frameID:6)
+        try await waitFor {coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count > waits}
+        let manualStart = ContinuousClock.now
+        coordinator.translateImmediately()
+        try await waitFor {output.frames.last?.frameID == 6 && coordinator.automaticOCRSettled}
+        XCTAssertLessThan(manualStart.duration(to:.now), .milliseconds(500))
+        XCTAssertNil(ocr.regions.last!)
+        let beforePause = ocr.regions.count
+        let waitsBeforePause = coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count
+        capture.emit(image(220),frameID:7)
+        try await waitFor {coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count > waitsBeforePause}
+        coordinator.setPaused(true)
+        capture.emit(image(255),frameID:8)
+        try await Task.sleep(for:.milliseconds(1100))
+        XCTAssertEqual(ocr.regions.count,beforePause)
+        coordinator.setPaused(false)
+        try await waitFor {output.frames.last?.frameID == 8 && coordinator.automaticOCRSettled}
+        XCTAssertNil(ocr.regions.last!)
+        let sceneWaits = coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count
+        capture.emit(image(180),frameID:9)
+        try await waitFor {coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count > sceneWaits}
+        let sceneStart = ContinuousClock.now
+        capture.emit(makeImage(width:1000,height:1000,gray:120),frameID:10)
+        try await waitFor {output.frames.last?.frameID == 10}
+        // An urgent full update follows the 500ms full deadline, not the 1000ms partial deadline.
+        XCTAssertLessThan(sceneStart.duration(to:.now), .milliseconds(850))
+        XCTAssertNil(ocr.regions.last!)
+        try await waitFor {coordinator.automaticOCRSettled}
+        defaults.set(0,forKey:OCRProviderSettings.partialIntervalKey(for: provider))
+        let crossing = RecognizedLine(sourceText:"境界",normalizedRect:CGRect(x:0,y:0.7,width:1,height:0.05),confidence:1,background:.lightBackground,foreground:.darkText)
+        let crossingBatch = makeBatch(lines:[crossing])
+        ocr.batchForROI = {roi in roi == nil ? initial : crossingBatch}
+        let beforeBoundary = ocr.regions.count
+        capture.emit(image(180,background:120),frameID:11)
+        try await waitFor {output.frames.last?.frameID == 11}
+        XCTAssertEqual(ocr.regions.count,beforeBoundary+2)
+        XCTAssertNil(ocr.regions.last!)
+        XCTAssertFalse(output.frames.last?.ocrDebugItems.contains {$0.rawText == "境界"} == true)
+        try await waitFor {coordinator.automaticOCRSettled}
+        defaults.set(2000,forKey:OCRProviderSettings.partialIntervalKey(for:provider))
+        let beforeSwitchWaits = coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count
+        capture.emit(image(240,background:120),frameID:12)
+        try await waitFor {coordinator.diagnosticSnapshot().events.filter {$0.name == "ocr.interval.wait"}.count > beforeSwitchWaits}
+        let other: OCRProvider = provider == .vision ? .yomi : .vision
+        defaults.set(2000,forKey:OCRProviderSettings.intervalKey(for:other))
+        let beforeSwitch = ocr.contexts.count, switchStart = ContinuousClock.now
+        other.save();coordinator.ocrProviderChanged()
+        try await waitFor {ocr.contexts.last?.provider == other && coordinator.automaticOCRSettled}
+        XCTAssertLessThan(switchStart.duration(to:.now),.milliseconds(500))
+        XCTAssertEqual(ocr.contexts.count,beforeSwitch+1)
+        XCTAssertNil(ocr.regions.last!)
+        await coordinator.stop()
     }
 
     private func makeCoordinator(

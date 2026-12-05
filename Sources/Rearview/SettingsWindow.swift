@@ -207,6 +207,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var engineInfo: NSTextField?
     private var advancedOCRBody: NSView?
     private var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
+    private let partialOCRSwitch = NSSwitch()
+    private let partialIntervalField = NSTextField()
+    private let partialIntervalStepper = NSStepper()
+    private var partialIntervalRow: NSView?
+    private var ocrIntervalTitleLabel: NSTextField?
+    private var ocrIntervalDescriptionLabel: NSTextField?
     private let ocrIntervalField = NSTextField()
     private let ocrIntervalStepper = NSStepper()
     private let axScrollCoordinateCorrectionSwitch = NSSwitch()
@@ -371,6 +377,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateCapturePolicyControls(CapturePolicy.load())
         ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRRecognitionPolicy.minimumConfidence)
         ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
+        partialOCRSwitch.state = OCRPartialPreference.enabled() ? .on : .off
         let refinementPolicy = RefinementOCRPolicy.load()
         automaticStrategyPopup.selectItem(withTitle: refinementPolicy.automaticStrategy.title)
         manualStrategyPopup.selectItem(withTitle: refinementPolicy.manualStrategy.title)
@@ -571,10 +578,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         info.font = .systemFont(ofSize: 12)
         info.textColor = .secondaryLabelColor
         engineInfo = info
+        let partialRow = makePreferenceRow(title: L10n.text("부분 OCR 최소 간격"), description: L10n.text("선택한 엔진의 부분 갱신 시작 간격입니다. 0ms: 추가 대기 없음. 처리 중에는 최신 화면으로 합칩니다. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialIntervalField, stepper: partialIntervalStepper, unit: "ms"))
+        partialIntervalRow = partialRow
         let ocrExecutionSection = makeSection(title: L10n.text("OCR 실행 방식"), rows: [
             makePreferenceRow(title: L10n.text("OCR 엔진"), description: L10n.text("인식에 사용할 OCR 엔진을 선택합니다."), control: ocrProviderPopup),
             info,
             makePreferenceRow(title: L10n.text("OCR 최소 간격"), description: L10n.text("선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: ocrIntervalField, stepper: ocrIntervalStepper, unit: "ms")),
+            makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다."), control: partialOCRSwitch),
+            partialRow,
             automaticRow,
             manualRow,
         ])
@@ -764,7 +775,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
+    @objc private func partialOCRChanged(_ sender: NSSwitch) {
+        UserDefaults.standard.set(sender.state == .on, forKey: OCRPartialPreference.key)
+        updateOCRProviderControls()
+        onCapturePolicyChange?(CapturePolicy.load())
+    }
+
+    @objc private func partialIntervalChanged(_ sender: Any?) {
+        if sender as AnyObject === partialIntervalStepper { partialIntervalField.integerValue = partialIntervalStepper.integerValue }
+        UserDefaults.standard.set(min(2000, max(0, partialIntervalField.integerValue)), forKey: OCRProviderSettings.partialIntervalKey(for: OCRProvider.load()))
+        updateOCRProviderControls()
+        onCapturePolicyChange?(CapturePolicy.load())
+    }
+
     private func configureControls() {
+        partialOCRSwitch.target = self
+        partialOCRSwitch.action = #selector(partialOCRChanged(_:))
         selectionHotKeyButton.bezelStyle = .rounded
         selectionHotKeyButton.target = self
         selectionHotKeyButton.action = #selector(recordSelectionHotKey)
@@ -890,6 +916,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             range: CapturePolicy.targetFPSRange, increment: 1,
             action: #selector(capturePolicyChanged)
         )
+        configureNumberControl(field: partialIntervalField, stepper: partialIntervalStepper,
+            range: 0...2000, increment: 50, action: #selector(partialIntervalChanged(_:)))
         configureNumberControl(
             field: ocrIntervalField, stepper: ocrIntervalStepper,
             range: CapturePolicy.refreshIntervalMillisecondsRange, increment: 50,
@@ -1075,12 +1103,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func updateOCRProviderControls() {
         let vision = OCRProvider.load() == .vision
+        partialIntervalRow?.isHidden = false
+        partialIntervalField.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
+        partialIntervalStepper.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
+        partialIntervalField.isEnabled = OCRPartialPreference.enabled()
+        partialIntervalStepper.isEnabled = OCRPartialPreference.enabled()
+        ocrIntervalTitleLabel?.stringValue = L10n.text("전체 OCR 최소 간격")
+        ocrIntervalDescriptionLabel?.stringValue = L10n.text("전체 OCR의 최소 시작 간격입니다. 정기 실행 주기가 아닙니다. 부분 갱신을 끄면 모든 자동 OCR에 적용합니다. 범위는 100–2000ms입니다.")
         visionOnlySections.forEach { $0.isHidden = !vision }
         visionOnlyRows.forEach { $0.isHidden = !vision }
         for item in conditionalSeparators {
             item.separator.isHidden = item.row.isHidden || !item.preceding.contains { !$0.isHidden }
         }
-        engineInfo?.stringValue = vision ? L10n.text("아래 설정은 Vision에 저장됩니다.") : L10n.text("아래 설정은 Yomi에 저장됩니다. CJK · Worker 4 · 단일 인식")
+        engineInfo?.stringValue = vision ? L10n.text("전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.") : L10n.text("전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.")
         recognitionLanguagesPopup.isEnabled = vision
         [automaticStrategyPopup, manualStrategyPopup, refinementAlwaysRunSwitch, refinementConfidenceField, refinementDelayField, refinementDelayStepper].forEach { $0.isEnabled = vision }
         for mode in [OCRMode.realtime, .refinement] {
@@ -1171,6 +1206,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let descriptionLabel = NSTextField(wrappingLabelWithString: description)
         descriptionLabel.font = .systemFont(ofSize: 12)
         descriptionLabel.textColor = .secondaryLabelColor
+        if title == L10n.text("OCR 최소 간격") {
+            ocrIntervalTitleLabel = titleLabel
+            ocrIntervalDescriptionLabel = descriptionLabel
+        }
 
         let labels = NSStackView(views: [titleLabel, descriptionLabel])
         labels.orientation = .vertical
@@ -1375,6 +1414,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
+        if field === partialIntervalField { partialIntervalChanged(field); return }
         if field === captureFPSField || field === ocrIntervalField || field === axIntervalField || field === axSettleField {
             capturePolicyChanged(field)
         }

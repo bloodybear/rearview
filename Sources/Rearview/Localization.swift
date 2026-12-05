@@ -102,8 +102,8 @@ enum L10n {
 선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다.	Minimum interval for automatic OCR with this engine. Does not apply to AX refresh or manual runs. Range: 100–2000 ms.	選択したエンジンの自動OCR開始間隔です。AX更新と手動実行には適用しません。範囲は100～2000msです。
 단축키, 표시 방식, 캡처, 모든 OCR 엔진 및 업데이트 설정을 기본값으로 되돌립니다. macOS 시스템 권한은 변경하지 않습니다.	Reset shortcuts, display, capture, all OCR engines and update settings. macOS permissions are unchanged.	ショートカット、表示、キャプチャ、すべてのOCRエンジン、更新設定を初期化します。macOSの権限は変更しません。
 OCR 엔진	OCR Engine	OCRエンジン
-아래 설정은 Vision에 저장됩니다.	These settings are saved for Vision.	以下の設定はVision用に保存されます。
-아래 설정은 Yomi에 저장됩니다. CJK · Worker 4 · 단일 인식	These settings are saved for Yomi. CJK · 4 workers · Single pass	以下の設定はYomi用に保存されます。CJK · 4ワーカー · 単一認識
+전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.	Full and partial minimum intervals and recognition filter are specific to Vision.	全体・部分更新の最小間隔と認識フィルターはVision専用の設定です。
+전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.	The full and partial intervals and recognition filter are specific to Yomi.	全体・部分の最小間隔と認識フィルターはYomi専用の設定です。
 인식에 사용할 OCR 엔진을 선택합니다.	Choose the engine used for OCR.	文字認識に使用するOCRエンジンを選択します。
 화면 번역	Screen Translation	画面翻訳
 미러 도킹	Mirror Docking	ミラードッキング
@@ -301,12 +301,18 @@ AX 안정 갱신 간격	AX Settling Interval	AX安定待ち時間
 AX 최소 간격	Minimum AX Interval	AXの最小間隔
 AX 모드에서 자동 갱신을 시작하는 최소 간격입니다. 설정 범위는 100–2000ms입니다.	Minimum time between automatic updates in AX mode. Range: 100–2000 ms.	AXモードでの自動更新の最小間隔です。範囲は100～2000msです。
 OCR 최소 간격	Minimum OCR Interval	OCRの最小間隔
+전체 OCR 최소 간격	Minimum Full OCR Interval	全体OCRの最小間隔
+부분 OCR 최소 간격	Minimum Partial OCR Interval	部分OCRの最小間隔
+전체 OCR의 최소 시작 간격입니다. 정기 실행 주기가 아닙니다. 부분 갱신을 끄면 모든 자동 OCR에 적용합니다. 범위는 100–2000ms입니다.	Minimum interval between full OCR starts, not a periodic timer. Applies to all automatic OCR when partial updates are off. Range: 100–2000ms.	全体OCRの最小開始間隔です。定期実行の周期ではありません。部分更新がオフの場合はすべての自動OCRに適用します。範囲は100–2000msです。
+선택한 엔진의 부분 갱신 시작 간격입니다. 0ms: 추가 대기 없음. 처리 중에는 최신 화면으로 합칩니다. 범위는 0–2000ms입니다.	Minimum interval for partial updates with the selected engine. 0ms: no extra delay. While processing, only the latest frame is kept. Range: 0–2000ms.	選択したエンジンの部分更新の開始間隔です。0msは追加待機なしです。処理中は最新の画面だけを保持します。範囲は0–2000msです。
 화면이 변해도 이 시간이 지난 뒤 다음 OCR을 시작합니다. 설정 범위는 100–2000ms입니다.	Waits this long before starting the next OCR after a screen change. Range: 100–2000 ms.	画面が変化しても、この時間が経過してから次のOCRを開始します。範囲は100～2000msです。
 미러 갱신 방식	Mirror Update Style	ミラー更新方式
 번역을 한 번에 표시하거나, 완료되는 줄부터 점진적으로 표시합니다.	Show translations all at once or progressively as lines complete.	翻訳を一度に表示するか、完了した行から順に表示します。
 한 번에	All at Once	まとめて
 점진 표시	Progressive	順次表示
 OCR 실행 방식	OCR Execution	OCR実行方式
+변경 영역만 갱신	Update Changed Regions Only	変更領域のみ更新
+Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다.	Applies to automatic OCR in Vision and Yomi. Uses full recognition when changes are large or uncertain.	VisionとYomiの自動OCRに共通です。変更範囲が広いか不明な場合は全体を認識します。
 자동 모드	Automatic Mode	自動モード
 수동 모드	Manual Mode	手動モード
 자동 갱신에서 사용할 OCR 실행 흐름을 선택합니다.	Choose the OCR workflow for automatic refresh.	自動更新で使用するOCRの実行フローを選択します。

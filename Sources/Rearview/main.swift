@@ -55,6 +55,30 @@ if CommandLine.arguments.contains("--self-test") {
 }
 
 #if !LST_EXCLUDE_DEBUG_FEATURES
+if CommandLine.arguments.contains("--verify-ocr-settings") {
+    runAsyncCommand { OCRScheduleSettingsRunner.run() }
+}
+if CommandLine.arguments.contains("--verify-comparison-live") {
+    runAsyncCommand { await OCRComparisonLiveRunner.run() }
+}
+if CommandLine.arguments.contains("--sweep-image-comparison") {
+    runAsyncCommand { await OCRComparisonSweepRunner.run() }
+}
+if CommandLine.arguments.contains("--benchmark-comparison-ocr") {
+    runAsyncCommand { await OCRComparisonSweepRunner.benchmarkOCR() }
+}
+if CommandLine.arguments.contains("--capture-comparison-corpus") {
+    runAsyncCommand { await OCRComparisonCaptureRunner.run() }
+}
+if CommandLine.arguments.contains("--verify-partial-planner") {
+    exit(OCRPartialVerificationRunner.runPlanner())
+}
+if CommandLine.arguments.contains("--verify-partial-live") {
+    runAsyncCommand { await OCRPartialLiveRunner.run() }
+}
+if CommandLine.arguments.contains("--verify-partial-ocr") {
+    runAsyncCommand { await OCRPartialVerificationRunner.run() }
+}
 if CommandLine.arguments.contains("--diagnostic-export-ui") {
     runAsyncCommand {
         let coordinator=SessionCoordinator(broker:TranslationBroker(),createsOutputWindow:false)
