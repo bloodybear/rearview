@@ -33,3 +33,12 @@ notion-fixtures/evaluations/
 
 # Python script-test bytecode
 Tests/ScriptTests/__pycache__/
+
+# Local screen captures and recordings (never include in commits)
+/*.mov
+/*.mp4
+/*.png
+/*.jpg
+/*.jpeg
+/*.gif
+/*.webp
