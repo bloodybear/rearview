@@ -1758,6 +1758,81 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(broker.options.allSatisfy { $0.sourceLanguage == .english })
     }
 
+    func testScrollOCRReusesVisionRecognitionForBothDisplayStyles() async throws {
+        try await verifyScrollRecognition(provider: .vision)
+    }
+
+    func testScrollOCRReusesYomiRecognitionForBothDisplayStyles() async throws {
+        let library = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent(".build/debug/librearview_yomi.dylib")
+        guard FileManager.default.fileExists(atPath: library.path) else {
+            throw XCTSkip("Build the local Yomi bridge with scripts/build_yomi.sh before this engine integration test")
+        }
+        try await verifyScrollRecognition(provider: .yomi)
+    }
+
+    private func verifyScrollRecognition(provider selectedProvider: OCRProvider) async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRPartialPreference.key, OCRScrollPreference.key, OCRProvider.defaultsKey,
+            RefinementOCRPolicy.automaticStrategyKey, OCRRecognitionPolicy.minimumConfidenceKey,
+            OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi),
+            OCRProviderSettings.partialIntervalKey(for: .vision), OCRProviderSettings.partialIntervalKey(for: .yomi)]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) {
+            if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        } }
+        defaults.set(true, forKey: OCRPartialPreference.key)
+        defaults.set(true, forKey: OCRScrollPreference.key)
+        defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue, forKey: RefinementOCRPolicy.automaticStrategyKey)
+        for provider in [selectedProvider] {
+            provider.save()
+            defaults.set(100, forKey: OCRProviderSettings.intervalKey(for: provider))
+            defaults.set(0, forKey: OCRProviderSettings.partialIntervalKey(for: provider))
+            for style in [MirrorUpdateStyle.atomic, .progressive] {
+                let capture = TestCaptureProvider(), output = TestOutputSink()
+                let translator = TestTranslationProvider(translations: [:])
+                let (screen, selection) = try makeScreenAndSelection()
+                let coordinator = SessionCoordinator(broker: translator, capture: capture,
+                    targetResolver: TestTargetResolver(), ocr: OCRService(yomi: YomiOCR(libraryURL:
+                        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                            .deletingLastPathComponent().appendingPathComponent(".build/debug/librearview_yomi.dylib"))), outputSink: output,
+                    createsOutputWindow: false, initialTranslationDirection: .japaneseToKorean,
+                    initialTextExtractionMode: .ocr)
+                coordinatorsUnderTest.append(coordinator)
+                try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: style, captureTarget: .allContent)
+                coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
+                capture.emit(OCRScrollFixture.image(offset: 240), frameID: 1)
+                try await waitFor { output.frames.last?.frameID == 1 && coordinator.automaticOCRSettled }
+                let initial = try XCTUnwrap(output.frames.last)
+                let firstIDs = Set(initial.translatedItems.map(\.id))
+                let initialCalls = translator.calls.count
+                capture.emit(OCRScrollFixture.image(offset: 197), frameID: 2)
+                try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
+                let second = try XCTUnwrap(output.frames.last)
+                let reused = second.translatedItems.filter { firstIDs.contains($0.id) }
+                XCTAssertGreaterThan(reused.count, 20, "\(provider) \(style)")
+                XCTAssertLessThan(translator.calls.count - initialCalls, initialCalls)
+                XCTAssertTrue(coordinator.diagnosticSnapshot().events.contains { $0.name == "ocr.partial.prepared" })
+                XCTAssertTrue(coordinator.diagnosticSnapshot().events.contains {
+                    $0.name == "ocr.scroll.comparison" && $0.fields["deltaY"] == "43"
+                })
+                // Reuse must preserve fixed sidebar geometry as well as moving
+                // body geometry; the corresponding IDs identify each class.
+                let oldRects = Dictionary(uniqueKeysWithValues: initial.translatedItems.map { ($0.id,$0.normalizedRect) })
+                XCTAssertTrue(reused.contains { $0.normalizedRect == oldRects[$0.id] })
+                XCTAssertTrue(reused.contains { item in
+                    guard let old = oldRects[item.id] else { return false }
+                    return abs(item.normalizedRect.minY - old.minY + 43.0/1600) < 0.001
+                })
+                let comparisons = coordinator.diagnosticSnapshot().events.filter { $0.name == "ocr.scroll.comparison" }.count
+                capture.emit(OCRScrollFixture.image(offset: 197), frameID: 3)
+                try await Task.sleep(for: .milliseconds(120))
+                XCTAssertEqual(coordinator.diagnosticSnapshot().events.filter { $0.name == "ocr.scroll.comparison" }.count, comparisons)
+                await coordinator.stop()
+            }
+        }
+    }
+
     func testPartialOCRReplacesOnlyIntersectingLinesForBothProviders() async throws {
         let defaults = UserDefaults.standard
         let keys = [OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,

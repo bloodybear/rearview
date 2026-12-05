@@ -314,6 +314,8 @@ OCR 최소 간격	Minimum OCR Interval	OCRの最小間隔
 한 번에	All at Once	まとめて
 점진 표시	Progressive	順次表示
 OCR 실행 방식	OCR Execution	OCR実行方式
+스크롤 시 기존 결과 재사용	Reuse Results While Scrolling	スクロール時に既存の結果を再利用
+본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 인식합니다.	Recognizes only newly exposed or changed regions after confirming vertical body movement.	本文の縦移動を確認すると、新しく表示された領域や変更領域のみ認識します。
 변경 영역만 갱신	Update Changed Regions Only	変更領域のみ更新
 Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다.	Applies to automatic OCR in Vision and Yomi. Uses full recognition when changes are large or uncertain.	VisionとYomiの自動OCRに共通です。変更範囲が広いか不明な場合は全体を認識します。
 자동 모드	Automatic Mode	自動モード

@@ -73,6 +73,12 @@ if CommandLine.arguments.contains("--benchmark-comparison-ocr") {
 if CommandLine.arguments.contains("--capture-comparison-corpus") {
     runAsyncCommand { await OCRComparisonCaptureRunner.run() }
 }
+if CommandLine.arguments.contains("--verify-scroll-live") {
+    runAsyncCommand { await OCRScrollLiveRunner.run() }
+}
+if CommandLine.arguments.contains("--verify-scroll-ocr") {
+    runAsyncCommand { await OCRScrollVerificationRunner.run() }
+}
 if CommandLine.arguments.contains("--verify-partial-planner") {
     exit(OCRPartialVerificationRunner.runPlanner())
 }

@@ -260,7 +260,7 @@ enum AppSettings {
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
-        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
+        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
     ] + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."

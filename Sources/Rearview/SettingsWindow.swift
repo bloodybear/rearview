@@ -208,6 +208,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var advancedOCRBody: NSView?
     private var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
     private let partialOCRSwitch = NSSwitch()
+    private let scrollOCRSwitch = NSSwitch()
     private let partialIntervalField = NSTextField()
     private let partialIntervalStepper = NSStepper()
     private var partialIntervalRow: NSView?
@@ -381,6 +382,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRRecognitionPolicy.minimumConfidence)
         ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
         partialOCRSwitch.state = OCRPartialPreference.enabled() ? .on : .off
+        scrollOCRSwitch.state = UserDefaults.standard.bool(forKey: OCRScrollPreference.key) ? .on : .off
         let refinementPolicy = RefinementOCRPolicy.load()
         automaticStrategyPopup.selectItem(withTitle: refinementPolicy.automaticStrategy.title)
         manualStrategyPopup.selectItem(withTitle: refinementPolicy.manualStrategy.title)
@@ -588,6 +590,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             info,
             makePreferenceRow(title: L10n.text("OCR 최소 간격"), description: L10n.text("선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: ocrIntervalField, stepper: ocrIntervalStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다."), control: partialOCRSwitch),
+            makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 인식합니다."), control: scrollOCRSwitch),
             partialRow,
             automaticRow,
             manualRow,
@@ -784,6 +787,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         onCapturePolicyChange?(CapturePolicy.load())
     }
 
+    @objc private func scrollOCRChanged(_ sender: NSSwitch) {
+        UserDefaults.standard.set(sender.state == .on, forKey: OCRScrollPreference.key)
+        onCapturePolicyChange?(CapturePolicy.load())
+    }
+
     @objc private func partialIntervalChanged(_ sender: Any?) {
         if sender as AnyObject === partialIntervalStepper { partialIntervalField.integerValue = partialIntervalStepper.integerValue }
         UserDefaults.standard.set(min(2000, max(0, partialIntervalField.integerValue)), forKey: OCRProviderSettings.partialIntervalKey(for: OCRProvider.load()))
@@ -792,6 +800,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func configureControls() {
+        scrollOCRSwitch.target = self
+        scrollOCRSwitch.action = #selector(scrollOCRChanged(_:))
         partialOCRSwitch.target = self
         partialOCRSwitch.action = #selector(partialOCRChanged(_:))
         selectionHotKeyButton.bezelStyle = .rounded
@@ -1110,6 +1120,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         partialIntervalRow?.isHidden = false
         partialIntervalField.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
         partialIntervalStepper.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
+        scrollOCRSwitch.isEnabled = OCRPartialPreference.enabled()
         partialIntervalField.isEnabled = OCRPartialPreference.enabled()
         partialIntervalStepper.isEnabled = OCRPartialPreference.enabled()
         ocrIntervalTitleLabel?.stringValue = L10n.text("전체 OCR 최소 간격")

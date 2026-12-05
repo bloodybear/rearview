@@ -162,6 +162,8 @@ final class SessionCoordinator {
         let captureScale: Double
         var comparison: FrameComparisonImage? = nil
         var changedRegions: [CGRect]? = nil
+        var scrollPlan: OCRScrollPlan? = nil
+        var scrollPixels: FrameComparisonImage? = nil
     }
 
     private struct TranslationResult: Sendable {
@@ -444,6 +446,8 @@ final class SessionCoordinator {
 #endif
         return true
     }
+    private var scrollReference: (key: String, image: FrameComparisonImage)?
+    private var lastScrollPreference: Bool?
     private var partialSnapshot: OCRPartialSnapshot?
     private let comparisonWorker = FrameComparisonWorker()
     private var comparisonReference: (key: String, image: FrameComparisonImage)?
@@ -1290,6 +1294,7 @@ final class SessionCoordinator {
         lastReceivedCaptureFrameID = nil
         partialSnapshot = nil
         comparisonReference = nil
+        scrollReference = nil
         comparisonTask?.cancel(); comparisonTask = nil
         comparisonDisabledKey = nil
         fullComparisonAfterFrame = nil
@@ -2800,11 +2805,12 @@ final class SessionCoordinator {
 
     private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64, captureScale: Double, stamp: UUID? = nil) {
         let enabled = OCRPartialPreference.enabled()
-        if lastPartialPreference != enabled {
+        if lastPartialPreference != enabled || lastScrollPreference != OCRScrollPreference.enabled() {
+            lastScrollPreference = OCRScrollPreference.enabled()
             cancelOCRWake()
             lastPartialPreference = enabled
             comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
-            comparisonReference = nil; partialSnapshot = nil; comparisonDisabledKey = nil
+            comparisonReference = nil; scrollReference = nil; partialSnapshot = nil; comparisonDisabledKey = nil
             fullComparisonAfterFrame = nil
         }
         if OCRPartialPreference.enabled(), !usesAXExtraction,
@@ -3230,7 +3236,7 @@ final class SessionCoordinator {
     private func comparisonKey(_ frame: FrameEnvelope) -> String {
         let context = OCRRequestContext(captureScale: frame.captureScale)
         let profiles = context.provider == .vision ? "\(String(reflecting: ocrSettings[.realtime])):\(String(reflecting: ocrSettings[.refinement])):\(refinementOCRPolicy.automaticStrategy)" : "yomi"
-        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(profiles):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRPartialPreference.enabled())"
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(profiles):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
     }
 
     private func cancelOCRWake() {
@@ -3272,11 +3278,18 @@ final class SessionCoordinator {
         let key = comparisonKey(frame)
         let reference = comparisonReference?.key == key ? comparisonReference?.image : nil
         let baselineFrame = comparisonReference?.image.frameID
+        let rawReference = scrollReference?.key == key ? scrollReference?.image : nil
+        let snapshotFrame = partialSnapshot?.frameID
+        let needsScroll = fullComparisonAfterFrame != nil
         comparisonSequence &+= 1
         let sequence = comparisonSequence
         comparisonTask = Task { [weak self] in
             guard let self else { return }
             let result = await self.comparisonWorker.compare(frame.image, frameID: frame.id, reference: reference)
+            let broadChange = (result.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width * $1.height } > CGFloat(frame.image.width * frame.image.height) * 0.25
+            let scroll = OCRScrollPreference.enabled() && (needsScroll || result.regions?.isEmpty != true) ? await self.comparisonWorker.scroll(frame.image,
+                frameID: frame.id, reference: rawReference?.frameID == snapshotFrame ? rawReference : nil,
+                coarseReference: reference, coarseCurrent: result.current, attempt: needsScroll || broadChange) : nil
             guard self.comparisonSequence == sequence else { return }
             self.comparisonTask = nil
             guard !Task.isCancelled, self.comparisonKey(frame) == key,
@@ -3301,6 +3314,14 @@ final class SessionCoordinator {
             self.stabilityEpoch &+= 1
             var candidate = frame
             candidate.comparison = current; candidate.changedRegions = result.regions
+            candidate.scrollPlan = scroll?.plan; candidate.scrollPixels = scroll?.current
+            if let scroll {
+                self.diagnostics.event("ocr.scroll.comparison", ["frameID": String(frame.id),
+                    "seconds": String(scroll.seconds), "accepted": String(scroll.plan != nil),
+                    "deltaY": String(scroll.plan?.geometry.deltaY ?? 0),
+                    "support": String(scroll.plan?.geometry.support ?? 0),
+                    "reason": scroll.plan != nil ? "validated" : (needsScroll || broadChange ? "unresolved_motion" : "local_update")])
+            }
             self.lastRealtimeOCR = .now
             self.scheduleOCR(candidate, mode: self.initialOCRMode(for: self.refinementOCRPolicy.automaticStrategy), roi: nil)
         }
@@ -3323,7 +3344,7 @@ final class SessionCoordinator {
 
     private func partialKey(_ frame: FrameEnvelope, mode: OCRMode) -> String {
         let context = OCRRequestContext(captureScale: frame.captureScale)
-        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRRecognitionLanguageChoice.load()):\(OCRPartialPreference.enabled())"
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRRecognitionLanguageChoice.load()):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
     }
 
     private func planPartialOCR(_ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?,
@@ -3340,10 +3361,15 @@ final class SessionCoordinator {
         }
         guard allowPartial, origin == .automatic, roi == nil else { return nil }
         reason = "no_compatible_baseline"
-        guard let snapshot = partialSnapshot, snapshot.key == key, snapshot.frameID <= frame.id else { return nil }
+        guard var snapshot = partialSnapshot, snapshot.key == key, snapshot.frameID <= frame.id else { return nil }
         reason = "unknown_damage"
-        guard let dirty = frame.changedRegions else { return nil }
-        if let required = fullComparisonAfterFrame, required <= frame.id { reason = "motion_requires_full"; return nil }
+        guard var dirty = frame.changedRegions else { return nil }
+        if let scroll = frame.scrollPlan {
+            guard scroll.alignedReference.frameID == snapshot.frameID else { reason = "stale_scroll_reference"; return nil }
+            (snapshot, dirty) = scroll.project(snapshot, scale: frame.captureScale)
+        } else if let required = fullComparisonAfterFrame, required <= frame.id {
+            reason = "motion_requires_full"; return nil
+        }
         reason = "uncalibrated_profile"
         let settings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)
         guard context.provider == .yomi || settings == OCRSettings.defaultProfile(for: .realtime) else { return nil }
@@ -3366,6 +3392,11 @@ final class SessionCoordinator {
         if OCRPartialPreference.enabled(), candidateComparison == nil, comparisonDisabledKey != referenceKey {
             candidateComparison = await comparisonWorker.compare(frame.image, frameID: frame.id, reference: nil).current
             if candidateComparison == nil { comparisonDisabledKey = referenceKey }
+        }
+        var nativePixels = frame.scrollPixels
+        if OCRScrollPreference.enabled(), nativePixels == nil {
+            nativePixels = await comparisonWorker.scroll(frame.image, frameID: frame.id, reference: nil,
+                coarseReference: nil, coarseCurrent: nil, attempt: false).current
         }
         var appliedRegions: [CGRect]?
         var retainedTranslations: [UUID: String] = [:]
@@ -3456,6 +3487,15 @@ final class SessionCoordinator {
             return
         }
 
+        let nextScrollReference: FrameComparisonImage?
+        if OCRScrollPreference.enabled(), let nativePixels {
+            if let appliedRegions, let old = scrollReference, old.key == referenceKey {
+                nextScrollReference = await comparisonWorker.patchScrollReference(
+                    frame.scrollPlan?.alignedReference ?? old.image, current: nativePixels, regions: appliedRegions)
+            } else { nextScrollReference = nativePixels }
+        } else { nextScrollReference = nil }
+        guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
+              key == partialKey(frame, mode: mode) else { return }
         failureDeduplicator.succeeded(.ocr)
         let recognized = batch.lines
         if PresentationTrace.shared.enabled {
@@ -3522,6 +3562,7 @@ final class SessionCoordinator {
             guard OCRPartialPreference.enabled() else {
                 partialSnapshot = nil
                 comparisonReference = nil
+                scrollReference = nil
                 return
             }
             let translated = Dictionary(uniqueKeysWithValues: translations.map { ($0.line.id, $0.translated) })
@@ -3531,14 +3572,16 @@ final class SessionCoordinator {
             }
             partialSnapshot = OCRPartialSnapshot(batch: batch, key: key, frameID: frame.id,
                 size: CGSize(width: frame.image.width, height: frame.image.height), scale: frame.captureScale,
-                translations: translated, previous: partialSnapshot)
+                translations: translated, previous: frame.scrollPlan == nil ? partialSnapshot : nil)
             if let candidateComparison {
                 if let appliedRegions, var reference = comparisonReference, reference.key == referenceKey {
+                    reference.image = frame.scrollPlan?.comparison ?? reference.image
                     reference.image.apply(candidateComparison, inside: appliedRegions)
                     comparisonReference = reference
                 } else { comparisonReference = (referenceKey, candidateComparison) }
             } else { comparisonReference = nil }
-            if addedIDs == nil, let required = fullComparisonAfterFrame, required <= frame.id { fullComparisonAfterFrame = nil }
+            scrollReference = nextScrollReference.map { (referenceKey, $0) }
+            if (addedIDs == nil || frame.scrollPlan != nil), let required = fullComparisonAfterFrame, required <= frame.id { fullComparisonAfterFrame = nil }
             diagnostics.event("ocr.partial.committed", frame: diagnosticID, ["kind": addedIDs == nil ? "full" : "partial",
                 "frameID": String(frame.id), "lines": String(batch.lines.count)])
         }
