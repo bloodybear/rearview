@@ -188,9 +188,13 @@ final class SessionCoordinator {
     private let capture: any SessionCaptureProvider
     private let targetResolver: any SessionTargetResolver
     private let ax: any SessionAXProvider
+    private let yomiAlignment = AXYomiAlignment()
     private(set) var textExtractionMode: TextExtractionMode = .ocr
     struct AXFrameSnapshot: @unchecked Sendable {
         let snapshot: AXExtractionSnapshot
+        var renderingSnapshot: AXExtractionSnapshot? = nil
+        var coordinateCorrectionDiagnostics: [String:String] = [:]
+        var renderSnapshot: AXExtractionSnapshot { renderingSnapshot ?? snapshot }
         let image: CGImage
         let frameID: UInt64
         let receivedAt: UInt64
@@ -697,7 +701,7 @@ final class SessionCoordinator {
         #if !LST_EXCLUDE_DEBUG_FEATURES
         if CommandLine.arguments.contains("--ax-show-scroll-coordinate-probe") { return true }
         #endif
-        return UserDefaults.standard.bool(forKey: AppDefaults.axScrollCoordinateCorrectionKey)
+        return AXCoordinateCorrection.load() == .scroll
     }
 
     private var scrollPreviewFrameID: UInt64?
@@ -909,7 +913,11 @@ final class SessionCoordinator {
         ocrTask = Task { [weak self] in
             guard let self else { return }
             var preview: Task<Void, Never>?
+            var yomiPreparation: Task<AXYomiAlignment.Prepared,Never>?
+            let correction = AXCoordinateCorrection.load()
+            let correctionRevision = self.scrollOptionsRevision
             defer {
+                yomiPreparation?.cancel()
                 preview?.cancel()
                 if self.generation == activeGeneration, self.ocrTaskSequence == sequence {
                     self.ocrTask = nil; self.ocrTaskRevision = nil
@@ -942,6 +950,10 @@ final class SessionCoordinator {
                 try Task.checkCancellation()
                 let axStarted=DispatchTime.now().uptimeNanoseconds
                 self.diagnostics.event("ax.requested",frame:diagnosticID)
+                if correction == .yomi {
+                    let worker = self.yomiAlignment
+                    yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion) }
+                }
                 let result = try await self.ax.collect(request)
                 self.recordAXDiagnostic(result,id:diagnosticID)
                 let access=await self.ax.diagnosticSnapshot(for:request.diagnosticRequestID)
@@ -950,6 +962,13 @@ final class SessionCoordinator {
                 guard !Task.isCancelled, self.generation == activeGeneration,
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                 if result.status == .failed { throw SessionCollectionFailure.failed }
+                var yomiResult: AXYomiAlignment.Result?
+                if let preparation = yomiPreparation {
+                    yomiResult = await self.yomiAlignment.complete(await preparation.value,snapshot:result,selection:request.selectionRegion)
+                    self.diagnostics.event("ax.yomi_alignment",frame:diagnosticID,yomiResult?.fields ?? [:])
+                    guard !Task.isCancelled, self.generation == activeGeneration, self.contentRevision == activeRevision,
+                          self.ocrTaskSequence == sequence, self.scrollOptionsRevision == correctionRevision else { return }
+                }
                 let usedScrollCorrection = request.scrollCoordinateDisplacement != nil
                 if !usedScrollCorrection, result.status == .complete, self.axSettleEpoch == collectionEpoch,
                    self.stabilityEpoch == collectionEpoch, frame.receivedAt >= self.axSettleFrameTime {
@@ -960,7 +979,7 @@ final class SessionCoordinator {
                     window:request.windowFrame,selection:request.selectionRegion,pixels:CGSize(width:frame.image.width,height:frame.image.height),
                     direction:String(describing:self.translationDirection),protection:self.protectsNonSourceText)
                 let (retainedBody,reuseDiagnostic)=self.bodyRetention.resolve(snapshot:result,scope:bodyScope)
-                self.latestAXFrame = AXFrameSnapshot(snapshot:result,image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt,
+                self.latestAXFrame = AXFrameSnapshot(snapshot:result,renderingSnapshot:yomiResult?.snapshot,coordinateCorrectionDiagnostics:yomiResult?.fields ?? [:],image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt,
                     scrollAnchorRequestID: request.retainScrollAnchors ? request.diagnosticRequestID : nil,
                     scrollAlignmentReference: !usedScrollCorrection && request.trackScrollCoordinates && result.status == .complete &&
                         self.stabilityEpoch == collectionEpoch && self.axSettleEpoch == nil,

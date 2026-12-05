@@ -293,6 +293,9 @@ Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올�
 스크롤 이동량 계산	Scroll Distance Method	スクロール移動量の計算
 AX 좌표	AX Coordinates	AX座標
 픽셀 비교	Pixel Comparison	ピクセル比較
+AX 좌표 보정	AX Coordinate Correction	AX座標補正
+스크롤 이동량	Scroll Displacement	スクロール移動量
+스크롤 이동량 또는 현재 화면의 Yomi OCR 결과로 AX 본문 좌표를 보정합니다.	Aligns AX body coordinates using scroll displacement or Yomi OCR from the current capture.	スクロール移動量または現在の画面のYomi OCR結果でAX本文座標を補正します。
 스크롤 좌표 보정	Scroll Coordinate Correction	スクロール座標補正
 스크롤 중 지연된 AX 본문 좌표를 이동량으로 보정합니다.	Uses scroll displacement to align delayed AX body coordinates.	スクロール中に遅れて更新されるAX本文座標を移動量で補正します。
 스크롤 미리보기와 좌표 보정에 사용할 이동량 계산 방식을 선택합니다.	Selects how displacement is measured for scroll preview and coordinate correction.	スクロールプレビューと座標補正に使う移動量の計算方法を選びます。

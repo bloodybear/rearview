@@ -24,7 +24,13 @@ import NotionAXReportSupport
             let imageLayers = savedImages.compactMap { layer in
                 layer.restore(source:image,savedImage:layer.imageFile.flatMap { NSBitmapImageRep(data:(try? read($0)) ?? Data())?.cgImage })
             }
-            let captured = SessionCoordinator.AXTranslatedFrame(frame:.init(snapshot:snapshot,image:image,frameID:translations.frameID,receivedAt:0),entries:translations.entries)
+            var capture = SessionCoordinator.AXFrameSnapshot(snapshot:snapshot,image:image,frameID:translations.frameID,receivedAt:0)
+            let alignedNodes = folder.appendingPathComponent("render-aligned-nodes.json")
+            if FileManager.default.fileExists(atPath:alignedNodes.path) {
+                capture.renderingSnapshot = try AXExtractionSnapshot(nodes:Data(contentsOf:alignedNodes),selected:snapshot.selected,
+                    paragraphs:read("render-aligned-paragraphs.json"),metadata:snapshot.metadata)
+            }
+            let captured = SessionCoordinator.AXTranslatedFrame(frame:capture,entries:translations.entries)
             fputs("AX review: loaded captured frame\n",stderr)
             var reviewed=captured
             reviewed.retainedBody=try await AXBodyReportSupport.restore(folder:folder,current:captured)
@@ -201,7 +207,12 @@ import NotionAXReportSupport
                     }
                 }
                 let output = try input.write(collected,collector:"rearview",frameID:frameID,sessionCollections:samples)
+                if let aligned = coordinator.latestAXFrame?.renderingSnapshot {
+                    try aligned.nodes.write(to:output.appendingPathComponent("render-aligned-nodes.json"))
+                    try aligned.paragraphs.write(to:output.appendingPathComponent("render-aligned-paragraphs.json"))
+                }
                 var metadata = try JSONSerialization.jsonObject(with:Data(contentsOf:output.appendingPathComponent("metadata.json"))) as! [String:Any]
+                metadata["coordinateCorrection"] = coordinator.latestAXFrame?.coordinateCorrectionDiagnostics ?? [:]
                 if var frame = coordinator.latestAXRenderedFrame, frame.frameID == frameID, let art = frame.axArtwork {
                     if CommandLine.arguments.contains("--export-diagnostics"),let id=coordinator.diagnostics.current {
                         frame.diagnosticContext=DiagnosticFrameContext(coordinator.diagnostics,id:id)

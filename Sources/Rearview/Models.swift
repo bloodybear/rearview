@@ -256,7 +256,7 @@ enum AppSettings {
         "toolbarShortcut.alwaysOnTop.label", "toolbarShortcut.alwaysOnTop.enabled",
         "toolbarShortcut.pause.keyCode", "toolbarShortcut.pause.modifiers",
         "toolbarShortcut.pause.label", "toolbarShortcut.pause.enabled",
-        AppDefaults.axScrollPreviewKey, AppDefaults.axScrollCoordinateCorrectionKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, CapturePolicy.axScrollMethodKey,
+        AppDefaults.axScrollPreviewKey, AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.defaultsKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, CapturePolicy.axScrollMethodKey,
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
@@ -1334,6 +1334,22 @@ enum TargetApplicationTracking {
             ? AppDefaults.targetApplicationTracking : defaults.bool(forKey: defaultsKey)
     }
     static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) { defaults.set(enabled, forKey: defaultsKey) }
+}
+
+enum AXCoordinateCorrection: String, CaseIterable, Sendable {
+    case none, scroll, yomi
+    static let defaultsKey = "axCoordinateCorrection"
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        if let raw = defaults.string(forKey:defaultsKey), let value = Self(rawValue:raw) { return value }
+        return defaults.bool(forKey:AppDefaults.axScrollCoordinateCorrectionKey) ? .scroll : .none
+    }
+    var title: String {
+        switch self {
+        case .none: L10n.text("사용 안 함")
+        case .scroll: L10n.text("스크롤 이동량")
+        case .yomi: "Yomi OCR"
+        }
+    }
 }
 
 enum AXScrollMethod: String, CaseIterable, Sendable {

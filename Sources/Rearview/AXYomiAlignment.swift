@@ -1,0 +1,93 @@
+import AppKit
+import NotionAXCore
+
+/// Capture-local matching policy. No image-template cache, historical reference,
+/// AX handles, or nearby-box search. Evidence is taken from this capture.
+enum AXYomiMatching {
+    struct Source { let node, line: Int; let text: String; let y: Double }
+    struct Match: Codable { let detection, node, line: Int; let dy: Double }
+    static func normalized(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+    static func matches(sources: [Source], lines: [(Int,YomiOCRResult.Line)], originY: Double) -> [Match] {
+        let native=sources.map { ($0,normalized($0.text)) }
+        return lines.compactMap { index,line in
+            let words=line.Words
+            let texts=[normalized(words.map(\.Text).joined())] + words.map { normalized($0.Text) }.sorted { $0.count > $1.count }
+            for text in texts where text.count >= 8 {
+                let hits=native.filter { $0.1.contains(text) }
+                guard hits.count == 1, let hit=hits.first,
+                      hit.1.components(separatedBy:text).count == 2,
+                      let y=words.map({$0.Box.Min.Y}).min() else {continue}
+                return Match(detection:index,node:hit.0.node,line:hit.0.line,dy:Double(y)+originY-hit.0.y)
+            }
+            return nil
+        }
+    }
+    static func displacement(_ matches: [Match]) -> Double? {
+        var clusters: [[Match]] = []
+        for p in matches {
+            let c=matches.filter { abs($0.dy-p.dy)<=4 }
+            let detections=Set(c.map { $0.detection }).count
+            let identities=Set(c.map { "\($0.node):\($0.line)" }).count
+            if detections>=3 && identities>=3 && Double(c.count)>=Double(matches.count)*0.75 {clusters.append(c)}
+        }
+        func median(_ values:[Double])->Double { let s=values.sorted();return (s[(s.count-1)/2]+s[s.count/2])/2 }
+        let medians=clusters.map { median($0.map(\.dy)) }
+        guard let lo=medians.min(),let hi=medians.max(),hi-lo<=4,
+              let best=clusters.max(by:{$0.count<$1.count}) else {return nil}
+        return median(best.map(\.dy))
+    }
+
+}
+
+final class AXYomiAlignment: @unchecked Sendable {
+    struct Result: @unchecked Sendable {
+        var snapshot: AXExtractionSnapshot?
+        var reason: String
+        var dy: Double? = nil
+        var selected = 0, matches: [AXYomiMatching.Match] = []
+        var wallMs = 0.0
+        var fields: [String:String] { ["reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs)] }
+    }
+    struct Prepared: @unchecked Sendable {
+        var result: Result
+        var lines: [(Int,YomiOCRResult.Line)] = []
+    }
+    // A separate instance avoids waiting behind supplemental image OCR work.
+    private let ocr = YomiOCR()
+    func prepare(image: CGImage, selection: CGRect) async -> Prepared {
+        let start = CFAbsoluteTimeGetCurrent()
+        guard selection.width > 0, selection.height > 0 else { return Prepared(result: Result(reason:"invalid_selection")) }
+        let scale = Double(image.width) / selection.width
+        guard scale >= 1, abs(Double(image.height)/selection.height-scale) < 0.02 else {
+            return Prepared(result:Result(reason:"scale_mismatch"))
+        }
+        do {
+            let value = try await ocr.recognize(image, scale:scale)
+            let lines = value.lines ?? []
+            var result = Result(reason:"prepared")
+            result.selected = lines.count
+            result.wallMs = (CFAbsoluteTimeGetCurrent()-start)*1000
+            return Prepared(result:result,lines:Array(lines.enumerated()))
+        } catch {
+            return Prepared(result:Result(reason:Task.isCancelled ? "cancelled" : "ocr_unavailable"))
+        }
+    }
+    func complete(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect) async -> Result {
+        await Task.detached(priority:.userInitiated) { self.finish(prepared,snapshot:snapshot,selection:selection) }.value
+    }
+    func finish(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect) -> Result {
+        var r=prepared.result
+        guard r.reason=="prepared" else {return r}
+        guard let body=AXYomiBody(snapshot:snapshot) else {r.reason="body_unavailable";return r}
+        let start=CFAbsoluteTimeGetCurrent()
+        let sources=snapshot.paragraphUnits.filter {body.paragraphIDs.contains($0.node)}.flatMap { p in p.lineRanges.enumerated().map { i,l in AXYomiMatching.Source(node:p.node,line:i,text:l.text,y:l.box.y) } }
+        r.matches=AXYomiMatching.matches(sources:sources,lines:prepared.lines,originY:selection.minY)
+        r.dy=AXYomiMatching.displacement(r.matches)
+        do {
+            if let dy=r.dy {r.snapshot=try AXYomiGeometry.applying(dy,body:body,to:snapshot);r.reason="matched"}
+            else {r.reason="insufficient_or_conflicting_evidence"}
+        } catch {r.reason="error:\(error)"}
+        r.wallMs+=(CFAbsoluteTimeGetCurrent()-start)*1000
+        return r
+    }
+}

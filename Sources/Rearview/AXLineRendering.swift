@@ -96,10 +96,10 @@ private struct AXRenderContext {
     let metadata: [String:Any]?
     let probe: ProbeMetadata?
     init(_ frame: SessionCoordinator.AXFrameSnapshot) {
-        observations = Dictionary(uniqueKeysWithValues:frame.snapshot.observations.map { ($0.id,$0) })
-        metadata = (try? JSONSerialization.jsonObject(with:frame.snapshot.metadata)) as? [String:Any]
+        observations = Dictionary(uniqueKeysWithValues:frame.renderSnapshot.observations.map { ($0.id,$0) })
+        metadata = (try? JSONSerialization.jsonObject(with:frame.renderSnapshot.metadata)) as? [String:Any]
         probe = frame.appliesScrollCoordinateCorrection
-            ? try? JSONDecoder().decode(ProbeMetadata.self,from:frame.snapshot.metadata) : nil
+            ? try? JSONDecoder().decode(ProbeMetadata.self,from:frame.renderSnapshot.metadata) : nil
     }
 }
 
@@ -144,7 +144,7 @@ enum AXLineRendering {
                                 paragraphs: [AXParagraph]? = nil, context suppliedContext: AXRenderContext? = nil, appliesScrollProbe: Bool = true,
                                 isCancelled: () -> Bool = { false }) -> AXPreparedArtwork {
         let start = CFAbsoluteTimeGetCurrent()
-        let token = PerformanceProfiler.shared.begin(.axParagraphPreparation,frameID:value.frame.frameID,itemCount:paragraphs?.count ?? value.frame.snapshot.paragraphUnits.count)
+        let token = PerformanceProfiler.shared.begin(.axParagraphPreparation,frameID:value.frame.frameID,itemCount:paragraphs?.count ?? value.frame.renderSnapshot.paragraphUnits.count)
         defer { PerformanceProfiler.shared.end(token) }
         let image = value.frame.image, width = image.width, height = image.height
         var backgroundCommands: [(CGContext) -> Void] = []
@@ -187,7 +187,7 @@ enum AXLineRendering {
         }
         var hover: [AXFullTextHover] = []
         var itemNodes: [UUID:Int] = [:]
-        for paragraph in paragraphs ?? value.frame.snapshot.paragraphUnits {
+        for paragraph in paragraphs ?? value.frame.renderSnapshot.paragraphUnits {
             var sourceLines = paragraph.lineRanges
             var displayRegions = paragraph.displayRegions.map(\.cgRect)
             if let observations = probeLines[paragraph.node], let probeViewport,
@@ -680,7 +680,7 @@ enum AXLineRendering {
             frameID = frame.frameID
             prepared.removeAll()
             context = AXRenderContext(frame)
-            paragraphs = Dictionary(uniqueKeysWithValues:frame.snapshot.paragraphUnits.map { ($0.node,$0) })
+            paragraphs = Dictionary(uniqueKeysWithValues:frame.renderSnapshot.paragraphUnits.map { ($0.node,$0) })
         }
 
         func prepare(_ value: SessionCoordinator.AXTranslatedFrame, node: Int) async {
@@ -714,7 +714,7 @@ enum AXLineRendering {
                         timing.entered = DispatchTime.now().uptimeNanoseconds
                         self.selectFrame(value.frame)
                         let visible = Set(value.entries.map(\.node))
-                        let parts = value.frame.snapshot.paragraphUnits.map { paragraph in
+                        let parts = value.frame.renderSnapshot.paragraphUnits.map { paragraph in
                             if visible.contains(paragraph.node), let cached = self.prepared[paragraph.node] { return cached }
                             return AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,isCancelled:{ cancellation.cancelled })
                         }

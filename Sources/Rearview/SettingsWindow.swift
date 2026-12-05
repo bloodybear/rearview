@@ -215,7 +215,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var ocrIntervalDescriptionLabel: NSTextField?
     private let ocrIntervalField = NSTextField()
     private let ocrIntervalStepper = NSStepper()
-    private let axScrollCoordinateCorrectionSwitch = NSSwitch()
+    private let axCoordinateCorrectionPopup = NSPopUpButton()
     private let axScrollPreviewSwitch = NSSwitch()
     private let axScrollMethodPopup = NSPopUpButton()
     private let axSettleField = NSTextField()
@@ -349,7 +349,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
         mirrorFollowSize.state = MirrorFollowsSelectionSize.load() ? .on : .off
         axScrollPreviewSwitch.state = UserDefaults.standard.bool(forKey: AppDefaults.axScrollPreviewKey) ? .on : .off
-        axScrollCoordinateCorrectionSwitch.state = UserDefaults.standard.bool(forKey: AppDefaults.axScrollCoordinateCorrectionKey) ? .on : .off
+        axCoordinateCorrectionPopup.removeAllItems()
+        axCoordinateCorrectionPopup.addItems(withTitles: AXCoordinateCorrection.allCases.map(\.title))
+        axCoordinateCorrectionPopup.selectItem(at: AXCoordinateCorrection.allCases.firstIndex(of: .load()) ?? 0)
+        updateScrollMethodAvailability()
         targetApplicationTracking.state = TargetApplicationTracking.load() ? .on : .off
         let launchAtLoginEnabled = launchAtLoginStatusProvider.map {
             LaunchAtLogin.isEnabled($0())
@@ -563,7 +566,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ])
         let updateSection = makeSection(title: L10n.text("갱신"), rows: [
             makePreferenceRow(title: L10n.text("스크롤 미리보기"), description: L10n.text("정식 갱신 전에 본문 번역을 스크롤 위치로 옮겨 표시합니다."), control: axScrollPreviewSwitch),
-            makePreferenceRow(title: L10n.text("스크롤 좌표 보정"), description: L10n.text("스크롤 중 지연된 AX 본문 좌표를 이동량으로 보정합니다."), control: axScrollCoordinateCorrectionSwitch),
+            makePreferenceRow(title: L10n.text("AX 좌표 보정"), description: L10n.text("스크롤 이동량 또는 현재 화면의 Yomi OCR 결과로 AX 본문 좌표를 보정합니다."), control: axCoordinateCorrectionPopup),
             makePreferenceRow(title: L10n.text("스크롤 이동량 계산"), description: L10n.text("스크롤 미리보기와 좌표 보정에 사용할 이동량 계산 방식을 선택합니다."), control: axScrollMethodPopup),
             makePreferenceRow(title: L10n.text("AX 안정 갱신 간격"), description: L10n.text("화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다. 설정 범위는 0–2000ms입니다."), control: makeNumberControl(field: axSettleField, stepper: axSettleStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("AX 최소 간격"), description: L10n.text("AX 모드에서 자동 갱신을 시작하는 최소 간격입니다. 설정 범위는 100–2000ms입니다."), control: makeNumberControl(field: axIntervalField, stepper: axIntervalStepper, unit: "ms")),
@@ -872,8 +875,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         axScrollMethodPopup.addItems(withTitles: AXScrollMethod.allCases.map(\.title))
         axScrollMethodPopup.target = self
         axScrollMethodPopup.action = #selector(capturePolicyChanged)
-        axScrollCoordinateCorrectionSwitch.target = self
-        axScrollCoordinateCorrectionSwitch.action = #selector(axScrollCoordinateCorrectionChanged)
+        updateScrollMethodAvailability()
+        axCoordinateCorrectionPopup.target = self
+        axCoordinateCorrectionPopup.action = #selector(axScrollCoordinateCorrectionChanged)
         axScrollPreviewSwitch.target = self
         axScrollPreviewSwitch.action = #selector(axScrollPreviewChanged)
         targetApplicationTracking.target = self
@@ -1588,13 +1592,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func axScrollCoordinateCorrectionChanged() {
-        UserDefaults.standard.set(axScrollCoordinateCorrectionSwitch.state == .on, forKey: AppDefaults.axScrollCoordinateCorrectionKey)
+        let value = AXCoordinateCorrection.allCases[axCoordinateCorrectionPopup.indexOfSelectedItem]
+        UserDefaults.standard.set(value.rawValue, forKey: AXCoordinateCorrection.defaultsKey)
+        updateScrollMethodAvailability()
         onAXScrollOptionsChange?()
     }
 
     @objc private func axScrollPreviewChanged() {
         UserDefaults.standard.set(axScrollPreviewSwitch.state == .on, forKey: AppDefaults.axScrollPreviewKey)
+        updateScrollMethodAvailability()
         onAXScrollOptionsChange?()
+    }
+
+    private func updateScrollMethodAvailability() {
+        axScrollMethodPopup.isEnabled = axScrollPreviewSwitch.state == .on || AXCoordinateCorrection.load() == .scroll
     }
 
     @objc private func targetApplicationTrackingChanged() {
