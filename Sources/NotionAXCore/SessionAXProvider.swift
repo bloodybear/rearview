@@ -4,6 +4,9 @@ import ApplicationServices
 public enum TextExtractionMode: Sendable { case ocr, ax }
 public struct AXExtractionRequest: Sendable {
     public let diagnosticRequestID = UUID()
+    /// Acknowledged native snapshot to reuse. Nil always requests a full collection.
+    public var partialReference: UUID?
+    public var changedRegions: [CGRect] = []
     public var trackScrollCoordinates = false
     public var scrollCoordinateReference: UUID?
     public var scrollCoordinateReferenceIsStable = true
@@ -93,6 +96,7 @@ struct AXScrollAnchors {
 
 public protocol SessionAXProvider: Sendable {
     func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot
+    func commitCollection(requestID: UUID) async
     func performanceProgress() -> [String:String]
     func diagnosticSnapshot() async -> AXCollectionDiagnostics?
     func diagnosticSnapshot(for requestID:UUID) async -> AXCollectionDiagnostics?
@@ -102,6 +106,7 @@ public protocol SessionAXProvider: Sendable {
     func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion?
 }
 public extension SessionAXProvider {
+    func commitCollection(requestID: UUID) async {}
     func suspendCollection() async { await endSession() }
     func performanceProgress() -> [String:String] { [:] }
     func diagnosticSnapshot() async -> AXCollectionDiagnostics? { nil }
@@ -157,6 +162,17 @@ package enum AXWindowMatch {
 }
 public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendable {
     // Both the handles and the positions captured with them belong to this serial queue.
+    private var partialBaseline: (id:UUID, request:AXExtractionRequest, store:AXPartialReadStore)?
+    private var partialCandidate: (id:UUID, request:AXExtractionRequest, store:AXPartialReadStore)?
+    public func commitCollection(requestID: UUID) async {
+        await withCheckedContinuation { continuation in queue.async {
+            if self.partialCandidate?.id == requestID {
+                self.partialBaseline=self.partialCandidate
+                self.partialCandidate=nil
+            }
+            continuation.resume()
+        } }
+    }
     private var coordinateReference: (UUID, AXExtractionRequest, [AXScrollCoordinateProbe.Coordinate])?
     private var scrollAnchors: (request: AXExtractionRequest, geometry: AXScrollAnchors)?
 
@@ -279,6 +295,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
     }
     public init() {}
     private func clearCollectionState() {
+        partialBaseline=nil; partialCandidate=nil
         candidates = []; prefetchID = nil
         scrollAnchors = nil
         coordinateReference = nil
@@ -315,6 +332,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         } onCancel: { cancellation.cancel() }
     }
     private func collect(_ request: AXExtractionRequest, _ cancellation: AXCancellation, prefetchWait: TimeInterval?, queueWait:Double) throws -> AXExtractionSnapshot {
+        partialCandidate=nil
         candidates = []; prefetchID = nil
         scrollAnchors = nil
         let previousCoordinates = coordinateReference.flatMap { id, previous, coordinates in
@@ -446,9 +464,44 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             let trackCoordinates: (([AXScrollCoordinateProbe.Coordinate]) -> Void)? = request.trackScrollCoordinates ? { coordinates in
                 self.coordinateReference = (request.diagnosticRequestID, request, coordinates)
             } : nil
-            let snapshot = try AXCollector.collect(request, window: window, cancellation: cancellation,
-                prefetch: retain, scrollAnchors: rememberScrollAnchors, previousCoordinates: previousCoordinates,
-                trackCoordinates: trackCoordinates)
+            let baseline = partialBaseline.flatMap { baseline -> AXPartialReadStore? in
+                let old=baseline.request
+                return request.partialReference == baseline.id && !request.changedRegions.isEmpty &&
+                    request.changedRegions.allSatisfy({ box in
+                        [box.minX,box.minY,box.width,box.height].allSatisfy(\.isFinite) && box.width>0 && box.height>0 &&
+                            box.intersects(request.selectionRegion)
+                    }) &&
+                    old.processID == request.processID && old.windowID == request.windowID &&
+                    old.windowFrame == request.windowFrame && old.selectionRegion == request.selectionRegion &&
+                    old.visibleFirst == request.visibleFirst && old.pruneOffscreenBranches == request.pruneOffscreenBranches &&
+                    !request.collectParentTextDiagnostics && !old.collectParentTextDiagnostics &&
+                    request.scrollCoordinateDisplacement == nil ? baseline.store : nil
+            }
+            var reads=AXPartialReads(previous:baseline)
+            func runCollection() throws -> AXExtractionSnapshot {
+                try AXCollector.collect(request, window: window, cancellation: cancellation, partialReads:reads,
+                    prefetch: retain, scrollAnchors: rememberScrollAnchors, previousCoordinates: previousCoordinates,
+                    trackCoordinates: trackCoordinates)
+            }
+            var snapshot:AXExtractionSnapshot
+            do { snapshot=try runCollection() }
+            catch {
+                try cancellation.check()
+                guard baseline != nil else { throw error }
+                diagnostic.fields["partialFallback"]="collection_error"
+                diagnostic.fields["partialFallbackErrorDomain"]=(error as NSError).domain
+                diagnostic.fields["partialFallbackErrorCode"]=String((error as NSError).code)
+                reads=AXPartialReads(previous:nil)
+                snapshot=try runCollection()
+            }
+            if reads.hits>0, reads.requiresFullRetry || snapshot.status != .complete {
+                diagnostic.fields["partialFallback"]="incomplete_or_invalid_reference"
+                reads=AXPartialReads(previous:nil)
+                snapshot=try runCollection()
+            }
+            if snapshot.status == .complete {
+                partialCandidate=(request.diagnosticRequestID,request,reads.output)
+            } else { partialCandidate=nil; partialBaseline=nil }
             totalMappingSeconds += mappingSeconds
             return snapshot
         }

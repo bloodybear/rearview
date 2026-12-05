@@ -24,11 +24,11 @@ import ImageIO
                 for (qualityName, quality) in [("low",CGInterpolationQuality.low),("medium",.medium)] {
                     for pair in pairs {
                         let base = try load(pair["baseline"] as! String), current = try load(pair["current"] as! String)
-                        let reference = OCRComparisonImage.make(base, frameID: 1, divisor: divisor, quality: quality)!
+                        let reference = FrameComparisonImage.make(base, frameID: 1, divisor: divisor, quality: quality)!
                         var pixels: [UInt8] = [], mask: [UInt8] = [], queue: [Int] = []
                         for repeatIndex in -3..<16 {
                             let start = DispatchTime.now().uptimeNanoseconds
-                            let candidate = OCRComparisonImage.render(current, frameID: 2, divisor: divisor, quality: quality, pixels: &pixels)!
+                            let candidate = FrameComparisonImage.render(current, frameID: 2, divisor: divisor, quality: quality, pixels: &pixels)!
                             let render = elapsed(start)
                             for threshold in [2,4,8,12,18] {
                                 let diffStart = DispatchTime.now().uptimeNanoseconds
@@ -80,7 +80,7 @@ import ImageIO
                     let snapshot = OCRPartialSnapshot(batch:old,key:"bench",frameID:1,size:size,scale:scale,translations:[:])
                     for profile in selected {
                         let divisor=Int(profile[0])!, threshold=Int(profile[1])!, quality:CGInterpolationQuality=profile[2]=="low" ? .low:.medium
-                        let reference=OCRComparisonImage.make(base,frameID:1,divisor:divisor,quality:quality)!
+                        let reference=FrameComparisonImage.make(base,frameID:1,divisor:divisor,quality:quality)!
                         for iteration in -1..<(args.contains("--quick") ? 1 : 8) {
                             let choices = iteration.isMultiple(of:2) ? [false,true] : [true,false]
                             for enabled in choices {
@@ -88,7 +88,7 @@ import ImageIO
                                 var plan:OCRRegionPlan?
                                 var detectMS=0.0
                                 if enabled {
-                                    let current=OCRComparisonImage.make(image,frameID:2,divisor:divisor,quality:quality)!
+                                    let current=FrameComparisonImage.make(image,frameID:2,divisor:divisor,quality:quality)!
                                     let dirty=current.regions(comparedTo:reference,threshold:threshold)!
                                     plan=OCRRegionCost.plan(dirty:dirty,snapshot:snapshot,provider:provider,settings:settings,scale:scale)
                                     detectMS=ms(start)

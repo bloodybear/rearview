@@ -1,6 +1,6 @@
 import CoreGraphics
 
-struct OCRComparisonImage: Sendable {
+struct FrameComparisonImage: Sendable {
     var frameID: UInt64
     let sourceSize: CGSize
     let width: Int
@@ -89,35 +89,35 @@ struct OCRComparisonImage: Sendable {
     }
 }
 
-struct OCRComparisonResult: Sendable {
-    let current: OCRComparisonImage?
+struct FrameComparisonResult: Sendable {
+    let current: FrameComparisonImage?
     let regions: [CGRect]?
     let renderSeconds: Double
     let differenceSeconds: Double
 }
 
 /// One serial worker; capture delivery and AppKit never perform the pixel work.
-actor OCRComparisonWorker {
+actor FrameComparisonWorker {
     private var pixels: [UInt8] = []
     private var mask: [UInt8] = []
     private var floodQueue: [Int] = []
 
-    func compare(_ image: CGImage, frameID: UInt64, reference: OCRComparisonImage?) -> OCRComparisonResult {
+    func compare(_ image: CGImage, frameID: UInt64, reference: FrameComparisonImage?) -> FrameComparisonResult {
         let started = DispatchTime.now().uptimeNanoseconds
-        let current = OCRComparisonImage.render(image, frameID: frameID,
-            divisor: OCRComparisonProfile.divisor, quality: OCRComparisonProfile.quality, pixels: &pixels)
+        let current = FrameComparisonImage.render(image, frameID: frameID,
+            divisor: FrameComparisonProfile.divisor, quality: FrameComparisonProfile.quality, pixels: &pixels)
         let rendered = DispatchTime.now().uptimeNanoseconds
         let regions: [CGRect]?
         if let current, let reference {
-            regions = current.regions(comparedTo: reference, threshold: OCRComparisonProfile.threshold, mask: &mask, queue: &floodQueue)
+            regions = current.regions(comparedTo: reference, threshold: FrameComparisonProfile.threshold, mask: &mask, queue: &floodQueue)
         } else { regions = nil }
-        return OCRComparisonResult(current: current, regions: regions,
+        return FrameComparisonResult(current: current, regions: regions,
             renderSeconds: Double(rendered-started)/1e9,
             differenceSeconds: Double(DispatchTime.now().uptimeNanoseconds-rendered)/1e9)
     }
 }
 
-enum OCRComparisonProfile {
+enum FrameComparisonProfile {
     private static var selection: (Int, Int, CGInterpolationQuality) {
 #if !LST_EXCLUDE_DEBUG_FEATURES
         let args = CommandLine.arguments

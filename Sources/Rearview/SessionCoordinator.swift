@@ -160,7 +160,7 @@ final class SessionCoordinator {
         let id: UInt64
         let receivedAt: UInt64
         let captureScale: Double
-        var comparison: OCRComparisonImage? = nil
+        var comparison: FrameComparisonImage? = nil
         var changedRegions: [CGRect]? = nil
     }
 
@@ -436,9 +436,17 @@ final class SessionCoordinator {
     private var generation = 0
     private var lastReceivedCaptureFrameID: UInt64?
     private var comparisonStreamIdentity: UUID?
+    private var axPartialBaseline: (requestID:UUID,key:String,image:FrameComparisonImage,fullEpoch:UInt64)?
+    private var axFullCollectionEpoch: UInt64 = 0
+    private var axPartialUpdatesEnabled: Bool {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        if CommandLine.arguments.contains("--ax-disable-partial-updates") { return false }
+#endif
+        return true
+    }
     private var partialSnapshot: OCRPartialSnapshot?
-    private let comparisonWorker = OCRComparisonWorker()
-    private var comparisonReference: (key: String, image: OCRComparisonImage)?
+    private let comparisonWorker = FrameComparisonWorker()
+    private var comparisonReference: (key: String, image: FrameComparisonImage)?
     private var comparisonTask: Task<Void, Never>?
     private var comparisonSequence: UInt64 = 0
     private var comparisonDisabledKey: String?
@@ -906,6 +914,8 @@ final class SessionCoordinator {
         ocrTaskSequence &+= 1
         let sequence = ocrTaskSequence
         let collectionEpoch = stabilityEpoch
+        let fullEpoch = axFullCollectionEpoch
+        let partialKey = comparisonKey(frame)
         let diagnosticID = beginDiagnosticFrame(frame, task:sequence)
         let diagnosticContext=diagnosticID.map { DiagnosticFrameContext(diagnostics,id:$0) }
         ocrTaskRevision = activeRevision
@@ -946,6 +956,26 @@ final class SessionCoordinator {
                     if coordinateProbe != nil { self.scrollCorrectionTaskSequence = sequence }
                     collectionRequest.scrollCoordinateReferenceIsStable = coordinateProbe?.2 ?? true
                 }
+                var comparison: FrameComparisonImage?
+                if self.axPartialUpdatesEnabled {
+                    let baseline=self.axPartialBaseline
+                    let eligible = origin == .automatic && !settled && baseline?.key == partialKey &&
+                        baseline?.fullEpoch == fullEpoch && collectionRequest.scrollCoordinateDisplacement == nil
+                    let difference=await self.comparisonWorker.compare(frame.image,frameID:frame.id,
+                        reference:eligible ? baseline?.image : nil)
+                    comparison=difference.current
+                    if eligible, let dirty=difference.regions, !dirty.isEmpty, let baseline {
+                        collectionRequest.partialReference=baseline.requestID
+                        let region=collectionRequest.selectionRegion
+                        let sx=region.width/CGFloat(frame.image.width), sy=region.height/CGFloat(frame.image.height)
+                        collectionRequest.changedRegions=dirty.map {
+                            CGRect(x:region.minX+$0.minX*sx,y:region.minY+$0.minY*sy,width:$0.width*sx,height:$0.height*sy)
+                        }
+                    }
+                    self.diagnostics.event("ax.partial.comparison",frame:diagnosticID,[
+                        "eligible":String(eligible),"regions":String(difference.regions?.count ?? -1),
+                        "renderSeconds":String(difference.renderSeconds),"differenceSeconds":String(difference.differenceSeconds)])
+                }
                 let request = collectionRequest
                 try Task.checkCancellation()
                 let axStarted=DispatchTime.now().uptimeNanoseconds
@@ -970,7 +1000,7 @@ final class SessionCoordinator {
                           self.ocrTaskSequence == sequence, self.scrollOptionsRevision == correctionRevision else { return }
                 }
                 let usedScrollCorrection = request.scrollCoordinateDisplacement != nil
-                if !usedScrollCorrection, result.status == .complete, self.axSettleEpoch == collectionEpoch,
+                if request.partialReference == nil, !usedScrollCorrection, result.status == .complete, self.axSettleEpoch == collectionEpoch,
                    self.stabilityEpoch == collectionEpoch, frame.receivedAt >= self.axSettleFrameTime {
                     self.clearAXSettle()
                 }
@@ -1125,9 +1155,23 @@ final class SessionCoordinator {
                         self.reportFailure(nil, stage: stage, userInitiated: origin == .userAction)
                     } else { self.failureDeduplicator.succeeded(.translation) }
                     self.onAXTranslation?(translated)
-                    if result.status == .complete { self.startPrefetch(requestID: request.diagnosticRequestID, frameID: frame.id, total: result.prefetchCandidateCount) }
                 } else {
                     self.showProcessingStatus(.axCompleted(translationFailures:0, imageFailures:0, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
+                }
+                if result.status == .complete, retainedBody == nil, let comparison,
+                   !Task.isCancelled, self.generation == activeGeneration,
+                   self.contentRevision == activeRevision, self.ocrTaskSequence == sequence {
+                    await self.ax.commitCollection(requestID:request.diagnosticRequestID)
+                    guard !Task.isCancelled, self.generation == activeGeneration,
+                          self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
+                    self.axPartialBaseline=(request.diagnosticRequestID,partialKey,comparison,fullEpoch)
+                } else { self.axPartialBaseline=nil }
+                // Acknowledge native reads before background read-ahead can occupy
+                // the serial AX queue. Foreground pending frames must not wait for it.
+                if self.translatesAXParagraphs, result.status == .complete,
+                   !Task.isCancelled, self.generation == activeGeneration,
+                   self.contentRevision == activeRevision, self.ocrTaskSequence == sequence {
+                    self.startPrefetch(requestID:request.diagnosticRequestID,frameID:frame.id,total:result.prefetchCandidateCount)
                 }
             } catch {
                 if let requestID=diagnosticRequestID { self.recordAXAccessDiagnostic(await self.ax.diagnosticSnapshot(for:requestID),requestID:requestID,id:diagnosticID) }
@@ -1143,6 +1187,7 @@ final class SessionCoordinator {
                 }
                 guard !Task.isCancelled, self.generation == activeGeneration,
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
+                self.axPartialBaseline=nil
                 if let axError=error as? AXExtractionError, [.windowMappingFailed,.windowChanged,.targetTerminated].contains(axError) { self.bodyRetention.reset() }
                 if self.scrollPreviewFrameID != nil, let previous = self.latestAXRenderedFrame {
                     self.display(previous)
@@ -1512,6 +1557,7 @@ final class SessionCoordinator {
         failureDeduplicator.reset()
         bodyRetention.reset()
         imageOCRProcessor.reset()
+        axPartialBaseline = nil
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         stopping = true
@@ -1634,6 +1680,7 @@ final class SessionCoordinator {
         translationDirection = direction
         bodyRetention.reset()
         imageOCRProcessor.reset()
+        axPartialBaseline = nil
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         direction.save()
         cancelPrefetch()
@@ -1656,6 +1703,7 @@ final class SessionCoordinator {
         protectsNonSourceText = enabled
         bodyRetention.reset()
         imageOCRProcessor.reset()
+        axPartialBaseline = nil
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         TranslationTextProtection.save(enabled)
         cancelPrefetch()
@@ -2079,6 +2127,9 @@ final class SessionCoordinator {
             for key in ["totalAXCalls","rangeCalls","rangeElapsed","rangeLimitReached","truncated","elapsed","initializationSeconds","windowMappingSeconds","traversalSeconds","visibleSearchElapsed","colorQuerySeconds","codeRangeSeconds","documentSurfaceSeconds","popupOcclusionSeconds","prefetchAXWaitSeconds","activationObservationDelaySeconds","treeVisitedNodes","treePrunedBranches"] {
                 if let value=metadata[key] as? NSNumber { counts[key]=value.stringValue }
             }
+            if let partial=metadata["partialCollection"] as? [String:Any] {
+                diagnostics.mark("ax.partial.collection",id:id,partial.mapValues { String(describing:$0) })
+            }
             diagnostics.mark("ax.counts",id:id,counts)
             var reasons: [String:Int] = [:]
             for paragraph in result.paragraphUnits where paragraph.lineRangeStatus != "complete_unverified" {
@@ -2191,6 +2242,7 @@ final class SessionCoordinator {
         clearAXSettle()
         bodyRetention.reset()
         imageOCRProcessor.reset()
+        axPartialBaseline = nil
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         cancelPrefetch()
@@ -2720,6 +2772,7 @@ final class SessionCoordinator {
         diagnostics.event("content.invalidate", ["generation":String(generation),"revision":String(contentRevision)])
         bodyRetention.reset()
         imageOCRProcessor.reset()
+        axPartialBaseline = nil
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
         cancelPrefetch()
@@ -2877,6 +2930,9 @@ final class SessionCoordinator {
 
     private func processMirrorFrame(_ frame: FrameEnvelope) {
         let change = prepareFrame(frame)
+        if usesAXExtraction, change.motion.kind == .scroll || change.motion.kind == .sceneChange {
+            axFullCollectionEpoch &+= 1
+        }
         let partialEnabled = !usesAXExtraction && OCRPartialPreference.enabled()
         if partialEnabled, comparisonDisabledKey != comparisonKey(frame) {
             if change.motion.kind == .scroll || change.motion.kind == .sceneChange {
@@ -3229,8 +3285,8 @@ final class SessionCoordinator {
                   self.acceptingFrames, !self.captureSuspended, self.selectionSuspension == nil else { return }
             self.diagnostics.event("ocr.comparison", ["frameID": String(frame.id),
                 "renderSeconds": String(result.renderSeconds), "differenceSeconds": String(result.differenceSeconds),
-                "regions": String(result.regions?.count ?? -1), "divisor": String(OCRComparisonProfile.divisor),
-                "threshold": String(OCRComparisonProfile.threshold)])
+                "regions": String(result.regions?.count ?? -1), "divisor": String(FrameComparisonProfile.divisor),
+                "threshold": String(FrameComparisonProfile.threshold)])
             guard let current = result.current else {
                 self.comparisonDisabledKey = key
                 self.lastRealtimeOCR = .now

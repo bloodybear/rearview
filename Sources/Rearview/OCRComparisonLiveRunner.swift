@@ -84,7 +84,7 @@ import Darwin
             func write() throws {
                 try JSONSerialization.data(withJSONObject:["rows":rows,"runs":runs,"nativeTranslation":native,
                     "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":12,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
-                    "profile":"\(OCRComparisonProfile.divisor):\(OCRComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
+                    "profile":"\(FrameComparisonProfile.divisor):\(FrameComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
             }
             for provider in OCRProvider.allCases where !args.contains("--yomi-only") || provider == .yomi {
                 if args.contains("--vision-only") && provider != .vision { continue }

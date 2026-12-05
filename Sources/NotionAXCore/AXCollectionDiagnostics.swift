@@ -84,24 +84,25 @@ package final class AXQueryDiagnostics {
     }
 }
 package func recordAXResult(_ name:String,_ result:AXError) {
+    if let cache=AXPartialReads.current, cache.lastReadWasCached { cache.lastReadWasCached=false; return }
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.record(name,result)
 }
 package func enterAXStage(_ name:String) {
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.enter(name)
 }
-package func timedAXAttribute(_ element:AXUIElement,_ name:CFString,_ output:UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+private func nativeAXAttribute(_ element:AXUIElement,_ name:CFString,_ output:UnsafeMutablePointer<CFTypeRef?>) -> AXError {
     guard let metrics = Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics, metrics.collectsTimings else { return AXUIElementCopyAttributeValue(element,name,output) }
     let start = DispatchTime.now().uptimeNanoseconds
     let result = AXUIElementCopyAttributeValue(element,name,output)
     metrics.duration(name as String,started:start,result:result,element:element); return result
 }
-package func timedAXParameter(_ element:AXUIElement,_ name:CFString,_ argument:CFTypeRef,_ output:UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+private func nativeAXParameter(_ element:AXUIElement,_ name:CFString,_ argument:CFTypeRef,_ output:UnsafeMutablePointer<CFTypeRef?>) -> AXError {
     guard let metrics = Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics, metrics.collectsTimings else { return AXUIElementCopyParameterizedAttributeValue(element,name,argument,output) }
     let start = DispatchTime.now().uptimeNanoseconds
     let result = AXUIElementCopyParameterizedAttributeValue(element,name,argument,output)
     metrics.duration(name as String,started:start,result:result,element:element); return result
 }
-package func timedAXMultiple(_ element:AXUIElement,_ names:CFArray,_ options:AXCopyMultipleAttributeOptions,_ output:UnsafeMutablePointer<CFArray?>) -> AXError {
+private func nativeAXMultiple(_ element:AXUIElement,_ names:CFArray,_ options:AXCopyMultipleAttributeOptions,_ output:UnsafeMutablePointer<CFArray?>) -> AXError {
     guard let metrics = Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics, metrics.collectsTimings else { return AXUIElementCopyMultipleAttributeValues(element,names,options,output) }
     let start = DispatchTime.now().uptimeNanoseconds
     let result = AXUIElementCopyMultipleAttributeValues(element,names,options,output)
@@ -133,4 +134,26 @@ package func timedAXTimeout(_ element:AXUIElement,_ timeout:Float) -> AXError {
     let start = DispatchTime.now().uptimeNanoseconds
     let result = AXUIElementSetMessagingTimeout(element,timeout)
     metrics.duration("AXSetMessagingTimeout",started:start,result:result,element:element); metrics.record("AXSetMessagingTimeout",result); return result
+}
+
+package func timedAXAttribute(_ element: AXUIElement, _ name: CFString, _ output: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+    guard let cache=AXPartialReads.current else { return nativeAXAttribute(element,name,output) }
+    let result=cache.read(element,name:name as String,argument:nil) {
+        var value:CFTypeRef?; let error=nativeAXAttribute(element,name,&value); return (error,value)
+    }
+    output.pointee=result.1; return result.0
+}
+package func timedAXParameter(_ element: AXUIElement, _ name: CFString, _ argument: CFTypeRef, _ output: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+    guard let cache=AXPartialReads.current else { return nativeAXParameter(element,name,argument,output) }
+    let result=cache.read(element,name:name as String,argument:argument) {
+        var value:CFTypeRef?; let error=nativeAXParameter(element,name,argument,&value); return (error,value)
+    }
+    output.pointee=result.1; return result.0
+}
+package func timedAXMultiple(_ element: AXUIElement, _ names: CFArray, _ options: AXCopyMultipleAttributeOptions, _ output: UnsafeMutablePointer<CFArray?>) -> AXError {
+    guard let cache=AXPartialReads.current else { return nativeAXMultiple(element,names,options,output) }
+    let result=cache.read(element,name:"multiple:\(options.rawValue)",argument:names) {
+        var value:CFArray?; let error=nativeAXMultiple(element,names,options,&value); return (error,value)
+    }
+    output.pointee=result.1 as! CFArray?; return result.0
 }

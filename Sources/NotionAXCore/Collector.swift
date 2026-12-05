@@ -50,7 +50,7 @@ package func isParkedNotionDocument(_ frame: CGRect, window: CGRect) -> Bool {
 package func rect(_ r: CGRect) -> [String: Double] { ["x":r.minX,"y":r.minY,"width":r.width,"height":r.height] }
 
 package enum AXCollector {
-static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancellation: AXCancellation, prefetch: (([AXUIElement]) -> Void)? = nil,
+static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancellation: AXCancellation, partialReads: AXPartialReads? = nil, prefetch: (([AXUIElement]) -> Void)? = nil,
                     scrollAnchors: ((AXScrollAnchors) -> Void)? = nil,
                     previousCoordinates: [AXScrollCoordinateProbe.Coordinate]? = nil,
                     trackCoordinates: (([AXScrollCoordinateProbe.Coordinate]) -> Void)? = nil) throws -> AXExtractionSnapshot {
@@ -66,6 +66,11 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     defer { Thread.current.threadDictionary.removeObject(forKey:"rearview.ax.queryCount") }
     Thread.current.threadDictionary["rearview.ax.cancellation"] = cancellation
     defer { Thread.current.threadDictionary.removeObject(forKey:"rearview.ax.cancellation") }
+    if let partialReads {
+        try partialReads.prepare(dirty:request.changedRegions)
+        Thread.current.threadDictionary[AXPartialReads.threadKey]=partialReads
+    }
+    defer { Thread.current.threadDictionary.removeObject(forKey:AXPartialReads.threadKey) }
     var sidebarBoundsQueries = 0
     let pruningEnabled = request.pruneOffscreenBranches && !request.collectParentTextDiagnostics
     let captureViewport = before.intersection(request.selectionRegion)
@@ -865,6 +870,14 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         "outsideStaticTextValueQueries":outsideValueQueries+restoredValues,"omittedOutsideValues":deferredValues.count-restoredValues,"controlTextResolution":controlTextResolution,
         "selectionPolicy":"ax-visible-only-plus-timeline-pinned-list-v1", "limits":["nodes":3500,"depth":40,"seconds":15],
         "collectedAt":ISO8601DateFormatter().string(from:started), "windowFrame":rect(before), "selectionRegion":rect(request.selectionRegion)]
+    if let partialReads {
+        partialReads.reusedParagraphs=paragraphs.filter { paragraph in
+            let ids=(paragraph["members"] as? [Int] ?? []) + [paragraph["node"] as! Int]
+            return ids.allSatisfy { elements.indices.contains($0) && partialReads.reusable.contains(.init(value:elements[$0])) }
+        }.count
+        partialReads.refreshedParagraphs=paragraphs.count-partialReads.reusedParagraphs
+        metadata["partialCollection"]=partialReads.diagnostics
+    }
     guard valid else { throw AXExtractionError.windowChanged }
     if let scrollAnchors, imageViewer == nil, metadata["status"] as? String == "complete",
        documentSurfaces.count == 1, let document = documentSurfaces.first,
@@ -1002,6 +1015,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     }
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.lineFailures.resolveParagraphBoxes(paragraphs)
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.resolveSlowNodes(elements)
+    partialReads?.output.finish(rows:rows,elements:elements,paragraphs:paragraphs)
     enterAXStage("serialization")
     return try AXExtractionSnapshot(nodes: rows, selected: candidates, paragraphs: paragraphs, metadata: metadata)
 }
