@@ -1,10 +1,28 @@
 import Foundation
 import AppKit
 import Testing
-@testable import Rearview
+@_spi(Testing) @testable import Rearview
 
 @Suite
 struct MirrorGeometryTests {
+    #if DEBUG
+    @MainActor @Test func trackedResizeLifecycleInDetachedProductionView() {
+        #expect(NativeMirrorViewTesting.verifiesTrackedResizeLifecycle())
+    }
+    #endif
+
+    @Test func trackedResizeRetainsScaleAndTopAnchor() {
+        let original = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let oldBounds = original
+        let expanded = CGRect(x: 0, y: 0, width: 600, height: 300)
+        let first = trackedResizeImageRect(reference: original, previousBounds: oldBounds, bounds: expanded)
+        #expect(first == CGRect(x: 0, y: 100, width: 400, height: 200))
+        let shrunk = CGRect(x: 0, y: 0, width: 250, height: 120)
+        let second = trackedResizeImageRect(reference: first, previousBounds: expanded, bounds: shrunk)
+        #expect(second == CGRect(x: 0, y: -80, width: 400, height: 200))
+        #expect(trackedResizeImageRect(reference: second, previousBounds: shrunk, bounds: oldBounds) == original)
+    }
+
     @Test func searchMatcherAndTextAssemblerHandleLiteralRegexAndInvalidQueries() {
         if case .success(let matches) = MirrorSearchMatcher.matches(
             in: "Hello hello 123", query: "hello", caseSensitive: false, regex: false

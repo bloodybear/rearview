@@ -2834,6 +2834,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         }
     }
 
+    func trackedSelectionWillResize() {
+        activeTranslationView.beginTrackedResize()
+    }
+
     func selectionDidMove(_ delta: CGPoint) {
         activeTranslationView.moveImage(by: delta)
     }

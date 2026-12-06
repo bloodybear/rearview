@@ -2609,6 +2609,7 @@ final class SessionCoordinator {
         regionBorder?.setScreen(selectedScreen)
         regionBorder?.setSelection(rect)
         if previousSelection.size != rect.size {
+            if trackingGeneration != nil { mirror?.trackedSelectionWillResize() }
             mirror?.selectionSizeDidChange(rect.size, followsSelectionSize: mirrorFollowsSelectionSize)
         }
         mirror?.setSelectionFrame(rect)

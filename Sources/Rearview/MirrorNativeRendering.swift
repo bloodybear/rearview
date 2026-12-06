@@ -951,6 +951,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     private var needsCompositeAfterLiveResize = false
     private enum InteractiveTransform {
         case resize(RegionBorderController.Edge)
+        case trackedResize
         case move(CGPoint)
     }
 
@@ -1096,6 +1097,19 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         needsDisplay = true
     }
 
+    /// Keep the previous capture at its existing scale until a new capture arrives.
+    /// Window tracking preserves the capture's top/left insets in the target window.
+    func beginTrackedResize() {
+        closeFullText()
+        let reference = currentImageRect()
+        transformReferenceBounds = bounds
+        transformReferenceImageRect = reference
+        interactiveTransform = .trackedResize
+        transformFinished = true
+        selectionGeometryDirty = true
+        needsDisplay = true
+    }
+
     func finishInteractiveTransform() { transformFinished = true }
 
     func setSelectionModeActive(_ active: Bool) {
@@ -1111,7 +1125,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         needsDisplay = true
     }
 
-    private func currentImageRect() -> CGRect {
+    fileprivate func currentImageRect() -> CGRect {
         guard let frameSnapshot else { return .zero }
         return imageRect(for: CGSize(width: frameSnapshot.image.width, height: frameSnapshot.image.height))
     }
@@ -1121,6 +1135,9 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             return aspectFitRect(contentSize: imageSize, inside: bounds)
         }
         switch transform {
+        case .trackedResize:
+            return trackedResizeImageRect(reference: transformReferenceImageRect,
+                                          previousBounds: transformReferenceBounds, bounds: bounds)
         case let .move(delta):
             return transformReferenceImageRect.offsetBy(dx: -delta.x, dy: -delta.y)
         case let .resize(edge):
@@ -1849,6 +1866,36 @@ enum NativeMirrorCompositeBenchmark {
 @_spi(Testing)
 @MainActor
 public enum NativeMirrorViewTesting {
+    public static func verifiesTrackedResizeLifecycle() -> Bool {
+        guard let context = CGContext(data: nil, width: 400, height: 200,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+            let image = context.makeImage() else { return false }
+        let view = NativeTranslationMirrorView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
+        let frame = MirrorFrame(image: image, translatedItems: [], frameID: 1)
+        view.frameSnapshot = frame
+        // Reproduce the old path using the production view: aspect-fit changes scale.
+        view.setFrameSize(CGSize(width: 600, height: 300))
+        guard view.currentImageRect().size != CGSize(width: 400, height: 200) else { return false }
+        view.setFrameSize(CGSize(width: 400, height: 200))
+        view.beginTrackedResize()
+        view.setFrameSize(CGSize(width: 600, height: 300))
+        guard view.currentImageRect() == CGRect(x: 0, y: 100, width: 400, height: 200) else { return false }
+        view.beginTrackedResize()
+        view.setFrameSize(CGSize(width: 250, height: 120))
+        guard view.currentImageRect() == CGRect(x: 0, y: -80, width: 400, height: 200) else { return false }
+        // A replacement result resets the temporary projection. A reused view
+        // must also forget it when the previous session ends without a result.
+        let fitted = aspectFitRect(contentSize: CGSize(width: 400, height: 200), inside: view.bounds)
+        view.frameSnapshot = frame
+        guard view.currentImageRect() == fitted else { return false }
+        view.beginTrackedResize()
+        view.setFrameSize(CGSize(width: 600, height: 300))
+        view.resetForSession()
+        view.frameSnapshot = frame
+        return view.currentImageRect() == CGRect(x: 0, y: 0, width: 600, height: 300)
+    }
+
     public static func verifiesNativeCompositeAndSelection() -> Bool {
         let width = 400
         let height = 200
@@ -2001,3 +2048,10 @@ public enum NativeMirrorViewTesting {
     }
 }
 #endif
+
+/// AppKit uses a bottom-left origin; retaining the top anchor requires moving the
+/// old image by the viewport height difference, without fitting it again.
+func trackedResizeImageRect(reference: CGRect, previousBounds: CGRect, bounds: CGRect) -> CGRect {
+    reference.offsetBy(dx: bounds.minX - previousBounds.minX,
+                       dy: bounds.maxY - previousBounds.maxY)
+}
