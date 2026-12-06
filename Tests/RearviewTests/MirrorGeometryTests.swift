@@ -5,7 +5,26 @@ import Testing
 
 @Suite
 struct MirrorGeometryTests {
+    @Test func correctedTextCapacityRespectsNeighboursAndBounds() {
+        let bounds=CGRect(x:0,y:0,width:500,height:300)
+        let source=CGRect(x:20,y:100,width:200,height:20)
+        let neighbour=source.offsetBy(dx:0,dy:25)
+        let boxes=[source,neighbour]
+        let base=mirrorInitialTextRect(sourceRect:source,inside:bounds)
+        #expect(mirrorCorrectedTextRect(sourceRect:source,sourceIndex:0,otherRects:boxes,inside:bounds,percent:100)==base)
+        let enlarged=mirrorCorrectedTextRect(sourceRect:source,sourceIndex:0,otherRects:boxes,inside:bounds,percent:150)
+        let other=mirrorCorrectedTextRect(sourceRect:neighbour,sourceIndex:1,otherRects:boxes,inside:bounds,percent:150)
+        #expect(enlarged.maxY <= other.minY)
+        #expect(enlarged.contains(source))
+        #expect(enlarged.midY==source.midY)
+        let edge=CGRect(x:20,y:0,width:200,height:20)
+        #expect(bounds.contains(mirrorCorrectedTextRect(sourceRect:edge,sourceIndex:0,otherRects:[edge],inside:bounds,percent:150)))
+    }
     #if DEBUG
+    @MainActor @Test func fontCorrectionChangesCachedFontAndRestoresOriginal() {
+        #expect(NativeMirrorViewTesting.verifiesFontCorrectionCache())
+    }
+
     @MainActor @Test func trackedResizeLifecycleInDetachedProductionView() {
         #expect(NativeMirrorViewTesting.verifiesTrackedResizeLifecycle())
     }

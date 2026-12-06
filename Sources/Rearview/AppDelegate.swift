@@ -1020,6 +1020,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 #endif
             controller.onDebugFeaturesChange = { [weak self] enabled in self?.setDebugFeaturesEnabled(enabled) }
+            controller.onFontCorrectionChange = { [weak self] in self?.coordinator.refreshFontCorrection() }
             controller.onMirrorBackgroundOpacityChange = { [weak self] opacity in self?.coordinator.setMirrorBackgroundOpacity(opacity) }
             controller.onDisplayModeChange = { [weak self] mode in
                 self?.coordinator.setDisplayMode(mode)

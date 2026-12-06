@@ -179,8 +179,9 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
     }
     func testRetinaCropAndSelectionCoordinatesAndSavedReportRoundTrip() async throws {
         let source=image()
-        let result=try await AXImageOCRProcessor().process(snapshot:snapshot(),image:source,selection:selection,ocr:ImageTestOCR(),broker:ImageTestBroker(),settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean)
+        let result=try await AXImageOCRProcessor().process(snapshot:snapshot(),image:source,selection:selection,ocr:ImageTestOCR(),broker:ImageTestBroker(),settings:.defaultProfile(for:.realtime),direction:.japaneseToKorean,context:.init(provider:.yomi))
         let layer=try XCTUnwrap(result.layers.first)
+        XCTAssertEqual(layer.ocrProvider,.yomi)
         XCTAssertEqual(layer.image.width,120);XCTAssertEqual(layer.image.height,80)
         XCTAssertEqual(layer.pixelBox,CGRect(x:20,y:60,width:120,height:80))
         let mapped=layer.mappedItems(frameSize:CGSize(width:200,height:160))
@@ -188,6 +189,11 @@ private actor TimedImageBenchmarkOCR: SessionOCRProvider {
         XCTAssertEqual(mapped[0].normalizedRect.minY,0.475,accuracy:0.0001)
         let record=try JSONDecoder().decode(AXImageOCRSavedLayer.self,from:JSONEncoder().encode(AXImageOCRSavedLayer(layer)))
         XCTAssertEqual(record.restore(source:source)?.items.map(\.translatedText),["설정","English"])
+        XCTAssertEqual(record.restore(source:source)?.ocrProvider,.yomi)
+        var oldRecord=try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(record)) as? [String:Any])
+        oldRecord.removeValue(forKey:"ocrProvider")
+        let legacy=try JSONDecoder().decode(AXImageOCRSavedLayer.self,from:JSONSerialization.data(withJSONObject:oldRecord))
+        XCTAssertEqual(legacy.restore(source:source)?.ocrProvider,.vision)
         let view=NativeTranslationMirrorView(frame:CGRect(x:0,y:0,width:200,height:160))
         view.setRenderingActive(true)
         let captured=SessionCoordinator.AXTranslatedFrame(frame:.init(snapshot:try snapshot(),image:source,frameID:1,receivedAt:0),entries:[])

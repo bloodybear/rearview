@@ -166,7 +166,7 @@ final class DiagnosticTests:XCTestCase {
         let recorder=DiagnosticRecorder();recorder.begin();let source=image()
         let id=recorder.startFrame(image:source,frameID:17,receivedAt:42,generation:2,revision:3,task:4,mode:"ocr")!
         let item=MirrorItem(id:UUID(),translatedText:"한국어 번역",presentation:.translated,normalizedRect:CGRect(x:0.1,y:0.3,width:0.8,height:0.3),background:.lightBackground,foreground:.darkText)
-        var frame=MirrorFrame(image:source,translatedItems:[item],frameID:17)
+        var frame=MirrorFrame(image:source,translatedItems:[item],frameID:17,ocrProvider:.yomi)
         frame.imageOCRLayers=[.init(image:source,pixelBox:CGRect(x:0,y:0,width:300,height:100),items:[item],debugItems:[])]
         recorder.submitted(frame,id:id);frame.diagnosticContext=DiagnosticFrameContext(recorder,id:id)
         let view=NativeTranslationMirrorView(frame:CGRect(x:0,y:0,width:300,height:100));view.setRenderingActive(true);view.backgroundOpacity=1;view.frameSnapshot=frame

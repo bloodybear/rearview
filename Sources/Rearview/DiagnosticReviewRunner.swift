@@ -61,6 +61,7 @@ import NotionAXCore
         } else if mode=="ocr" {
             let saved=try JSONDecoder().decode(AXImageOCRSavedLayer.self,from:read("mirror-items.json"))
             guard let layer=saved.restore(source:source) else { throw CocoaError(.coderInvalidValue) }
+            frame.ocrProvider=layer.ocrProvider
             frame=withItems(frame,items:layer.items)
         } else { throw CocoaError(.featureUnsupported) }
         if meta.files.contains("image-layers.json") {
@@ -95,7 +96,7 @@ import NotionAXCore
         return output
     }
     private static func withItems(_ original:MirrorFrame,items:[MirrorItem])->MirrorFrame {
-        var frame=MirrorFrame(image:original.image,translatedItems:items,frameID:original.frameID);frame.axArtwork=original.axArtwork;return frame
+        var frame=MirrorFrame(image:original.image,translatedItems:items,frameID:original.frameID,ocrProvider:original.ocrProvider);frame.axArtwork=original.axArtwork;return frame
     }
 }
 #endif

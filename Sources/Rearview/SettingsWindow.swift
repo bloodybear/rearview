@@ -213,6 +213,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let partialAXIntervalStepper = NSStepper()
     private let partialOCRSwitch = NSSwitch()
     private let scrollOCRSwitch = NSSwitch()
+    private let fontCorrectionField = NSTextField()
+    private let fontCorrectionStepper = NSStepper()
+    var onFontCorrectionChange: (() -> Void)?
     private let partialIntervalField = NSTextField()
     private let partialIntervalStepper = NSStepper()
     private var partialIntervalRow: NSView?
@@ -605,9 +608,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         engineInfo = info
         let partialRow = makePreferenceRow(title: L10n.text("부분 OCR 최소 간격"), description: L10n.text("선택한 엔진의 부분 갱신 시작 간격입니다. 0ms: 추가 대기 없음. 처리 중에는 최신 화면으로 합칩니다. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialIntervalField, stepper: partialIntervalStepper, unit: "ms"))
         partialIntervalRow = partialRow
+        configureNumberControl(field: fontCorrectionField, stepper: fontCorrectionStepper,
+            range: 50...150, increment: 1, action: #selector(fontCorrectionChanged(_:)))
+        let fontCorrectionRow = makePreferenceRow(title: L10n.text("번역 글자 크기 보정"), description: L10n.text("선택한 OCR 엔진의 번역 글자 크기를 조절합니다. 100%는 보정 없음입니다."), control: makeNumberControl(field: fontCorrectionField, stepper: fontCorrectionStepper, unit: "%"))
         let ocrExecutionSection = makeSection(title: L10n.text("OCR 실행 방식"), rows: [
             makePreferenceRow(title: L10n.text("OCR 엔진"), description: L10n.text("인식에 사용할 OCR 엔진을 선택합니다."), control: ocrProviderPopup),
             info,
+            fontCorrectionRow,
             makePreferenceRow(title: L10n.text("OCR 최소 간격"), description: L10n.text("선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: ocrIntervalField, stepper: ocrIntervalStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다."), control: partialOCRSwitch),
             makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 인식합니다."), control: scrollOCRSwitch),
@@ -1152,7 +1159,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         advancedOCRBody?.isHidden = sender.state != .on
     }
 
+    @objc private func fontCorrectionChanged(_ sender: Any?) {
+        if sender as AnyObject === fontCorrectionStepper { fontCorrectionField.integerValue = fontCorrectionStepper.integerValue }
+        UserDefaults.standard.set(min(150, max(50, fontCorrectionField.integerValue)), forKey: OCRFontCorrection.key(OCRProvider.load()))
+        updateOCRProviderControls()
+        onFontCorrectionChange?()
+    }
+
     private func updateOCRProviderControls() {
+        fontCorrectionField.integerValue = OCRFontCorrection.percent(OCRProvider.load())
+        fontCorrectionStepper.integerValue = fontCorrectionField.integerValue
         let vision = OCRProvider.load() == .vision
         partialIntervalRow?.isHidden = false
         partialIntervalField.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
@@ -1468,6 +1484,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
         if field === partialAXIntervalField { partialAXChanged(field); return }
+        if field === fontCorrectionField { fontCorrectionChanged(field); return }
         if field === partialIntervalField { partialIntervalChanged(field); return }
         if field === captureFPSField || field === ocrIntervalField || field === axIntervalField || field === axSettleField {
             capturePolicyChanged(field)

@@ -99,6 +99,8 @@ enum L10n {
     // Korean source strings remain the stable lookup keys. Tabs separate
     // Korean, English, and Japanese so all three catalogs stay in lockstep.
     private static let catalog = """
+번역 글자 크기 보정	Translation font size correction	翻訳文字サイズの補正
+선택한 OCR 엔진의 번역 글자 크기를 조절합니다. 100%는 보정 없음입니다.	Adjust translation font size for the selected OCR engine. 100% means no correction.	選択したOCRエンジンの翻訳文字サイズを調整します。100%は補正なしです。
 선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다.	Minimum interval for automatic OCR with this engine. Does not apply to AX refresh or manual runs. Range: 100–2000 ms.	選択したエンジンの自動OCR開始間隔です。AX更新と手動実行には適用しません。範囲は100～2000msです。
 단축키, 표시 방식, 캡처, 모든 OCR 엔진 및 업데이트 설정을 기본값으로 되돌립니다. macOS 시스템 권한은 변경하지 않습니다.	Reset shortcuts, display, capture, all OCR engines and update settings. macOS permissions are unchanged.	ショートカット、表示、キャプチャ、すべてのOCRエンジン、更新設定を初期化します。macOSの権限は変更しません。
 OCR 엔진	OCR Engine	OCRエンジン

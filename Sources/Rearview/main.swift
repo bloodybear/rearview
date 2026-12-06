@@ -55,6 +55,11 @@ if CommandLine.arguments.contains("--self-test") {
 }
 
 #if !LST_EXCLUDE_DEBUG_FEATURES
+#if DEBUG
+if CommandLine.arguments.contains("--calibrate-ocr-fonts") {
+    runAsyncCommand { await OCRFontCalibrationRunner.run() }
+}
+#endif
 if CommandLine.arguments.contains("--verify-ax-partial") {
     runAsyncCommand { await AXPartialVerificationRunner.run() }
 }

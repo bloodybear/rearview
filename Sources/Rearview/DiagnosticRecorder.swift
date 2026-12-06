@@ -179,7 +179,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
         mark("display.submitted",id:id,["items":String(frame.translatedItems.count),"axScrollPreview":String(frame.isAXScrollPreview)])
         let textBytes=frame.translatedItems.reduce(0) { $0+$1.translatedText.utf8.count*4+2048 }
         // Reuse the saved-image layer format for exact OCR geometry and presentation flags.
-        let layer=AXImageOCRLayer(image:frame.image,pixelBox:CGRect(x:0,y:0,width:frame.image.width,height:frame.image.height),items:frame.translatedItems,debugItems:frame.ocrDebugItems)
+        let layer=AXImageOCRLayer(image:frame.image,pixelBox:CGRect(x:0,y:0,width:frame.image.width,height:frame.image.height),items:frame.translatedItems,debugItems:frame.ocrDebugItems,ocrProvider:frame.ocrProvider)
         add("mirror-items.json",document:.init(estimatedBytes:textBytes,encode:{ try JSONEncoder().encode(AXImageOCRSavedLayer(layer)) }),to:id)
         add("ocr-debug.json",document:.init(frame.ocrDebugItems,estimatedBytes:textBytes),to:id)
         for (i,layer) in frame.imageOCRLayers.enumerated() {

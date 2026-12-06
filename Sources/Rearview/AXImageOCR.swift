@@ -28,6 +28,7 @@ struct AXImageOCRLayer: @unchecked Sendable {
     let pixelBox: CGRect // full-frame, bottom-left pixels
     let items: [MirrorItem] // crop-local normalized coordinates
     let debugItems: [OCRDebugItem]
+    var ocrProvider: OCRProvider = .vision
     var displayPixelBoxes: [CGRect]? = nil
 }
 struct AXImageOCRResult: Sendable {
@@ -274,7 +275,7 @@ struct AXImageOCRResult: Sendable {
                     rawText:item.rawText,confidence:item.confidence,recognitionLanguages:item.recognitionLanguages,
                     translatedText:translated,normalizedRect:item.normalizedRect)
             }
-            result.layers.append(.init(image:pixels,pixelBox:bottomBox,items:items,debugItems:debugItems))
+            result.layers.append(.init(image:pixels,pixelBox:bottomBox,items:items,debugItems:debugItems,ocrProvider:context.provider))
         } catch is CancellationError { throw CancellationError() }
         catch { diagnostic.status = "failed"; diagnostic.error = String(describing:error) }
         diagnostic.completedSeconds = elapsed()
@@ -301,6 +302,7 @@ extension AXImageOCRLayer {
 
 // Saved reports rebuild the same native views without invoking OCR or models.
 struct AXImageOCRSavedLayer: Codable {
+    var ocrProvider: String?
     let pixelBox: CGRect
     let displayPixelBoxes: [CGRect]?
     let imageFile: String?
@@ -315,6 +317,7 @@ struct AXImageOCRSavedLayer: Codable {
         let fragments: [Fragment]
     }
     init(_ layer: AXImageOCRLayer, imageFile: String? = nil) {
+        self.ocrProvider=layer.ocrProvider.rawValue
         self.imageFile=imageFile
         pixelBox = layer.pixelBox
         displayPixelBoxes = layer.displayPixelBoxes
@@ -335,6 +338,6 @@ struct AXImageOCRSavedLayer: Codable {
             MirrorItem(id:$0.id,translatedText:$0.text,presentation:$0.translated ? .translated : .selectionOnly,
                 normalizedRect:$0.box,background:color($0.background),foreground:color($0.foreground),
                 sourceSelectionFragments:$0.fragments.map { .init(text:$0.text,normalizedRect:$0.box) })
-        },debugItems:[],displayPixelBoxes:displayPixelBoxes)
+        },debugItems:[],ocrProvider:ocrProvider.flatMap(OCRProvider.init(rawValue:)) ?? .vision,displayPixelBoxes:displayPixelBoxes)
     }
 }

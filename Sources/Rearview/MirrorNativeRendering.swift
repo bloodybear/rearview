@@ -87,8 +87,10 @@ private final class NativeMirrorRenderer {
         let sourceRect: NativeMirrorRectKey
         let oneLineRect: NativeMirrorRectKey
         let expansion: SingleLineExpansionKey
+        let fontCorrectionPercent: Int
     }
 
+    private var fontCorrectionPercent = 100
     private var layoutCache: [LayoutKey: NativeMirrorTextLayout] = [:]
     private var artwork: NativeMirrorArtwork?
     private var artworkFingerprint: Int?
@@ -123,7 +125,8 @@ private final class NativeMirrorRenderer {
         )
     }
 
-    func render(frame: MirrorFrame, backgroundOpacity: CGFloat) {
+    func render(frame: MirrorFrame, backgroundOpacity: CGFloat, correctionOverride: Int? = nil) {
+        fontCorrectionPercent = correctionOverride ?? OCRFontCorrection.percent(frame.ocrProvider)
         let fingerprint = fingerprint(for: frame)
         lastArtworkWasRebuilt = false
         lastCompositeWasRebuilt = false
@@ -145,7 +148,7 @@ private final class NativeMirrorRenderer {
                             "id": item.id.uuidString,
                             "rect": PresentationTrace.rect(sourceRect),
                             "referenceFont": referenceFontSize(
-                                for: mirrorMaximumTextHeight(for: sourceRect.height)
+                                for: mirrorMaximumTextHeight(for: sourceRect.height * CGFloat(fontCorrectionPercent) / 100)
                             ),
                             "finalFont": layout.fontSize,
                             "lineCount": layout.lineCount,
@@ -175,7 +178,12 @@ private final class NativeMirrorRenderer {
     private func fingerprint(for frame: MirrorFrame) -> Int {
         var hasher = Hasher()
         hasher.combine(frame.frameID)
+        hasher.combine(fontCorrectionPercent)
         hasher.combine(frame.axArtwork?.identity)
+        for layer in frame.imageOCRLayers {
+            hasher.combine(layer.ocrProvider)
+            hasher.combine(OCRFontCorrection.percent(layer.ocrProvider))
+        }
         hasher.combine(frame.image.width)
         hasher.combine(frame.image.height)
         for item in frame.translatedItems {
@@ -228,7 +236,8 @@ private final class NativeMirrorRenderer {
             for layer in frame.imageOCRLayers {
                 if layer.displayPixelBoxes?.isEmpty == true { continue }
                 let child = NativeMirrorRenderer()
-                let local = MirrorFrame(image:layer.image,translatedItems:layer.items,frameID:frame.frameID)
+                let local = MirrorFrame(image:layer.image,translatedItems:layer.items,frameID:frame.frameID,ocrProvider:layer.ocrProvider)
+                child.fontCorrectionPercent = OCRFontCorrection.percent(layer.ocrProvider)
                 guard let artwork = child.buildArtwork(for:local) else { continue }
                 // Local OCR layout can expand within its crop, never outside it.
                 background.saveGState(); text.saveGState()
@@ -290,7 +299,8 @@ private final class NativeMirrorRenderer {
             let item = frame.translatedItems[index]
             guard item.isTranslated else { continue }
             let sourceRect = sourceRects[index]
-            let oneLineRect = mirrorInitialTextRect(sourceRect: sourceRect, inside: pixelRect)
+            let oneLineRect = mirrorCorrectedTextRect(sourceRect: sourceRect, sourceIndex: index,
+                otherRects: sourceRects, inside: pixelRect, percent: fontCorrectionPercent)
             let expansion = SingleLineExpansionContext(
                 bounds: pixelRect,
                 otherRects: sourceRects,
@@ -355,7 +365,8 @@ private final class NativeMirrorRenderer {
             text: item.translatedText,
             sourceRect: NativeMirrorRectKey(sourceRect),
             oneLineRect: NativeMirrorRectKey(oneLineRect),
-            expansion: SingleLineExpansionKey(expansion)
+            expansion: SingleLineExpansionKey(expansion),
+            fontCorrectionPercent: fontCorrectionPercent
         )
         if let cached = layoutCache[key] {
             layoutCacheHits += 1
@@ -364,7 +375,7 @@ private final class NativeMirrorRenderer {
         layoutCacheMisses += 1
 
         let referenceFontSize = referenceFontSize(
-            for: mirrorMaximumTextHeight(for: sourceRect.height)
+            for: mirrorMaximumTextHeight(for: sourceRect.height * CGFloat(fontCorrectionPercent) / 100)
         )
         let requiredWidth = measuredTextSize(
             item.translatedText,
@@ -449,7 +460,8 @@ private final class NativeMirrorRenderer {
                 otherRects: expansion.otherRects,
                 reservedCollisionRects: expansion.reservedCollisionRects,
                 inside: expansion.bounds,
-                sourceIndex: expansion.sourceIndex
+                sourceIndex: expansion.sourceIndex,
+                verticalRect: fontCorrectionPercent > 100 ? oneLineRect : nil
             )
         }
 
@@ -1253,6 +1265,8 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         )
     }
 
+    func refreshFontCorrection() { scheduleCompositeRender() }
+
     private func renderCurrentFrame() {
         guard renderingActive, let snapshot = frameSnapshot else { return }
         let token = PerformanceProfiler.shared.begin(
@@ -1866,6 +1880,47 @@ enum NativeMirrorCompositeBenchmark {
 @_spi(Testing)
 @MainActor
 public enum NativeMirrorViewTesting {
+    static func verifiesFontCorrectionCache() -> Bool {
+        guard let context = CGContext(data:nil,width:1000,height:300,bitsPerComponent:8,bytesPerRow:0,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        context.setFillColor(NSColor.white.cgColor);context.fill(CGRect(x:0,y:0,width:1000,height:300))
+        guard let image=context.makeImage() else {return false}
+        let item=MirrorItem(id:UUID(),translatedText:"설정을 확인합니다",presentation:.translated,
+            normalizedRect:CGRect(x:0.1,y:0.4,width:0.8,height:0.1),background:.lightBackground,foreground:.darkText)
+        let frame=MirrorFrame(image:image,translatedItems:[item],frameID:1,ocrProvider:.yomi)
+        let renderer=NativeMirrorRenderer()
+        renderer.render(frame:frame,backgroundOpacity:1,correctionOverride:100)
+        guard let original=renderer.layoutMetrics(for:item.id) else {return false}
+        let builds=renderer.artworkBuildCount
+        renderer.render(frame:frame,backgroundOpacity:1,correctionOverride:100)
+        guard renderer.artworkBuildCount==builds else {return false}
+        renderer.render(frame:frame,backgroundOpacity:1,correctionOverride:130)
+        guard let enlarged=renderer.layoutMetrics(for:item.id),enlarged.fontSize>original.fontSize*1.25,
+              renderer.artworkBuildCount==builds+1 else {return false}
+        renderer.render(frame:frame,backgroundOpacity:1,correctionOverride:80)
+        guard let reduced=renderer.layoutMetrics(for:item.id),reduced.fontSize<original.fontSize*0.85,
+              abs(enlarged.frame.midY-original.frame.midY)<0.01 else {return false}
+        renderer.render(frame:frame,backgroundOpacity:1,correctionOverride:100)
+        guard renderer.layoutMetrics(for:item.id)?.fontSize==original.fontSize,
+              frame.translatedItems[0].normalizedRect==item.normalizedRect else {return false}
+        var nativeFrame=frame
+        nativeFrame.axArtwork=AXRenderArtwork(background:nil,text:image,debug:nil,items:[],fragments:[],clipRects:[],diagnostics:[],elapsed:0)
+        renderer.render(frame:nativeFrame,backgroundOpacity:1,correctionOverride:50)
+        let nativePixels=renderer.image?.dataProvider?.data
+        renderer.render(frame:nativeFrame,backgroundOpacity:1,correctionOverride:150)
+        return nativePixels == renderer.image?.dataProvider?.data
+    }
+
+    static func fontCorrectionSample(image: CGImage, items: [MirrorItem], provider: OCRProvider, percent: Int)
+        -> (image: CGImage?, metrics: [UUID: (frame: CGRect, fontSize: CGFloat, horizontalScale: CGFloat, lineCount: Int, text: String)]) {
+        let renderer = NativeMirrorRenderer()
+        let frame = MirrorFrame(image: image, translatedItems: items, frameID: 1, ocrProvider: provider)
+        renderer.render(frame: frame, backgroundOpacity: 1, correctionOverride: percent)
+        var metrics: [UUID: (frame: CGRect, fontSize: CGFloat, horizontalScale: CGFloat, lineCount: Int, text: String)] = [:]
+        for item in items { metrics[item.id] = renderer.layoutMetrics(for: item.id) }
+        return (renderer.image, metrics)
+    }
+
     public static func verifiesTrackedResizeLifecycle() -> Bool {
         guard let context = CGContext(data: nil, width: 400, height: 200,
             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),

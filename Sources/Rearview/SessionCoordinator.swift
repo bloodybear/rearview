@@ -1853,6 +1853,9 @@ final class SessionCoordinator {
         startWindowTrackingIfNeeded()
     }
 
+    func refreshFontCorrection() {
+        mirror?.refreshFontCorrection()
+    }
     func setMirrorBackgroundOpacity(_ opacity: CGFloat) {
         MirrorBackgroundOpacity.save(opacity)
         mirror?.setBackgroundOpacity(opacity, notify: false)
@@ -1898,6 +1901,7 @@ final class SessionCoordinator {
         overlaySettings = OverlayPresentationSettings.load()
         mirror?.setOverlayPresentationSettings(overlaySettings)
         mirror?.setBackgroundOpacity(MirrorBackgroundOpacity.load(), notify: false)
+        mirror?.refreshFontCorrection()
         regionBorder?.setOpacities(active: overlaySettings.regionBorderOpacity, inactive: overlaySettings.inactiveRegionBorderOpacity)
         onOverlayPresentationChange?()
     }
@@ -3721,7 +3725,7 @@ final class SessionCoordinator {
                                     recognitionLanguages: item.recognitionLanguages,
                                     translatedText: translatedTextByID[item.id], normalizedRect: item.normalizedRect)
             }
-            display(MirrorFrame(image: frame.image, translatedItems: items, ocrDebugItems: debugItems, frameID: frame.id))
+            display(MirrorFrame(image: frame.image, translatedItems: items, ocrDebugItems: debugItems, frameID: frame.id, ocrProvider: context.provider))
             showProcessingStatus(
                 .completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin
             )
@@ -3753,7 +3757,7 @@ final class SessionCoordinator {
                     }
                 ),
                 ocrDebugItems: debugItems,
-                frameID: frame.id
+                frameID: frame.id, ocrProvider: context.provider
             ))
             await withTaskGroup(of: TranslationResult?.self) { group in
                 for task in translationTasks {
@@ -3788,7 +3792,7 @@ final class SessionCoordinator {
                                                     confidence: item.confidence,
                                                     recognitionLanguages: item.recognitionLanguages,
                                                     normalizedRect: item.normalizedRect)
-                            }, frameID: frame.id)
+                            }, frameID: frame.id, ocrProvider: context.provider)
                         )
                         PerformanceProfiler.shared.increment("mirror.progressiveLine")
                         PerformanceProfiler.shared.recordElapsed(

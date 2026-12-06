@@ -1936,6 +1936,8 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 capture.emit(OCRScrollFixture.image(offset: 197), frameID: 2)
                 try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
                 let second = try XCTUnwrap(output.frames.last)
+                XCTAssertEqual(initial.ocrProvider, selectedProvider)
+                XCTAssertEqual(second.ocrProvider, selectedProvider)
                 let reused = second.translatedItems.filter { firstIDs.contains($0.id) }
                 XCTAssertGreaterThan(reused.count, 20, "\(provider) \(style)")
                 XCTAssertLessThan(translator.calls.count - initialCalls, initialCalls)
@@ -2004,6 +2006,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 capture.emit(pixels(180), frameID: 2)
                 try await waitFor { output.frames.last?.translatedItems.contains { $0.translatedText == "가격2" } == true }
                 XCTAssertEqual(output.frames.last?.translatedItems.count, 10)
+                XCTAssertEqual(output.frames.last?.ocrProvider, provider)
                 XCTAssertTrue(output.frames.last?.translatedItems.contains { $0.id == unchanged.id } == true)
                 XCTAssertEqual(translator.calls.filter { $0 == "在庫" }.count, 1)
                 XCTAssertEqual(ocr.regions.count, 2)

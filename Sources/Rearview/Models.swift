@@ -260,7 +260,7 @@ enum AppSettings {
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
-        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
+        OCRFontCorrection.key(.vision), OCRFontCorrection.key(.yomi), OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
     ] + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
@@ -1363,6 +1363,17 @@ enum AXScrollMethod: String, CaseIterable, Sendable {
     }
 }
 
+enum OCRFontCorrection {
+    static func key(_ provider: OCRProvider) -> String { "ocr.\(provider.rawValue).fontCorrectionPercent" }
+    // Paired native AX/OCR captures; see tools/ocr-font/README.md.
+    static func defaultPercent(_ provider: OCRProvider) -> Int { provider == .vision ? 95 : 136 }
+    static func percent(_ provider: OCRProvider, defaults: UserDefaults = .standard) -> Int {
+        guard let number = defaults.object(forKey: key(provider)) as? NSNumber,
+              number.doubleValue.isFinite else { return defaultPercent(provider) }
+        return min(150, max(50, number.intValue))
+    }
+}
+
 struct OCRProviderSettings: Equatable, Sendable {
     static let partialIntervalKey = "ocr.yomi.partialMinimumIntervalMilliseconds"
     static let defaultPartialIntervalMilliseconds = 50
@@ -1807,6 +1818,7 @@ func makeMirrorItems(
 }
 
 struct MirrorFrame {
+    var ocrProvider: OCRProvider = .vision
     var isAXScrollPreview = false
     var axScrollDebugExport: AXScrollDebugExport?
     var axScrollDebugReference: AXScrollDebugExport.Reference?
@@ -1820,7 +1832,8 @@ struct MirrorFrame {
     let ocrDebugItems: [OCRDebugItem]
     let frameID: UInt64
 
-    init(image: CGImage, translatedItems: [MirrorItem], ocrDebugItems: [OCRDebugItem] = [], frameID: UInt64) {
+    init(image: CGImage, translatedItems: [MirrorItem], ocrDebugItems: [OCRDebugItem] = [], frameID: UInt64, ocrProvider: OCRProvider = .vision) {
+        self.ocrProvider = ocrProvider
         self.image = image
         self.translatedItems = translatedItems
         self.ocrDebugItems = ocrDebugItems

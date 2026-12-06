@@ -6,6 +6,23 @@ import Testing
 
 @Suite
 struct SettingsAndShortcutTests {
+    @Test func fontCorrectionSettingsRoundTrip() {
+        withTestDefaults { defaults in
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == OCRFontCorrection.defaultPercent(.vision))
+            defaults.set("invalid", forKey: OCRFontCorrection.key(.vision))
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == OCRFontCorrection.defaultPercent(.vision))
+            defaults.set(92, forKey: OCRFontCorrection.key(.vision))
+            defaults.set(112, forKey: OCRFontCorrection.key(.yomi))
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == 92)
+            #expect(OCRFontCorrection.percent(.yomi, defaults: defaults) == 112)
+            defaults.set(200, forKey: OCRFontCorrection.key(.yomi))
+            #expect(OCRFontCorrection.percent(.yomi, defaults: defaults) == 150)
+            AppSettings.reset(to: defaults)
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == OCRFontCorrection.defaultPercent(.vision))
+            #expect(OCRFontCorrection.percent(.yomi, defaults: defaults) == OCRFontCorrection.defaultPercent(.yomi))
+        }
+    }
+
     @Test func displayLanguageLocalizationAndResetRoundTrip() {
         withTestDefaults { defaults in
             #expect(AppDisplayLanguage.load(

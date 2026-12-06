@@ -248,6 +248,22 @@ func mirrorInitialTextRect(sourceRect: CGRect, inside bounds: CGRect) -> CGRect 
     mirrorInitialTextExpansionRect(sourceRect: sourceRect).intersection(bounds)
 }
 
+/// Rendering capacity only; OCR geometry and source selection stay unchanged.
+func mirrorCorrectedTextRect(sourceRect: CGRect, sourceIndex: Int, otherRects: [CGRect], inside bounds: CGRect, percent: Int) -> CGRect {
+    let base = mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds)
+    guard percent > 100, !base.isEmpty else { return base }
+    let desired = sourceRect.height * (CGFloat(percent) / 100 - 1)
+        * MirrorTextLayoutTuning.backgroundVerticalExpansionFactor / 2
+    var extra = min(desired, max(0, min(base.minY - bounds.minY, bounds.maxY - base.maxY)))
+    for (index, other) in otherRects.enumerated() where index != sourceIndex && other.minX < base.maxX && other.maxX > base.minX {
+        let obstacle = mirrorInitialTextRect(sourceRect: other, inside: bounds)
+        if obstacle.maxY <= base.minY { extra = min(extra, (base.minY - obstacle.maxY) / 2) }
+        else if obstacle.minY >= base.maxY { extra = min(extra, (obstacle.minY - base.maxY) / 2) }
+        else { extra = 0 }
+    }
+    return base.insetBy(dx: 0, dy: -max(0, extra))
+}
+
 func mirrorRectsOverlap(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
     lhs.width > 0 && lhs.height > 0 && rhs.width > 0 && rhs.height > 0
         && lhs.minX < rhs.maxX && lhs.maxX > rhs.minX
@@ -282,7 +298,7 @@ private func mirrorVerticalOverlap(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
 
 func mirrorOneLineTextRect(
     sourceRect: CGRect, requiredWidth: CGFloat, otherRects: [CGRect],
-    reservedCollisionRects: [CGRect], inside bounds: CGRect, sourceIndex: Int
+    reservedCollisionRects: [CGRect], inside bounds: CGRect, sourceIndex: Int, verticalRect: CGRect? = nil
 ) -> CGRect {
     guard sourceRect.width > 0, sourceRect.height > 0 else { return sourceRect }
     let obstacles = otherRects.enumerated().compactMap { index, rect in
@@ -290,7 +306,7 @@ func mirrorOneLineTextRect(
     } + reservedCollisionRects
     var rightLimit = bounds.maxX
     var leftLimit = bounds.minX
-    for obstacle in obstacles where mirrorVerticalOverlap(obstacle, sourceRect) {
+    for obstacle in obstacles where mirrorVerticalOverlap(obstacle, verticalRect ?? sourceRect) {
         if obstacle.minX >= sourceRect.maxX {
             rightLimit = min(rightLimit, obstacle.minX)
         } else if obstacle.maxX <= sourceRect.minX {
@@ -308,9 +324,9 @@ func mirrorOneLineTextRect(
     let leftExtra = min(desiredExtra - rightExtra, availableLeft)
     return CGRect(
         x: sourceRect.minX - leftExtra,
-        y: mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds).minY,
+        y: (verticalRect ?? mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds)).minY,
         width: sourceRect.width + leftExtra + rightExtra,
-        height: mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds).height
+        height: (verticalRect ?? mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds)).height
     ).intersection(bounds)
 }
 
@@ -2570,6 +2586,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private func revealSavedFile() {
         guard let url = transientSavedURL else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func refreshFontCorrection() {
+        mirrorView.refreshFontCorrection()
+        overlayPanel.translationView.refreshFontCorrection()
     }
 
     func setBackgroundOpacity(_ opacity: CGFloat, notify: Bool = true) {

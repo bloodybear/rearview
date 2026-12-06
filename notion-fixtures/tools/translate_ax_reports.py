@@ -43,9 +43,10 @@ def main():
             # or launching Rearview or duplicating its translation implementation.
             subprocess.run(['swift', 'build', '--product', 'Rearview'], cwd=root.parent, check=True)
             debug = root.parent/'.build/debug'
-            objects = sorted(p for p in (debug/'Rearview.build').glob('*.o') if p.name != 'main.swift.o')
-            objects += sorted((debug/'NotionAXCore.build').glob('*.o'))
-            objects += sorted((debug/'NotionAXReportSupport.build').glob('*.o'))
+            # Only objects in the current product belong in the standalone CLI.
+            # Glob picks up stale objects from deleted debug runners.
+            objects = [Path(line) for line in (debug/'Rearview.product/Objects.LinkFileList').read_text().splitlines()
+                       if Path(line).name != 'main.swift.o']
             if not objects:
                 raise RuntimeError('Production translation objects unavailable')
             subprocess.run(['swiftc', '-parse-as-library', '-swift-version', '6',
