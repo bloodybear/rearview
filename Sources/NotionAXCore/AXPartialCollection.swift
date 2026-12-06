@@ -21,6 +21,7 @@ package final class AXPartialReadStore {
         let children: [AXUIElement]
         var footprint: CGRect
         var elements: Set<Object>
+        var movesWithBody = false
     }
     var reads: [Key: CFTypeRef] = [:]
     var boundaries: [Boundary] = []
@@ -66,11 +67,25 @@ package final class AXPartialReadStore {
                 if nested { continue }
             }
             owner[id]=id
-            roots[id]=Boundary(element:elements[id],role:role,frame:frame,children:list,footprint:frame,elements:[])
+            var cursor: Int? = id, body = false, excluded = false
+            while let n = cursor {
+                let classes = Set(rows[n]["domClasses"] as? [String] ?? [])
+                body = body || classes.contains("notion-selectable")
+                excluded = excluded || !classes.isDisjoint(with:["notion-sidebar", "notion-topbar", "notion-peek-renderer", "notion-overlay-container", "sticky-portal-target", "notion-table-view-header-row"]) ||
+                    rows[n]["subrole"] as? String == "AXApplicationDialog" || rows[n]["surfaceKind"] != nil
+                cursor = rows[n]["parent"] as? Int
+            }
+            roots[id]=Boundary(element:elements[id],role:role,frame:frame,children:list,footprint:frame,elements:[],movesWithBody:body && !excluded)
         }
         for row in rows {
             guard let id=row["id"] as? Int, elements.indices.contains(id), let root=owner[id] else { continue }
-            roots[root]?.elements.insert(Object(value:elements[id]))
+            // Chromium clamps invisible descendants to zero/edge boxes. Their
+            // AX position is not a document coordinate that can be translated.
+            // Keep traversing the cached parent but read these elements fresh.
+            let rawFrame=row["frame"] as? [String:Double]
+            if rawFrame == nil || (rawFrame?["width"] ?? 0) > 1 && (rawFrame?["height"] ?? 0) > 1 {
+                roots[root]?.elements.insert(Object(value:elements[id]))
+            }
             if let f=box(row["frame"]) { var b=roots[root]!; b.footprint=b.footprint.union(f); roots[root]=b }
         }
         for paragraph in paragraphs {
@@ -100,6 +115,9 @@ package final class AXPartialReads {
     let output = AXPartialReadStore()
     let previous: AXPartialReadStore?
     var reusable = Set<AXPartialReadStore.Object>()
+    let scroll: AXScrollReuse?
+    private var offsets: [AXPartialReadStore.Object: CGFloat] = [:]
+    private(set) var movedContainers = 0
     private(set) var hits=0
     private(set) var retainedContainers=0
     private(set) var checkedContainers=0
@@ -111,30 +129,71 @@ package final class AXPartialReads {
     var nativeFailures=0
     var requiresFullRetry=false
 
-    init(previous: AXPartialReadStore?) { self.previous=previous }
+    init(previous: AXPartialReadStore?, scroll: AXScrollReuse? = nil) {
+        self.previous=previous; self.scroll=scroll
+    }
 
-    func prepare(dirty: [CGRect], validate: (AXPartialReadStore.Boundary) -> Bool = AXPartialReads.validate) throws {
+    func prepare(dirty: [CGRect]) throws {
         guard let previous else { return }
         reason="no_reusable_containers"
+        // Group once, rather than scanning the entire read store per boundary.
+        let entries = scroll == nil ? [:] : Dictionary(grouping: previous.reads, by: { $0.key.element })
         for boundary in previous.boundaries {
             try (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.check()
-            guard !dirty.contains(where: { $0.intersects(boundary.footprint) }) else { continue }
-            checkedContainers += 1
-            if validate(boundary) {
-                reusable.formUnion(boundary.elements)
-                retainedContainers += 1
+            var footprint = boundary.footprint
+            var dy: CGFloat = 0
+            if let scroll, footprint.intersects(scroll.body) {
+                // Touching the viewport edge can mean AX has clipped a cell's
+                // frame there; do not mistake that truncated size for full geometry.
+                let interior=scroll.body.insetBy(dx:1,dy:1)
+                guard scroll.isValid, boundary.movesWithBody, interior.contains(footprint) else { continue }
+                dy = scroll.deltaY
+                footprint = footprint.offsetBy(dx:0,dy:dy)
+                guard interior.contains(footprint) else { continue }
+                // Unknown coordinate-shaped attributes are refreshed, never blindly shifted.
+                guard boundary.elements.allSatisfy({ element in
+                    (entries[element] ?? []).allSatisfy { Self.moved($0.value,key:$0.key,dy:dy) != nil }
+                }) else { continue }
             }
+            guard !dirty.contains(where: { $0.intersects(footprint) }) else { continue }
+            checkedContainers += 1 // In-memory candidate checks; no live boundary queries.
+            reusable.formUnion(boundary.elements)
+            if dy != 0 {
+                movedContainers += 1
+                for element in boundary.elements { offsets[element] = dy }
+            }
+            retainedContainers += 1
         }
-        if !reusable.isEmpty { reason="unchanged_containers" }
+        if !reusable.isEmpty { reason=scroll == nil ? "unchanged_containers" : "scroll_reuse" }
     }
-    private static func validate(_ boundary: AXPartialReadStore.Boundary) -> Bool {
-        // Called before installation: never served from the previous native reads.
-        let role=get(boundary.element,"AXRole") as? String
-        let currentFrame=frame(boundary.element)
-        let children=get(boundary.element,"AXChildren") as? [AXUIElement]
-        return role == boundary.role && currentFrame == boundary.frame && children.map {
-            $0.count == boundary.children.count && zip($0,boundary.children).allSatisfy { CFEqual($0,$1) }
-        } == true
+
+    private static func moved(_ value:CFTypeRef, key:AXPartialReadStore.Key, dy:CGFloat) -> CFTypeRef? {
+        if key.name.hasPrefix("multiple:"), let names=key.argument?.value as? [String], let values=value as? [Any], names.count == values.count {
+            var output:[Any] = []
+            for (name,v) in zip(names,values) {
+                let entry=AXPartialReadStore.Key(element:key.element,name:name,argument:nil)
+                guard let adjusted=moved(v as CFTypeRef,key:entry,dy:dy) else { return nil }
+                output.append(adjusted)
+            }
+            return output as CFArray
+        }
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return value }
+        let ax=value as! AXValue
+        switch AXValueGetType(ax) {
+        case .cgPoint:
+            guard key.name == "AXPosition" else { return nil }
+            var p=CGPoint.zero
+            guard AXValueGetValue(ax,.cgPoint,&p) else { return nil }
+            p.y += dy
+            return AXValueCreate(.cgPoint,&p)
+        case .cgRect:
+            guard ["AXFrame","AXBoundsForRange","AXBoundsForTextMarkerRange"].contains(key.name) else { return nil }
+            var r=CGRect.zero
+            guard AXValueGetValue(ax,.cgRect,&r) else { return nil }
+            r.origin.y += dy
+            return AXValueCreate(.cgRect,&r)
+        default: return value // Sizes, ranges and errors are not screen positions.
+        }
     }
 
     func read(_ element: AXUIElement, name: String, argument: CFTypeRef?, load: () -> (AXError, CFTypeRef?)) -> (AXError, CFTypeRef?) {
@@ -142,7 +201,8 @@ package final class AXPartialReads {
         // Visibility and root membership must always reflect the current tree.
         let cacheable = name != "AXUIElementsForSearchPredicate"
         let key=AXPartialReadStore.Key(element:.init(value:element),name:name,argument:argument.map { .init(value:$0) })
-        if cacheable, reusable.contains(key.element), let value=previous?.reads[key] {
+        if cacheable, reusable.contains(key.element), let original=previous?.reads[key],
+           let value = offsets[key.element].flatMap({ Self.moved(original,key:key,dy:$0) }) ?? (offsets[key.element] == nil ? original : nil) {
             hits += 1; lastReadWasCached=true
             // Call sites account a query before entering the native wrapper.
             let count=Thread.current.threadDictionary["rearview.ax.queryCount"] as? Int ?? 0
@@ -163,7 +223,8 @@ package final class AXPartialReads {
         return result
     }
     var diagnostics: [String:Any] {
-        ["strategy": hits>0 ? "partial":"full", "reason":reason,
+        ["strategy": hits>0 ? (scroll == nil ? "partial":"scroll"):"full", "reason":reason,
+         "movedContainers":movedContainers,"scrollDeltaY":scroll?.deltaY ?? 0,
          "reusedReads":hits,"nativeReads":nativeReads,"nativeFailures":nativeFailures,
          "checkedContainers":checkedContainers,"reusedContainers":retainedContainers,
          "cachedReads":output.reads.count,"reusedParagraphs":reusedParagraphs,"refreshedParagraphs":refreshedParagraphs]

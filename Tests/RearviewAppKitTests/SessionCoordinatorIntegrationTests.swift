@@ -365,6 +365,71 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertNil(last?.partialReference,"Manual refresh must collect the whole tree")
     }
 
+    func testAXScrollReuseFollowsCommittedFramesAndSettlesWithFullCollection() async throws {
+        try await verifyAXScrollReuse(enabled:true)
+    }
+    func testAXScrollReuseDisabledDoesNotProjectCachedResults() async throws {
+        try await verifyAXScrollReuse(enabled:false)
+    }
+    private func verifyAXScrollReuse(enabled:Bool) async throws {
+        let defaults=UserDefaults.standard
+        let keys=[AXPartialPreference.key,AXScrollPreference.key,AXCoordinateCorrection.defaultsKey,AppDefaults.axScrollPreviewKey]
+        let saved=keys.map { defaults.object(forKey:$0) }
+        defer { for (key,value) in zip(keys,saved) { defaults.set(value,forKey:key) } }
+        defaults.set(true,forKey:AXPartialPreference.key);defaults.set(enabled,forKey:AXScrollPreference.key)
+        defaults.set("none",forKey:AXCoordinateCorrection.defaultsKey);defaults.set(false,forKey:AppDefaults.axScrollPreviewKey)
+        func image(_ shift:Int) throws -> CGImage {
+            let context=try XCTUnwrap(CGContext(data:nil,width:320,height:480,bitsPerComponent:8,bytesPerRow:320,
+                space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0))
+            context.setFillColor(gray:1,alpha:1);context.fill(CGRect(x:0,y:0,width:320,height:480))
+            for index in 0..<37 {
+                context.setFillColor(gray:CGFloat(index%5)/10,alpha:1)
+                context.fill(CGRect(x:(index*23)%110,y:index*13+(index*index)%11-shift,width:164+index%27,height:4+index%3))
+            }
+            return try XCTUnwrap(context.makeImage())
+        }
+        let final=try image(26)
+        let ax=TestAXProvider(snapshot:try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":"complete"]))
+        let capture=TestCaptureProvider(stillImage:final),ocr=TestOCRProvider(batch:makeBatch(lines:[]))
+        let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,targetResolver:TestTargetResolver(),
+            ocr:ocr,ax:ax,outputSink:TestOutputSink(),createsOutputWindow:false,translatesAXParagraphs:false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen,selection)=try makeScreenAndSelection()
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
+            CaptureApplication(processID:ProcessInfo.processInfo.processIdentifier,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
+        await coordinator.setCapturePolicy(CapturePolicy(axRefreshIntervalMilliseconds:250,axPartialIntervalMilliseconds:0,axSettleMilliseconds:700))
+        coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
+        for (id,shift) in [(1,0),(2,13),(3,26)] {
+            let delivered=expectation(description:"frame \(id)")
+            coordinator.onAXExtraction={ _,_,frameID in if frameID == UInt64(id) { delivered.fulfill() } }
+            capture.emit(try image(shift),frameID:UInt64(id))
+            await fulfillment(of:[delivered],timeout:2)
+            let deadline=ContinuousClock.now + .seconds(1)
+            while await ax.commits.count < id,ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(5)) }
+        }
+        let requests=await ax.requests
+        XCTAssertEqual(requests.count,3)
+        XCTAssertNil(requests[0].partialReference)
+        for index in 1...2 {
+            if enabled {
+                XCTAssertEqual(requests[index].partialReference,requests[index-1].diagnosticRequestID)
+                XCTAssertNotNil(requests[index].scrollReuse)
+            } else {
+                // The coarse trigger may classify this as a general change;
+                // ordinary partial updates remain allowed, but never shift reads.
+                XCTAssertNil(requests[index].scrollReuse)
+            }
+            XCTAssertNil(requests[index].scrollCoordinateDisplacement)
+        }
+        let settled=expectation(description:"full settled")
+        coordinator.onAXExtraction={ _,_,_ in settled.fulfill() }
+        await fulfillment(of:[settled],timeout:3)
+        let last=await ax.lastRequest
+        XCTAssertNil(last?.partialReference);XCTAssertNil(last?.scrollReuse)
+        XCTAssertTrue(ocr.regions.isEmpty)
+    }
+
     func testAXZeroPartialIntervalRunsBeforeFullDeadline() async throws {
         let context=try XCTUnwrap(CGContext(data:nil,width:320,height:240,bitsPerComponent:8,bytesPerRow:320,
             space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue))
@@ -751,6 +816,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     private func verifyAXScrollCorrectionAndStableRefresh(method: AXScrollMethod) async throws {
         let defaults = UserDefaults.standard
+        let reuseKeys=[AXScrollPreference.key,AXPartialPreference.key]
+        let reuseSaved=reuseKeys.map { defaults.object(forKey:$0) }
+        defaults.set(true,forKey:AXScrollPreference.key);defaults.set(true,forKey:AXPartialPreference.key)
+        defer { for (key,value) in zip(reuseKeys,reuseSaved) { defaults.set(value,forKey:key) } }
         let key = AppDefaults.axScrollPreviewKey
         let correctionKey = AppDefaults.axScrollCoordinateCorrectionKey
         let previous = defaults.object(forKey: key)
@@ -826,6 +895,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(correctionRequests.count, 1)
         let request = try XCTUnwrap(correctionRequests.first)
         XCTAssertEqual(request.readsScrollAnchorPositions, method == .ax)
+        XCTAssertNil(request.partialReference,"Coordinate correction keeps its full collection path")
+        XCTAssertNil(request.scrollReuse,"Never apply scroll reuse and coordinate correction twice")
+        XCTAssertTrue(coordinator.diagnosticSnapshot().events.contains {
+            $0.name == "ax.scroll.comparison" && $0.fields["reason"] == "coordinate_correction"
+        })
         let expected = method == .ax ? 5 : 13 * request.selectionRegion.height / 480
         XCTAssertEqual(try XCTUnwrap(request.scrollCoordinateDisplacement), expected, accuracy: 0.01)
     }

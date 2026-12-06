@@ -438,11 +438,12 @@ final class SessionCoordinator {
     private var generation = 0
     private var lastReceivedCaptureFrameID: UInt64?
     private var comparisonStreamIdentity: UUID?
-    private var axPartialBaseline: (requestID:UUID,key:String,image:FrameComparisonImage,fullEpoch:UInt64)?
+    private var axPartialBaseline: (requestID:UUID,key:String,image:FrameComparisonImage,scrollImage:FrameComparisonImage?,fullEpoch:UInt64)?
     private var axFullCollectionEpoch: UInt64 = 0
     private var axRefreshSchedule = OCRRefreshSchedule()
     private var axIntervalWaiting = false
     private var axPartialSetting = AXPartialPreference.enabled()
+    private var axScrollSetting = AXScrollPreference.enabled()
     private func axIntervalSleep(_ remaining: Duration) -> Duration {
         guard axSettleEpoch != nil else { return remaining }
         let deadline = max(lastMotion.advanced(by: capturePolicy.axSettleInterval),
@@ -989,14 +990,40 @@ final class SessionCoordinator {
                     collectionRequest.scrollCoordinateReferenceIsStable = coordinateProbe?.2 ?? true
                 }
                 var comparison: FrameComparisonImage?
+                var scrollImage: FrameComparisonImage?
                 if self.axPartialUpdatesEnabled {
                     let baseline=self.axPartialBaseline
-                    let eligible = origin == .automatic && !settled && baseline?.key == partialKey &&
-                        baseline?.fullEpoch == fullEpoch && collectionRequest.scrollCoordinateDisplacement == nil
+                    let compatible = origin == .automatic && !settled && baseline?.key == partialKey &&
+                        collectionRequest.scrollCoordinateDisplacement == nil
+                    let eligible = compatible && baseline?.fullEpoch == fullEpoch
                     let difference=await self.comparisonWorker.compare(frame.image,frameID:frame.id,
-                        reference:eligible ? baseline?.image : nil)
+                        reference:compatible ? baseline?.image : nil)
                     comparison=difference.current
-                    if eligible, let dirty=difference.regions, !dirty.isEmpty, let baseline {
+                    var dirty=eligible ? difference.regions : nil
+                    if AXScrollPreference.enabled(), collectionRequest.scrollCoordinateDisplacement == nil {
+                        let broad=(difference.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width*$1.height } > CGFloat(frame.image.width*frame.image.height)*0.25
+                        let motion=await self.comparisonWorker.scroll(frame.image,frameID:frame.id,
+                            reference:compatible ? baseline?.scrollImage : nil,
+                            coarseReference:baseline?.image,coarseCurrent:difference.current,
+                            attempt:compatible && (!eligible || broad))
+                        scrollImage=motion.current
+                        if let plan=motion.plan {
+                            let selection=collectionRequest.selectionRegion
+                            let sx=selection.width/CGFloat(frame.image.width),sy=selection.height/CGFloat(frame.image.height)
+                            collectionRequest.scrollReuse=AXScrollReuse(deltaY:CGFloat(plan.geometry.deltaY)*sy,
+                                body:CGRect(x:selection.minX+plan.geometry.body.minX*sx,y:selection.minY+plan.geometry.body.minY*sy,
+                                    width:plan.geometry.body.width*sx,height:plan.geometry.body.height*sy))
+                            dirty=plan.dirty
+                        }
+                        self.diagnostics.event("ax.scroll.comparison",frame:diagnosticID,[
+                            "accepted":String(motion.plan != nil),"deltaY":String(motion.plan?.geometry.deltaY ?? 0),
+                            "seconds":String(motion.seconds),"referenceFrameID":String(baseline?.image.frameID ?? 0),
+                            "reason":motion.plan != nil ? "validated" : (compatible && (!eligible || broad) ? "unresolved_motion":"no_motion_or_baseline")])
+                    } else if AXScrollPreference.enabled() {
+                        self.diagnostics.event("ax.scroll.comparison",frame:diagnosticID,[
+                            "accepted":"false","reason":"coordinate_correction"])
+                    }
+                    if compatible, let dirty, !dirty.isEmpty, let baseline {
                         collectionRequest.partialReference=baseline.requestID
                         let region=collectionRequest.selectionRegion
                         let sx=region.width/CGFloat(frame.image.width), sy=region.height/CGFloat(frame.image.height)
@@ -1005,7 +1032,7 @@ final class SessionCoordinator {
                         }
                     }
                     self.diagnostics.event("ax.partial.comparison",frame:diagnosticID,[
-                        "eligible":String(eligible),"regions":String(difference.regions?.count ?? -1),
+                        "eligible":String(eligible),"regions":String(dirty?.count ?? -1),
                         "renderSeconds":String(difference.renderSeconds),"differenceSeconds":String(difference.differenceSeconds)])
                 }
                 let request = collectionRequest
@@ -1212,13 +1239,13 @@ final class SessionCoordinator {
                 } else {
                     self.showProcessingStatus(.axCompleted(translationFailures:0, imageFailures:0, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
                 }
-                if result.status == .complete, retainedBody == nil, let comparison,
+                if result.status == .complete, retainedBody == nil, !usedScrollCorrection, let comparison,
                    !Task.isCancelled, self.generation == activeGeneration,
                    self.contentRevision == activeRevision, self.ocrTaskSequence == sequence {
                     await self.ax.commitCollection(requestID:request.diagnosticRequestID)
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
-                    self.axPartialBaseline=(request.diagnosticRequestID,partialKey,comparison,fullEpoch)
+                    self.axPartialBaseline=(request.diagnosticRequestID,partialKey,comparison,scrollImage,fullEpoch)
                 } else { self.axPartialBaseline=nil }
                 // Acknowledge native reads before background read-ahead can occupy
                 // the serial AX queue. Foreground pending frames must not wait for it.
@@ -1912,7 +1939,8 @@ final class SessionCoordinator {
             axIntervalWaiting = false
             cancelProcessingStatus()
         }
-        let partialChanged = axPartialSetting != AXPartialPreference.enabled()
+        let partialChanged = axPartialSetting != AXPartialPreference.enabled() || axScrollSetting != AXScrollPreference.enabled()
+        axScrollSetting = AXScrollPreference.enabled()
         axPartialSetting = AXPartialPreference.enabled()
         if partialChanged && usesAXExtraction {
             contentRevision += 1
@@ -2134,6 +2162,7 @@ final class SessionCoordinator {
             "captureFPS":String(capturePolicy.targetFPS),"ocrIntervalMilliseconds":String(capturePolicy.realtimeOCRIntervalMilliseconds),
             "axIntervalMilliseconds":String(capturePolicy.axRefreshIntervalMilliseconds),
             "axPartialEnabled":String(AXPartialPreference.enabled()),
+            "axScrollUpdatesEnabled":String(AXScrollPreference.enabled()),
             "axPartialIntervalMilliseconds":String(AXPartialPreference.interval()),
             "axSettleMilliseconds":String(capturePolicy.axSettleMilliseconds),"axScrollMethod":capturePolicy.axScrollMethod.rawValue,
             "refinement":String(describing:refinementOCRPolicy),"selection":String(describing:selection),

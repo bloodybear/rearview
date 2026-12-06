@@ -16,6 +16,7 @@ import NotionAXReportSupport
             let r=input.request
             let controlIndex=CommandLine.arguments.firstIndex(of:"--ax-partial-control")
             let control=controlIndex.flatMap { $0+1<CommandLine.arguments.count ? URL(fileURLWithPath:CommandLine.arguments[$0+1]) : nil }
+            let scrollCheck=CommandLine.arguments.contains("--ax-partial-scroll")
             let capture=ScreenCaptureEngine()
             if control != nil {
                 guard let screen=NSScreen.screens.first(where: { screen in
@@ -62,14 +63,32 @@ import NotionAXReportSupport
                 // Force one real paragraph's container fresh while reusing its neighbors.
                 // The screen is unchanged, so a fresh control collection must agree.
                 partial.changedRegions=[baseline.paragraphUnits.first?.box.cgRect ?? CGRect(x:r.selectionRegion.midX,y:r.selectionRegion.midY,width:2,height:2)]
+                var comparisonSeconds=0.0
+                var comparisonCPU=0.0
+                var scrollAccepted=false
                 if let control, let before {
                     try Data("{}".utf8).write(to:control.appendingPathComponent("ready-\(index).json"),options:.atomic)
                     let gate=control.appendingPathComponent("continue-\(index).json")
                     let deadline=ContinuousClock.now + .seconds(90)
                     while !FileManager.default.fileExists(atPath:gate.path),ContinuousClock.now<deadline { try await Task.sleep(for:.milliseconds(50)) }
                     guard FileManager.default.fileExists(atPath:gate.path), let after=try await capture.captureStill()?.0 else { throw CocoaError(.fileReadNoSuchFile) }
+                    let cpu=OCRScrollVerificationRunner.cpuMilliseconds(), started=ContinuousClock.now
                     let comparison=await FrameComparisonWorker().compare(after,frameID:UInt64(index),reference:FrameComparisonImage.make(before,frameID:0,divisor:FrameComparisonProfile.divisor,quality:FrameComparisonProfile.quality))
-                    if let dirty=comparison.regions, !dirty.isEmpty {
+                    let scroll=scrollCheck ? await FrameComparisonWorker().scroll(after,frameID:UInt64(index),
+                        reference:FrameComparisonImage.make(before,frameID:0,divisor:1,quality:.none),
+                        coarseReference:FrameComparisonImage.make(before,frameID:0,divisor:FrameComparisonProfile.divisor,quality:FrameComparisonProfile.quality),
+                        coarseCurrent:comparison.current,attempt:true) : nil
+                    comparisonSeconds=seconds(started)
+                    comparisonCPU=OCRScrollVerificationRunner.cpuMilliseconds()-cpu
+                    scrollAccepted=scroll?.plan != nil
+                    if let plan=scroll?.plan {
+                        let sx=r.selectionRegion.width/CGFloat(after.width),sy=r.selectionRegion.height/CGFloat(after.height)
+                        partial.scrollReuse=AXScrollReuse(deltaY:CGFloat(plan.geometry.deltaY)*sy,
+                            body:CGRect(x:r.selectionRegion.minX+plan.geometry.body.minX*sx,y:r.selectionRegion.minY+plan.geometry.body.minY*sy,
+                                width:plan.geometry.body.width*sx,height:plan.geometry.body.height*sy))
+                        partial.changedRegions=plan.dirty.map { CGRect(x:r.selectionRegion.minX+$0.minX*sx,y:r.selectionRegion.minY+$0.minY*sy,width:$0.width*sx,height:$0.height*sy) }
+                    } else if scrollCheck { partial.partialReference=nil; partial.changedRegions=[] }
+                    else if let dirty=comparison.regions, !dirty.isEmpty {
                         let sx=r.selectionRegion.width/CGFloat(after.width), sy=r.selectionRegion.height/CGFloat(after.height)
                         partial.changedRegions=dirty.map { CGRect(x:r.selectionRegion.minX+$0.minX*sx,y:r.selectionRegion.minY+$0.minY*sy,width:$0.width*sx,height:$0.height*sy) }
                     } else { partial.partialReference=nil; partial.changedRegions=[] }
@@ -87,17 +106,23 @@ import NotionAXReportSupport
                     _ = try await provider.collect(request()) // deliberately not committed
                     firstReadSeconds=seconds(warm)
                 }
+                let cpu=OCRScrollVerificationRunner.cpuMilliseconds()
                 let t=ContinuousClock.now
                 let reused=try await provider.collect(partial)
                 let partialSeconds=seconds(t)
+                let partialCPU=OCRScrollVerificationRunner.cpuMilliseconds()-cpu
+                let fullCPUStart=OCRScrollVerificationRunner.cpuMilliseconds()
                 let f=ContinuousClock.now
                 let control=try await provider.collect(request())
                 let fullSeconds=seconds(f)
+                let fullCPU=OCRScrollVerificationRunner.cpuMilliseconds()-fullCPUStart
                 let equal=try signature(reused) == signature(control)
                 let metadata=(try JSONSerialization.jsonObject(with:reused.metadata)) as! [String:Any]
                 samples.append(["index":index,"equal":equal,"baselineStatus":baseline.status.rawValue,
                     "partialStatus":reused.status.rawValue,"controlStatus":control.status.rawValue,
                     "partialSeconds":partialSeconds,"fullSeconds":fullSeconds,
+                    "partialCPU":partialCPU,"fullCPU":fullCPU,"comparisonSeconds":comparisonSeconds,"comparisonCPU":comparisonCPU,
+                    "scrollAccepted":scrollAccepted,
                     "firstReadAfterChangeSeconds":firstReadSeconds as Any? ?? NSNull(),
                     "changedRegions":partial.changedRegions.map { ["x":$0.minX,"y":$0.minY,"width":$0.width,"height":$0.height] },
                     "partialCollection":metadata["partialCollection"] ?? [:]])

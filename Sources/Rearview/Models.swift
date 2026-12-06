@@ -260,7 +260,7 @@ enum AppSettings {
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
-        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, AXPartialPreference.key, AXPartialPreference.intervalKey, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
+        OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, OCRPartialPreference.key, OCRScrollPreference.key, AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
     ] + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
@@ -1389,6 +1389,13 @@ struct OCRProviderSettings: Equatable, Sendable {
     func save(provider: OCRProvider, to defaults: UserDefaults = .standard) {
         defaults.set(min(2000, max(100, minimumIntervalMilliseconds)), forKey: Self.intervalKey(for: provider))
         defaults.set(OCRRecognitionPolicy.clamp(minimumConfidence), forKey: OCRRecognitionPolicy.key(for: provider))
+    }
+}
+
+enum AXScrollPreference {
+    static let key = "ax.scrollUpdates.enabled"
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
+        AXPartialPreference.enabled(in: defaults) && defaults.bool(forKey: key)
     }
 }
 

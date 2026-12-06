@@ -208,6 +208,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var advancedOCRBody: NSView?
     private var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
     private let partialAXSwitch = NSSwitch()
+    private let scrollAXSwitch = NSSwitch()
     private let partialAXIntervalField = NSTextField()
     private let partialAXIntervalStepper = NSStepper()
     private let partialOCRSwitch = NSSwitch()
@@ -569,6 +570,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("디버그 박스 사용 중 스크롤 미리보기 기록은 이 폴더의 Scroll Previews에 저장합니다."), control: makeImageSaveDirectoryControl()),
             makePreferenceRow(title: L10n.text("이미지 파일명 규칙"), description: L10n.text("{yyyy}, {MM}, {dd}, {HH}, {mm}, {ss}, {counter} 토큰을 사용할 수 있습니다."), control: imageSaveFilenameField),
         ])
+        scrollAXSwitch.state = UserDefaults.standard.bool(forKey: AXScrollPreference.key) ? .on : .off
+        scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
+        scrollAXSwitch.target = self
+        scrollAXSwitch.action = #selector(scrollAXChanged(_:))
         partialAXSwitch.state = AXPartialPreference.enabled() ? .on : .off
         partialAXSwitch.target = self
         partialAXSwitch.action = #selector(partialAXChanged(_:))
@@ -580,6 +585,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
         let updateSection = makeSection(title: L10n.text("갱신"), rows: [
             makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("변경된 영역의 AX 정보를 다시 수집하고 나머지는 재사용합니다."), control: partialAXSwitch),
+            makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 수집합니다."), control: scrollAXSwitch),
             makePreferenceRow(title: L10n.text("스크롤 미리보기"), description: L10n.text("정식 갱신 전에 본문 번역을 스크롤 위치로 옮겨 표시합니다."), control: axScrollPreviewSwitch),
             makePreferenceRow(title: L10n.text("AX 좌표 보정"), description: L10n.text("스크롤 이동량 또는 현재 화면의 Yomi OCR 결과로 AX 본문 좌표를 보정합니다."), control: axCoordinateCorrectionPopup),
             makePreferenceRow(title: L10n.text("스크롤 이동량 계산"), description: L10n.text("스크롤 미리보기와 좌표 보정에 사용할 이동량 계산 방식을 선택합니다."), control: axScrollMethodPopup),
@@ -803,6 +809,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         partialAXIntervalStepper.integerValue = AXPartialPreference.interval()
         partialAXIntervalField.isEnabled = AXPartialPreference.enabled()
         partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
+        scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
+        onCapturePolicyChange?(CapturePolicy.load())
+    }
+
+    @objc private func scrollAXChanged(_ sender: NSSwitch) {
+        UserDefaults.standard.set(sender.state == .on, forKey: AXScrollPreference.key)
         onCapturePolicyChange?(CapturePolicy.load())
     }
 

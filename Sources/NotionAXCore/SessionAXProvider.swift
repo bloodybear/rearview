@@ -7,6 +7,9 @@ public struct AXExtractionRequest: Sendable {
     /// Acknowledged native snapshot to reuse. Nil always requests a full collection.
     public var partialReference: UUID?
     public var changedRegions: [CGRect] = []
+    /// Screen top-left points. Independent of preview and fresh-coordinate correction.
+    public var scrollReuse: AXScrollReuse?
+
     public var trackScrollCoordinates = false
     public var scrollCoordinateReference: UUID?
     public var scrollCoordinateReferenceIsStable = true
@@ -32,6 +35,16 @@ public struct AXExtractionRequest: Sendable {
         self.windowFrame = windowFrame; self.selectionRegion = selectionRegion
     }
 }
+public struct AXScrollReuse: Sendable {
+    public let deltaY: CGFloat
+    public let body: CGRect
+    public init(deltaY: CGFloat, body: CGRect) { self.deltaY = deltaY; self.body = body }
+    package var isValid: Bool {
+        [deltaY,body.minX,body.minY,body.width,body.height].allSatisfy(\.isFinite) &&
+            body.width > 0 && body.height > 0 && abs(deltaY) > 0 && abs(deltaY) < body.height
+    }
+}
+
 public enum AXExtractionError: String, Error, Sendable {
     case permissionDenied, targetTerminated, windowMappingFailed, windowChanged, activationFailed, invalidRequest
 }
@@ -475,9 +488,10 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                     old.windowFrame == request.windowFrame && old.selectionRegion == request.selectionRegion &&
                     old.visibleFirst == request.visibleFirst && old.pruneOffscreenBranches == request.pruneOffscreenBranches &&
                     !request.collectParentTextDiagnostics && !old.collectParentTextDiagnostics &&
-                    request.scrollCoordinateDisplacement == nil ? baseline.store : nil
+                    request.scrollCoordinateDisplacement == nil &&
+                    (request.scrollReuse.map { $0.isValid && request.selectionRegion.contains($0.body) } ?? true) ? baseline.store : nil
             }
-            var reads=AXPartialReads(previous:baseline)
+            var reads=AXPartialReads(previous:baseline, scroll:request.scrollReuse)
             func runCollection() throws -> AXExtractionSnapshot {
                 try AXCollector.collect(request, window: window, cancellation: cancellation, partialReads:reads,
                     prefetch: retain, scrollAnchors: rememberScrollAnchors, previousCoordinates: previousCoordinates,
@@ -494,7 +508,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 reads=AXPartialReads(previous:nil)
                 snapshot=try runCollection()
             }
-            if reads.hits>0, reads.requiresFullRetry || snapshot.status != .complete {
+            if baseline != nil, reads.requiresFullRetry || snapshot.status != .complete {
                 diagnostic.fields["partialFallback"]="incomplete_or_invalid_reference"
                 reads=AXPartialReads(previous:nil)
                 snapshot=try runCollection()
