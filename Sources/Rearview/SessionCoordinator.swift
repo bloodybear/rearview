@@ -1061,6 +1061,7 @@ final class SessionCoordinator {
                     RefreshTrace.shared.detail("ax.plan",id:diagnosticID,fields:["strategy":collectionRequest.partialReference == nil ? "full":"partial", "partialReference":collectionRequest.partialReference?.uuidString ?? "", "referenceFrameID":String(self.axPartialBaseline?.image.frameID ?? 0)],boxes:boxes)
                 }
 #endif
+                collectionRequest.trackGeometryObservations = correction == .yomi
                 let request = collectionRequest
                 if origin == .automatic && !settled && !bypassInterval {
                     let kind: OCRRefreshSchedule.Kind = request.partialReference == nil ? .full : .partial

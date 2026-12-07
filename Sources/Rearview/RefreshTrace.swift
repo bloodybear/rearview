@@ -304,6 +304,7 @@ final class RefreshTraceStore: @unchecked Sendable {
     func yomi(prepared:AXYomiAlignment.Prepared,result:AXYomiAlignment.Result,snapshot:AXExtractionSnapshot,selection:CGRect,image:CGImage,id:UUID?) {
         guard isRecording || isFinishing else { return }
         let sx=CGFloat(image.width)/selection.width,sy=CGFloat(image.height)/selection.height
+        if let id { asset("yomi-recognition.json",id:id,document:.init(prepared.lines.map(\.1),estimatedBytes:prepared.lines.count*2048)) }
         var boxes:[RefreshTraceBox]=[]
         let matches=Dictionary(grouping:result.matches,by:{$0.detection})
         for (index,line) in prepared.lines {
@@ -313,15 +314,27 @@ final class RefreshTraceStore: @unchecked Sendable {
             }
         }
         let body=AXYomiBody(snapshot:snapshot)
+        let corrected=Dictionary(uniqueKeysWithValues:(result.snapshot?.paragraphUnits ?? []).map {($0.node,$0)})
         for p in snapshot.paragraphUnits where body?.paragraphIDs.contains(p.node) == true {
             for (i,line) in p.lineRanges.enumerated() {
                 let b=line.box
                 let r=CGRect(x:(b.x-selection.minX)*sx,y:(b.y-selection.minY)*sy,width:b.width*sx,height:b.height*sy)
                 let match=result.matches.first { $0.node == p.node && $0.line == i }
                 boxes.append(RefreshTraceBox(r,kind:"before",label:"AX \(p.node):\(i)"))
-                if let dy=result.dy { boxes.append(RefreshTraceBox(r.offsetBy(dx:0,dy:dy*sy),kind:"after",label:"AX \(p.node):\(i) · dy=\(dy*sy)px")) }
+                if let final=corrected[p.node]?.lineRanges,final.indices.contains(i) {
+                    let b=final[i].box
+                    boxes.append(RefreshTraceBox(CGRect(x:(b.x-selection.minX)*sx,y:(b.y-selection.minY)*sy,width:b.width*sx,height:b.height*sy),kind:"after",label:"AX \(p.node):\(i) · dy=\((b.y-line.box.y)*sy)px"))
+                } else if let dy=result.dy { boxes.append(RefreshTraceBox(r.offsetBy(dx:0,dy:dy*sy),kind:"after",label:"AX \(p.node):\(i) · dy=\(dy*sy)px")) }
                 if let match { detail("yomi.match",id:id,fields:["node":String(p.node),"line":String(i),"detection":String(match.detection),"dyPoints":String(match.dy),"accepted":String(result.inliers.contains(match))]) }
             }
+        }
+        for correction in result.corrections {
+            var fields:[String:String]=["node":String(correction.node),"geometry":correction.geometry,"method":correction.decision.method,"dy":String(correction.decision.dy)]
+            if let o=correction.observation {fields["startedNanoseconds"]=String(o.startedNanoseconds);fields["endedNanoseconds"]=String(o.endedNanoseconds);fields["provenance"]=o.provenance;fields["observationRequest"]=o.request}
+            if let n=correction.decision.evidenceNode {fields["evidenceNode"]=String(n)}
+            if let n=correction.decision.evidenceLine {fields["evidenceLine"]=String(n)}
+            if let n=correction.decision.distanceNanoseconds {fields["distanceNanoseconds"]=String(n)}
+            detail("yomi.coordinate",id:id,fields:fields)
         }
         detail("yomi",id:id,fields:result.fields,boxes:boxes)
     }

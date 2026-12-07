@@ -36,7 +36,7 @@ package enum AXCodeRangeCollection {
                         let value = (source as NSString).substring(with:range)
                         var row: [String:Any] = ["sourceNode":id,"rangeStart":range.location,"rangeLength":range.length,"text":value,"status":"bounds_unavailable"]
                         if range.location == start, range.length == length, let box = line["box"] as? [String:Double] {
-                            row["box"]=box;row["status"]="complete";row["boundsSource"]="existing_native_line"
+                            row["box"]=box;row["boxObservation"]=line["boxObservation"];row["status"]="complete";row["boundsSource"]="existing_native_line"
                             pieces.append(row);continue
                         }
                         var r = CFRange(location:range.location-base,length:range.length)
@@ -44,6 +44,7 @@ package enum AXCodeRangeCollection {
                             var box = CGRect.zero
                             if AXValueGetValue(raw as! AXValue,.cgRect,&box), [box.minX,box.minY,box.width,box.height].allSatisfy({ $0.isFinite }),box.width>0,box.height>0 {
                                 row["box"] = rect(box); row["status"] = "complete"
+                                row["boxObservation"]=AXCoordinateTracking.current?.last?.json
                             }
                         }
                         if row["box"] == nil && value.unicodeScalars.allSatisfy({ CharacterSet.whitespaces.contains($0) }) {

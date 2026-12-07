@@ -7,11 +7,13 @@ public struct AXBox: Codable, Sendable, Equatable {
 public struct AXLine: Codable, Sendable {
     public let text: String
     public let rangeStart, rangeLength: Int
-    public let box: AXBox
+    public internal(set) var box: AXBox
     public let line, segment, segmentRangeStart: Int?
-    public init(text:String, rangeStart:Int, rangeLength:Int, box:AXBox, line:Int? = nil, segment:Int? = nil, segmentRangeStart:Int? = nil) {
+    public var boxObservation: AXCoordinateObservation? = nil
+    public init(text:String, rangeStart:Int, rangeLength:Int, box:AXBox, line:Int? = nil, segment:Int? = nil, segmentRangeStart:Int? = nil, boxObservation:AXCoordinateObservation? = nil) {
         self.text=text;self.rangeStart=rangeStart;self.rangeLength=rangeLength;self.box=box
         self.line=line;self.segment=segment;self.segmentRangeStart=segmentRangeStart
+        self.boxObservation=boxObservation
     }
 }
 public struct AXInlineContent: Codable, Sendable {
@@ -20,20 +22,21 @@ public struct AXInlineContent: Codable, Sendable {
     public let node: Int?
     public let text: String?
     public let sourceNodes: [Int]?
-    public let lineRanges: [AXLine]?
+    public internal(set) var lineRanges: [AXLine]?
     public let lineRangeStatus: String?
 }
 public struct AXParagraph: Codable, Sendable {
     public let node: Int
     public let text: String
-    public let box: AXBox
-    public let originalBox: AXBox?
-    public let visibleBoxes: [AXBox]?
+    public internal(set) var box: AXBox
+    public internal(set) var originalBox: AXBox?
+    public var boxObservation: AXCoordinateObservation? = nil
+    public internal(set) var visibleBoxes: [AXBox]?
     public let members: [Int]
-    public let lineRanges: [AXLine]
+    public internal(set) var lineRanges: [AXLine]
     public let lineSourceNodes: [Int]?
     public let lineSourceText, lineRangeStatus, lineMethod: String?
-    public let inlineContent: [AXInlineContent]?
+    public internal(set) var inlineContent: [AXInlineContent]?
     /// Optional cell-overflow display boundary, after all occlusion clipping.
     public var displayBoxes: [AXBox]? = nil
     public var occlusionBoxes: [AXBox]? = nil
@@ -68,7 +71,8 @@ public struct AXNode: Codable, Sendable {
     public let parent, controlTextOwner, mathOwner: Int?
     public let role, value, title: String
     public let recoveredText: String?
-    public let frame: AXBox?
+    public internal(set) var frame: AXBox?
+    public var frameObservation: AXCoordinateObservation? = nil
     public let decision, decisionReason: String?
     public let foregroundColor, backgroundColor: AXTextColor?
     public let foregroundColorStatus: String?
@@ -76,9 +80,10 @@ public struct AXNode: Codable, Sendable {
 public enum AXCollectionStatus: String, Codable, Sendable { case complete, partial, failed }
 
 public struct AXCodePiece: Codable, Sendable {
+    public var boxObservation: AXCoordinateObservation? = nil
     public let sourceNode, rangeStart, rangeLength: Int
     public let text: String
-    public let box: AXBox?
+    public internal(set) var box: AXBox?
     public let status: String
 }
 public struct AXCodeStyle: Codable, Sendable {
@@ -90,7 +95,7 @@ public struct AXCodeSegment: Codable, Sendable {
     public let id, rangeStart, rangeLength: Int
     public let text: String
     public let translates: Bool
-    public let pieces: [AXCodePiece]
+    public internal(set) var pieces: [AXCodePiece]
     public let status: String
     public let style: AXCodeStyle
 }

@@ -14,7 +14,10 @@ package func get(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
     return result == .success ? value : nil
 }
 package func frame(_ e: AXUIElement) -> CGRect? {
-    guard let p = get(e, "AXPosition"), let s = get(e, "AXSize"), CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    guard let p = get(e, "AXPosition") else { return nil }
+    let observation=AXCoordinateTracking.current?.last
+    guard let s = get(e, "AXSize"), CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    AXCoordinateTracking.current?.last=observation
     var point = CGPoint.zero, size = CGSize.zero
     guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
     return CGRect(origin: point, size: size)
@@ -151,6 +154,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         // See AX_MATH_POLICY.md before changing this exclusion or migrating it.
         let excludedMath = row["mathOwner"] != nil
         let nodeFrame = excludedMath ? nil : (isRootDocument ? rootDocumentFrame : frame(node))
+        if !isRootDocument, nodeFrame != nil, let observation=AXCoordinateTracking.current?.last { row["frameObservation"]=observation.json }
         let tinyFrame = nodeFrame.map(isTinyTextFrame) == true
         // Some control titles are used to group their visible text children.
         // Retain math observations and the original tiny-text classification.

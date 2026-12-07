@@ -55,6 +55,7 @@ public enum AXParagraphBuilder {
             let id = candidate["node"] as! Int
             var owner = id, text = candidate["text"] as! String
             var frame = box(candidate["originalBox"] ?? candidate["box"])
+            var geometryObservation=byID[id]?["frameObservation"]
             var type = "selected_text", source = (byID[id]?["role"] as? String ?? "") + "." + (candidate["textSource"] as? String ?? "")
             if candidate["textSource"] as? String == "AXValue", candidate["controlTextOwner"] == nil {
                 for parent in ancestors(id) {
@@ -64,20 +65,20 @@ public enum AXParagraphBuilder {
                         let omitted = area["valueCollection"] as? String == "omitted_parent_value"
                         let value = area["value"] as? String ?? ""
                         if !containers.contains(parent), (omitted || !value.isEmpty), usable {
-                            owner=parent; text=omitted ? "" : value; frame=f; type="native_textarea"; source="AXTextArea.AXValue"
+                            owner=parent; geometryObservation=area["frameObservation"]; text=omitted ? "" : value; frame=f; type="native_textarea"; source="AXTextArea.AXValue"
                         }
                         break
                     }
                     if ["AXButton","AXPopUpButton","AXRadioButton"].contains(role) {
                         if let title = area["title"] as? String, !title.isEmpty, title.contains(text), usable {
-                            owner=parent; text=title; frame=f; type="native_control"; source=role+".AXTitle"
+                            owner=parent; geometryObservation=area["frameObservation"]; text=title; frame=f; type="native_control"; source=role+".AXTitle"
                         }
                         break
                     }
                 }
             }
             if let split=groupOwners[id] {
-                owner=split.group; text=split.text; frame=box(byID[owner]?["frame"])
+                owner=split.group; text=split.text; frame=box(byID[owner]?["frame"]); geometryObservation=byID[owner]?["frameObservation"]
                 type="native_control_group"; source="AXGroup text leaves"
             }
             // A verified text parent changes geometry only, never paragraph identity.
@@ -90,7 +91,7 @@ public enum AXParagraphBuilder {
                 if proposed.width > 1, proposed.height > 1,
                    let control = byID[id]?["controlTextOwner"] as? Int,
                    box(byID[control]?["frame"]).contains(proposed) {
-                    frame = proposed; resolved = true
+                    frame = proposed; geometryObservation=group["frameObservation"]; resolved = true
                 }
             }
             if type == "native_control",
@@ -101,7 +102,7 @@ public enum AXParagraphBuilder {
                 let proposed = box(byID[groupID]?["frame"])
                 if !children.isEmpty, children.allSatisfy({ $0["role"] as? String == "AXStaticText" && selectedIDs.contains($0["id"] as! Int) }),
                    proposed.width > 1, proposed.height > 1, box(byID[owner]?["frame"]).contains(proposed) {
-                    frame = proposed; resolved = true
+                    frame = proposed; geometryObservation=byID[groupID]?["frameObservation"]; resolved = true
                 }
             }
             if units[owner] == nil {
@@ -110,6 +111,7 @@ public enum AXParagraphBuilder {
                     "status":"translation_unit_candidate_unverified","source":source+" / native frame","semanticParagraphConfirmed":false]
             }
             var unit = units[owner]!
+            if let geometryObservation { unit["boxObservation"]=geometryObservation }
             if let split=groupOwners[id] {
                 unit["controlGroupOwner"]=split.control
                 unit["paragraphGrouping"]="control_icon_label_subgroups"
@@ -264,6 +266,7 @@ public enum AXParagraphBuilder {
                     part["unitType"] = "native_text_leaf_fallback"
                     part["text"] = leaf["lineSourceText"] ?? ""
                     part["box"] = rect(clip); part["originalBox"] = rect(native)
+                    part["boxObservation"]=byID[node]?["frameObservation"]
                     part["lineSourceNodes"] = [node]
                     for key in ["lineSourceText", "lineRangeStatus", "lineMethod", "lineRanges"] { part[key] = leaf[key] }
                     // A sibling's successful probe cannot hide a failed leaf.

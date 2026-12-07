@@ -7,6 +7,7 @@ public struct AXExtractionRequest: Sendable {
     /// Acknowledged native snapshot to reuse. Nil always requests a full collection.
     public var partialReference: UUID?
     public var collectRefreshTrace = false
+    public var trackGeometryObservations = false
     public var changedRegions: [CGRect] = []
     /// Screen top-left points. Independent of preview and fresh-coordinate correction.
     public var scrollReuse: AXScrollReuse?
@@ -364,6 +365,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         var diagnostic=AXCollectionDiagnostics(fields:["requestID":request.diagnosticRequestID.uuidString,"stage":"request","processID":String(request.processID),"windowID":String(request.windowID)])
         diagnostic.fields["queueWaitSeconds"] = String(queueWait)
         Thread.current.threadDictionary["rearview.ax.diagnostics"]=queries
+        if request.trackGeometryObservations { Thread.current.threadDictionary[AXCoordinateTracking.key]=AXCoordinateTracking(request:request.diagnosticRequestID) }
         defer {
             queries.enter("finished")
             diagnostic.fields["elapsedSeconds"]=String(Date().timeIntervalSince(started))
@@ -374,6 +376,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             self.recentDiagnostics.append((request.diagnosticRequestID,diagnostic))
             if self.recentDiagnostics.count > 16 { self.recentDiagnostics.removeFirst() }
             Thread.current.threadDictionary.removeObject(forKey:"rearview.ax.diagnostics")
+            Thread.current.threadDictionary.removeObject(forKey:AXCoordinateTracking.key)
         }
         try cancellation.check()
         guard [request.windowFrame,request.selectionRegion].allSatisfy({

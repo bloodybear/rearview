@@ -54,7 +54,9 @@ package class AXTextAccess {
         recordAXResult("multipleAttributes",result)
         guard result == .success,
               let values = raw as? [Any] else { return [:] }
-        return Dictionary(uniqueKeysWithValues: zip(names, values))
+        var entries=Dictionary(uniqueKeysWithValues: zip(names, values))
+        if names.contains("AXFrame"), let timing=AXCoordinateTracking.current?.last { entries["frameObservation"]=timing.json }
+        return entries
     }
 
     func sameMarkerBytes(_ first: AXTextMarker, _ second: AXTextMarker) -> Bool {

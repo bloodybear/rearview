@@ -24,6 +24,7 @@ package final class AXPartialReadStore {
         var movesWithBody = false
     }
     var reads: [Key: CFTypeRef] = [:]
+    var coordinateObservations: [Key: AXCoordinateObservation] = [:]
     var boundaries: [Boundary] = []
 
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -232,6 +233,8 @@ package final class AXPartialReads {
         default: return value // Sizes, ranges and errors are not screen positions.
         }
     }
+
+    func coordinateDisplacement(for element: AXPartialReadStore.Object) -> CGFloat {offsets[element] ?? 0}
 
     func read(_ element: AXUIElement, name: String, argument: CFTypeRef?, load: () -> (AXError, CFTypeRef?)) -> (AXError, CFTypeRef?) {
         lastReadWasCached=false

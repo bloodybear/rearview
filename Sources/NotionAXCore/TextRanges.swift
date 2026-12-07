@@ -117,6 +117,7 @@ package final class RangeInvestigator {
             lines.append(["rangeStart": r.location, "rangeLength": r.length, "text": string,
                           "box": rect(box), "boxKind": "marker_reverse_line", "sourceNode": sourceNode,
                           "visibility": TextRangeSafety.visibility(box, in: viewport)])
+            if let timing=AXCoordinateTracking.current?.last { lines[lines.count-1]["boxObservation"]=timing.json }
             return nil
         }
         let total = (text as NSString).length

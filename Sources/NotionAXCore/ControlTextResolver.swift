@@ -12,6 +12,7 @@ package final class ControlTextResolver: AXTextAccess {
         let frame: CGRect
         let method: String
         let parentFrames: [Entry]
+        let frameObservation: Any?
     }
     struct Result {
         var texts: [Text] = []
@@ -64,6 +65,7 @@ package final class ControlTextResolver: AXTextAccess {
                 if let role = info["AXRole"] as? String,
                    let f = asRect(info["AXFrame"] as CFTypeRef?) {
                     var saved: Entry = ["role":role,"frame":rect(f)]
+                    saved["frameObservation"]=info["frameObservation"]
                     if role == "AXGroup", verifyTextParents {
                         if groupChildren[current] == nil {
                             let started = Date()
@@ -94,7 +96,7 @@ package final class ControlTextResolver: AXTextAccess {
         guard !source.isEmpty, let frame = asRect(data["AXFrame"] as CFTypeRef?),
               !rectArray(frame).isEmpty else { return nil }
         return Text(element: element, parent: parent, value: value, title: title,
-                    source: source, frame: frame, method: method, parentFrames: parentFrames)
+                    source: source, frame: frame, method: method, parentFrames: parentFrames, frameObservation:data["frameObservation"])
     }
 
     private func fromMarker(_ raw: CFTypeRef?, owner: AXUIElement, method: String) -> Text? {
@@ -267,6 +269,7 @@ extension ControlTextResolver {
                 let id = ids[text.element] ?? rows.count
                 var row: Entry = ["id":id,"role":"AXStaticText","value":text.value,"title":text.title,"frame":box(text.frame),"controlTextOwner":owner,"textDiscovery":text.method,"recoveredText":text.source]
                 row["ownershipParentFrames"] = text.parentFrames
+                row["frameObservation"] = text.frameObservation
                 if let parent=text.parent, let parentID=ids[parent] { row["parent"] = parentID }
                 for key in ["surfaceKind","surfaceViewport","onscreenSelection"] { row[key] = rows[owner][key] }
                 let reason = filterTiny && (text.frame.width <= 1 || text.frame.height <= 1) ? "text_extent_at_most_1pt" : (!text.frame.intersects(ownerFrame) ? "text_outside_owning_control" : "selected_recovered_static_text")

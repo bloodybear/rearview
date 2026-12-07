@@ -5,7 +5,7 @@ import NotionAXCore
 /// AX handles, or nearby-box search. Evidence is taken from this capture.
 enum AXYomiMatching {
     struct Source { let node, line: Int; let text: String; let y: Double }
-    struct Match: Codable, Equatable { let detection, node, line: Int; let dy: Double }
+    struct Match: Codable, Equatable { let detection, node, line: Int; let dy: Double; var startsSourceLine: Bool? = nil }
     static func normalized(_ text: String) -> String { text.filter { !$0.isWhitespace } }
     static func matches(sources: [Source], lines: [(Int,YomiOCRResult.Line)], originY: Double) -> [Match] {
         let native=sources.map { ($0,normalized($0.text)) }
@@ -17,7 +17,7 @@ enum AXYomiMatching {
                 guard hits.count == 1, let hit=hits.first,
                       hit.1.components(separatedBy:text).count == 2,
                       let y=words.map({$0.Box.Min.Y}).min() else {continue}
-                return Match(detection:index,node:hit.0.node,line:hit.0.line,dy:Double(y)+originY-hit.0.y)
+                return Match(detection:index,node:hit.0.node,line:hit.0.line,dy:Double(y)+originY-hit.0.y,startsSourceLine:hit.1.hasPrefix(text))
             }
             return nil
         }
@@ -48,7 +48,9 @@ final class AXYomiAlignment: @unchecked Sendable {
         var selected = 0, matches: [AXYomiMatching.Match] = []
         var inliers: [AXYomiMatching.Match] = []
         var wallMs = 0.0
-        var fields: [String:String] { ["reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs)] }
+        var correctionMs = 0.0
+        var corrections: [AXYomiTemporalCorrection.Record] = []
+        var fields: [String:String] { ["reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs),"correctionMs":String(correctionMs),"individualCoordinates":String(corrections.count)] }
     }
     struct Prepared: @unchecked Sendable {
         var result: Result
@@ -87,10 +89,19 @@ final class AXYomiAlignment: @unchecked Sendable {
         let solution=AXYomiMatching.solution(r.matches)
         r.dy=solution?.dy; r.inliers=solution?.matches ?? []
         do {
-            if let dy=r.dy {r.snapshot=try AXYomiGeometry.applying(dy,body:body,to:snapshot);r.reason="matched"}
+            let plan=AXYomiTemporalCorrection(snapshot:snapshot,body:body,matches:r.matches)
+            if plan.hasObservations {
+                if !plan.direct.isEmpty {
+                    r.snapshot=try AXYomiGeometry.applying(0,body:body,to:snapshot,plan:plan,record:{r.corrections.append($0)})
+                }
+                r.inliers=r.matches.filter {plan.direct[.init(node:$0.node,line:$0.line)] != nil}
+                r.dy=nil
+                r.reason=plan.direct.isEmpty ? "no_individual_evidence":"matched_individual"
+            } else if let dy=r.dy {r.snapshot=try AXYomiGeometry.applying(dy,body:body,to:snapshot);r.reason="matched"}
             else {r.reason="insufficient_or_conflicting_evidence"}
         } catch {r.reason="error:\(error)"}
-        r.wallMs+=(CFAbsoluteTimeGetCurrent()-start)*1000
+        r.correctionMs=(CFAbsoluteTimeGetCurrent()-start)*1000
+        r.wallMs+=r.correctionMs
         return r
     }
 }

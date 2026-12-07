@@ -10,7 +10,7 @@ import ApplicationServices
 package enum NativeParagraphLines {
 package struct Leaf {let id:Int;let node:AXUIElement;let text:String;let base:Int;var length:Int{(text as NSString).length}}
 package struct Unit {let id:Int;let node:AXUIElement;let role:String;let text:String;let leaves:[Leaf]}
-package struct Line {let start:Int;let length:Int;let text:String;let box:CGRect}
+package struct Line {let start:Int;let length:Int;let text:String;let box:CGRect; var observation:AXCoordinateObservation? = nil}
 package struct Output {var lines:[Line]=[];var status="complete"; var observedSource:String?}
 package final class Queries {
  var wholeCache:[AXUIElement:AXTextMarkerRange]=[:]
@@ -100,7 +100,7 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  discovered += 1
  if topFirstBounds {pending.append((start,text,range));pendingBounds += 1;return true}
  guard let box=q.box(u.node,range,text:text,start:start,scope:scope,context:context) else{pendingBounds += 1;out.status="marker_empty_bounds";return false}
- out.lines.append(Line(start:start,length:count,text:text,box:box));return true
+ out.lines.append(Line(start:start,length:count,text:text,box:box,observation:AXCoordinateTracking.current?.last));return true
  }
  let total=(source as NSString).length
  var marker=AXTextMarkerRangeCopyEndMarker(whole),offset=total
@@ -123,7 +123,7 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  for (start,text,range) in pending.reversed() {
  guard let box=q.box(u.node,range,text:text,start:start,scope:scope,context:context) else{out.status="marker_empty_bounds";break}
  pendingBounds -= 1
- out.lines.append(Line(start:start,length:(text as NSString).length,text:text,box:box))
+ out.lines.append(Line(start:start,length:(text as NSString).length,text:text,box:box,observation:AXCoordinateTracking.current?.last))
  }
  out.lines.sort{$0.start<$1.start};if offset>0 && out.status=="complete"{out.status="line_limit"};return out
 }
@@ -168,8 +168,9 @@ extension RangeInvestigator {
                 "coveredUTF16Length":output.lines.reduce(0){$0+$1.length},"totalUTF16Length":(source as NSString).length,
                 "sourceComparison": output.status == "native_leaf_text_mismatch" ? ["expected":source,"observed":output.observedSource ?? ""] : [:],
                 "lineRanges":output.lines.map{line -> [String:Any] in
-                    ["rangeStart":line.start,"rangeLength":line.length,"text":line.text,"box":rect(line.box),
+                    var row:[String:Any] = ["rangeStart":line.start,"rangeLength":line.length,"text":line.text,"box":rect(line.box),
                      "boxKind":"native_paragraph_reverse_line","visibility":TextRangeSafety.visibility(line.box,in:viewport)]
+                    if let timing=line.observation { row["boxObservation"]=timing.json };return row
                 }]
     }
 }

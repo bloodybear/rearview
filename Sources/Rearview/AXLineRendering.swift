@@ -7,6 +7,7 @@ struct AXRenderDiagnostic: Codable, Sendable {
     let segment: Int?
     let status: String
     let box: CGRect
+    var backgroundFailureDetail: String?
     var logicalIndex: Int?
     var sourceRangeStart: Int?
     var sourceRangeLength: Int?
@@ -235,8 +236,10 @@ enum AXLineRendering {
             let entry = value.entries.first { $0.node == paragraph.node }
             let sourceText = paragraph.translationSourceText ?? ""
             let clips = displayRegions.map(pixel).map { $0.intersection(bounds) }.filter { !$0.isNull && !$0.isEmpty }
-            func excluded(_ reason: String, segment: Int? = nil) {
-                diagnostics.append(.init(node:paragraph.node,segment:segment,status:reason,box:pixel(paragraph.box.cgRect)))
+            func excluded(_ reason: String, segment: Int? = nil, detail: String? = nil) {
+                var diagnostic=AXRenderDiagnostic(node:paragraph.node,segment:segment,status:reason,box:pixel(paragraph.box.cgRect))
+                diagnostic.backgroundFailureDetail=detail
+                diagnostics.append(diagnostic)
             }
             func preserve(_ source: String, lines: [AXLine], itemID: UUID = UUID(), itemText: String? = nil, offset: Int = 0) {
                 let ns = source as NSString
@@ -289,7 +292,7 @@ enum AXLineRendering {
                     clips:paragraph.baseDisplayRegions.map(\.cgRect).map { $0.intersection(region) },
                     record:{ heightDecisions.append($0) })
                 fontHeights[-2]=(height,heightDecisions)
-                var paintable = Set<Int>(), paintFailures: [Int:String] = [:]
+                var paintable = Set<Int>(), paintFailures: [Int:String] = [:], paintDetails: [Int:String] = [:]
                 for run in runs where run.translates && run.status == "complete" {
                     guard let translated = entry?.codeTranslations?.first(where: { $0.id == run.id && $0.source == run.text }),
                           translated.status == "translated", let text = translated.translation, !text.isEmpty else { continue }
@@ -299,9 +302,11 @@ enum AXLineRendering {
                         paintFailures[run.id]="code_geometry_unavailable";continue
                     }
                     let boxes = run.pieces.compactMap { $0.box }.map { pixel($0.cgRect) }
-                    guard let sample = AXRenderColors.backgroundSample(lines:boxes,clips:clips),
-                          let sampled = AXRenderColors.sampleBackground(in:image,pixelRect:sample.box,topEdge:sample.top,bottomEdge:sample.bottom) else {
-                        paintFailures[run.id]="background_sample_unavailable";continue
+                    guard let sample = AXRenderColors.backgroundSample(lines:boxes,clips:clips) else {
+                        paintFailures[run.id]="background_sample_unavailable";paintDetails[run.id]=clips.isEmpty ? "no_display_region":"no_line_clip_pixels";continue
+                    }
+                    guard let sampled = AXRenderColors.sampleBackground(in:image,pixelRect:sample.box,topEdge:sample.top,bottomEdge:sample.bottom) else {
+                        paintFailures[run.id]="background_sample_unavailable";paintDetails[run.id]="pixel_sample_failed";continue
                     }
                     colorCache[run.id]=(sample,AXRenderColors.select(background:sampled,sourceIDs:[],observations:[:],uniformOverride:run.style.foregroundColor))
                     paintable.insert(run.id)
@@ -347,7 +352,7 @@ enum AXLineRendering {
                         if codeCut && !codeHoverBoxes.isEmpty { hover.append(.init(itemID:itemID,text:run.text,boxes:codeHoverBoxes)) }
                         diagnostics.append(.init(node:paragraph.node,segment:run.id,
                             status:run.translates ? (paintFailures[run.id] ?? (run.status != "complete" ? "code_geometry_unavailable" : translated?.status ?? "translation_pending")) : "preserved_source",
-                            box:pixel(paragraph.box.cgRect),sourceRangeStart:run.rangeStart,sourceRangeLength:run.rangeLength,
+                            box:pixel(paragraph.box.cgRect),backgroundFailureDetail:paintDetails[run.id],sourceRangeStart:run.rangeStart,sourceRangeLength:run.rangeLength,
                             lineBoxes:lines.map { pixel($0.box.cgRect) }))
                     }
                     offset += (outputs[index] as NSString).length
@@ -407,9 +412,11 @@ enum AXLineRendering {
                 if let cached = colorCache[colorKey] { (sample,colors)=cached }
                 else {
                     let sampleLines = part.code == nil ? parts.flatMap { $0.lines } : part.lines
-                    guard let selectedSample = AXRenderColors.backgroundSample(lines:sampleLines.map { pixel($0.box.cgRect) },clips:clips),
-                          let sampledBackground = AXRenderColors.sampleBackground(in:image,pixelRect:selectedSample.box,
-                            topEdge:selectedSample.top,bottomEdge:selectedSample.bottom) else { excluded("background_sample_unavailable",segment:part.segment); continue }
+                    guard let selectedSample = AXRenderColors.backgroundSample(lines:sampleLines.map { pixel($0.box.cgRect) },clips:clips) else {
+                        excluded("background_sample_unavailable",segment:part.segment,detail:clips.isEmpty ? "no_display_region":"no_line_clip_pixels");continue
+                    }
+                    guard let sampledBackground = AXRenderColors.sampleBackground(in:image,pixelRect:selectedSample.box,
+                            topEdge:selectedSample.top,bottomEdge:selectedSample.bottom) else { excluded("background_sample_unavailable",segment:part.segment,detail:"pixel_sample_failed"); continue }
                     let sourceIDs = paragraph.inlineContent.map { $0.filter { $0.kind == "text" }.flatMap { $0.sourceNodes ?? [] } }
                         ?? paragraph.lineSourceNodes ?? paragraph.members
                     let selectedColors = part.code.map { AXRenderColors.select(background:sampledBackground,sourceIDs:[],observations:[:],
