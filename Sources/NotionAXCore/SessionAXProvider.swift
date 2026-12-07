@@ -504,17 +504,28 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                     trackCoordinates: trackCoordinates)
             }
             var snapshot:AXExtractionSnapshot
+            var collectionStarted = ProcessInfo.processInfo.systemUptime
+            func preserveFallback(_ snapshot: AXExtractionSnapshot? = nil, error: NSError? = nil) {
+                let evidence = reads.fallbackEvidence(status:snapshot?.status, metadata:snapshot?.metadata,
+                    elapsedSeconds:ProcessInfo.processInfo.systemUptime-collectionStarted, error:error)
+                // ax-access.json is shared by diagnostic exports and refresh traces.
+                // Append so a later readiness attempt cannot erase an earlier failure.
+                AXPartialReads.appendFallback(evidence, to:&diagnostic.fields)
+            }
             do { snapshot=try runCollection() }
             catch {
                 try cancellation.check()
                 guard baseline != nil else { throw error }
+                preserveFallback(error:error as NSError)
                 diagnostic.fields["partialFallback"]="collection_error"
                 diagnostic.fields["partialFallbackErrorDomain"]=(error as NSError).domain
                 diagnostic.fields["partialFallbackErrorCode"]=String((error as NSError).code)
                 reads=AXPartialReads(previous:nil, tracing:request.collectRefreshTrace)
+                collectionStarted = ProcessInfo.processInfo.systemUptime
                 snapshot=try runCollection()
             }
             if baseline != nil, reads.requiresFullRetry || snapshot.status != .complete {
+                preserveFallback(snapshot)
                 diagnostic.fields["partialFallback"]="incomplete_or_invalid_reference"
                 reads=AXPartialReads(previous:nil, tracing:request.collectRefreshTrace)
                 snapshot=try runCollection()

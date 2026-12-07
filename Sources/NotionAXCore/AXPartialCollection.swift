@@ -129,6 +129,10 @@ package final class AXPartialReads {
     var nativeReads=0
     var nativeFailures=0
     var requiresFullRetry=false
+    // Bounded, content-free evidence from existing calls; never query AX to diagnose a failure.
+    private var nativeFailureSamples: [[String:Any]] = []
+    private var retryTriggerCount = 0
+    private var failureCounts: [String:Int] = [:]
     private let tracing: Bool
     private var traceNodes: [[String:Any]] = []
     private var traceContainers: [[String:Any]] = []
@@ -259,7 +263,17 @@ package final class AXPartialReads {
         nativeReads += 1
         if result.0 != .success {
             nativeFailures += 1
-            if result.0 == .invalidUIElement || result.0 == .cannotComplete { requiresFullRetry=true }
+            let triggersRetry = result.0 == .invalidUIElement || result.0 == .cannotComplete
+            if triggersRetry { requiresFullRetry=true; retryTriggerCount += 1 }
+            let context = reusable.contains(key.element) ? "reuse_candidate" : "fresh_element"
+            let category = "\(name):\(result.0.rawValue):\(context)"
+            failureCounts[category, default:0] += 1
+            if nativeFailureSamples.count < 24 {
+                nativeFailureSamples.append(["attribute":name,"errorCode":result.0.rawValue,
+                    "nativeReadOrdinal":nativeReads,"context":context,
+                    "hadCachedValue":previous?.reads[key] != nil,"parameterized":argument != nil,
+                    "triggersFullRetry":triggersRetry])
+            }
         }
         if cacheable, result.0 == .success, let value=result.1, output.reads.count<30000 { output.reads[key]=value }
         return result
@@ -271,6 +285,66 @@ package final class AXPartialReads {
             let key=AXPartialReadStore.Object(value:elements[id])
             let native=traceNative[key] ?? 0, hits=traceHits[key] ?? 0
             return ["node":id,"frame":frame,"nativeReads":native,"hits":hits]
+        }
+    }
+    /// Preserve this before replacing the read store for a full retry. Deliberately
+    /// excludes tree/geometry/text arrays, even when refresh tracing is enabled.
+    func fallbackEvidence(status: AXCollectionStatus?, metadata: Data? = nil, elapsedSeconds: Double,
+                          error: NSError? = nil) -> [String:Any] {
+        let incomplete = status.map { $0 != .complete } ?? false
+        var triggers: [String] = []
+        if error != nil { triggers.append("collection_error") }
+        if requiresFullRetry { triggers.append("native_query_error") }
+        if incomplete { triggers.append("incomplete_snapshot") }
+        var value: [String:Any] = ["schemaVersion":1,"triggers":triggers,
+            "status":status?.rawValue ?? "not_returned","elapsedSeconds":elapsedSeconds,
+            "requiresFullRetry":requiresFullRetry,"retryTriggerCount":retryTriggerCount,
+            "nativeFailureCounts":failureCounts,"nativeFailureSamples":nativeFailureSamples,
+            "omittedNativeFailures":max(0,nativeFailures-nativeFailureSamples.count)]
+        value["collection"] = diagnostics.filter { !["traceContainers","traceNodes"].contains($0.key) }
+        if let metadata, let fields = (try? JSONSerialization.jsonObject(with:metadata)) as? [String:Any] {
+            for key in ["collectionStopReasons","rangeLimitReached","truncated","activationReadinessReasons"] {
+                value[key] = fields[key]
+            }
+        }
+        if let error { value["errorDomain"]=error.domain; value["errorCode"]=error.code }
+        return value
+    }
+    static func appendFallback(_ evidence: [String:Any], to fields: inout [String:String]) {
+        var attempts = fields["partialFallbackAttempts"].flatMap { $0.data(using:.utf8) }
+            .flatMap { try? JSONSerialization.jsonObject(with:$0) as? [[String:Any]] } ?? []
+        attempts.append(evidence)
+        if let data = try? JSONSerialization.data(withJSONObject:attempts,options:[.sortedKeys]),
+           let json = String(data:data,encoding:.utf8) { fields["partialFallbackAttempts"]=json }
+        // Flatten only fixed labels and numeric/boolean counters as well: these
+        // survive the performance-only export's content-free allowlist.
+        let prefix = "partialFallback.\(attempts.count)."
+        fields["partialFallbackCount"]=String(attempts.count)
+        fields[prefix+"status"]=evidence["status"] as? String ?? "unknown"
+        for key in ["elapsedSeconds","requiresFullRetry","retryTriggerCount","omittedNativeFailures"] {
+            if let value=evidence[key] as? NSNumber { fields[prefix+key]=value.stringValue }
+        }
+        let triggers=evidence["triggers"] as? [String] ?? []
+        for key in ["collection_error","native_query_error","incomplete_snapshot"] {
+            fields[prefix+key]=String(triggers.contains(key))
+        }
+        if let counters=evidence["collection"] as? [String:Any] {
+            for (key,value) in counters {
+                if let number=value as? NSNumber { fields[prefix+key]=number.stringValue }
+            }
+        }
+        if let stops=evidence["collectionStopReasons"] as? [String:Any] {
+            for (key,value) in stops {
+                if let number=value as? NSNumber { fields[prefix+"stop."+key]=number.stringValue }
+            }
+        }
+        for (index,sample) in (evidence["nativeFailureSamples"] as? [[String:Any]] ?? []).enumerated() {
+            let key=prefix+"failure.\(index)."
+            fields[key+"api"]=sample["attribute"] as? String
+            fields[key+"reuseCandidate"]=String(sample["context"] as? String == "reuse_candidate")
+            for name in ["errorCode","nativeReadOrdinal","hadCachedValue","parameterized","triggersFullRetry"] {
+                if let value=sample[name] as? NSNumber { fields[key+name]=value.stringValue }
+            }
         }
     }
     var diagnostics: [String:Any] {

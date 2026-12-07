@@ -13,6 +13,75 @@ final class AXPartialCollectionTests: XCTestCase {
             elements:[.init(value:a),.init(value:b)])]
         return store
     }
+    func testFallbackEvidenceSeparatesQueryFailureFromIncompleteSnapshotWithoutExtraLoads() throws {
+        let reads=AXPartialReads(previous:store(),tracing:true)
+        try reads.prepare(dirty:[])
+        var loads=0
+        _=reads.read(b,name:"AXTitle",argument:nil) { loads += 1; return (.cannotComplete,nil) }
+        let evidence=reads.fallbackEvidence(status:.complete,elapsedSeconds:0.01)
+        XCTAssertEqual(loads,1)
+        XCTAssertEqual(evidence["triggers"] as? [String],["native_query_error"])
+        XCTAssertEqual(evidence["retryTriggerCount"] as? Int,1)
+        let sample=(evidence["nativeFailureSamples"] as? [[String:Any]])?.first
+        XCTAssertEqual(sample?["attribute"] as? String,"AXTitle")
+        XCTAssertEqual(sample?["errorCode"] as? Int32,AXError.cannotComplete.rawValue)
+        XCTAssertEqual(sample?["context"] as? String,"reuse_candidate")
+        XCTAssertEqual(sample?["hadCachedValue"] as? Bool,false)
+        XCTAssertNil((evidence["collection"] as? [String:Any])?["traceNodes"])
+        XCTAssertNil((evidence["collection"] as? [String:Any])?["traceContainers"])
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject:evidence))
+    }
+
+    func testFallbackEvidencePreservesBothTriggersAndStopReasonsAfterStoreReplacement() throws {
+        var reads=AXPartialReads(previous:store())
+        _=reads.read(b,name:"AXChildren",argument:nil) { (.invalidUIElement,nil) }
+        let metadata=try JSONSerialization.data(withJSONObject:["collectionStopReasons":["query_limit":1],
+            "rangeLimitReached":true,"secretText":"must not be copied"])
+        let evidence=reads.fallbackEvidence(status:.partial,metadata:metadata,elapsedSeconds:0.02)
+        reads=AXPartialReads(previous:nil)
+        XCTAssertEqual(evidence["triggers"] as? [String],["native_query_error","incomplete_snapshot"])
+        XCTAssertEqual(evidence["collectionStopReasons"] as? [String:Int],["query_limit":1])
+        XCTAssertNil(evidence["secretText"])
+        XCTAssertEqual((evidence["collection"] as? [String:Any])?["nativeReads"] as? Int,1)
+        XCTAssertEqual(reads.nativeReads,0)
+    }
+
+    func testFallbackEvidenceBoundsSamplesAndDistinguishesFreshErrorsAndThrownFailure() throws {
+        let reads=AXPartialReads(previous:store())
+        var loads=0
+        for _ in 0..<40 {
+            _=reads.read(b,name:"AXValue",argument:nil) { loads += 1; return (.attributeUnsupported,nil) }
+        }
+        let evidence=reads.fallbackEvidence(status:nil,elapsedSeconds:0.03,
+            error:NSError(domain:"test",code:7,userInfo:[NSLocalizedDescriptionKey:"private text"]))
+        XCTAssertEqual(loads,40)
+        XCTAssertFalse(reads.requiresFullRetry)
+        XCTAssertEqual(evidence["triggers"] as? [String],["collection_error"])
+        XCTAssertEqual((evidence["nativeFailureSamples"] as? [[String:Any]])?.count,24)
+        XCTAssertEqual(evidence["omittedNativeFailures"] as? Int,16)
+        XCTAssertEqual((evidence["nativeFailureCounts"] as? [String:Int])?.values.reduce(0,+),40)
+        XCTAssertEqual((evidence["nativeFailureSamples"] as? [[String:Any]])?.first?["context"] as? String,"fresh_element")
+        let json=String(decoding:try JSONSerialization.data(withJSONObject:evidence),as:UTF8.self)
+        XCTAssertFalse(json.contains("private text"))
+    }
+
+    func testFallbackHistorySurvivesSubsequentAttemptAndFlattensContentFreeFields() throws {
+        let reads=AXPartialReads(previous:store())
+        _=reads.read(b,name:"AXChildren",argument:nil) { (.invalidUIElement,nil) }
+        var fields: [String:String] = [:]
+        AXPartialReads.appendFallback(reads.fallbackEvidence(status:.complete,elapsedSeconds:0.01),to:&fields)
+        AXPartialReads.appendFallback(AXPartialReads(previous:nil).fallbackEvidence(status:.partial,elapsedSeconds:0.02),to:&fields)
+        let saved=try XCTUnwrap(fields["partialFallbackAttempts"]?.data(using:.utf8))
+        let attempts=try XCTUnwrap(JSONSerialization.jsonObject(with:saved) as? [[String:Any]])
+        XCTAssertEqual(attempts.count,2)
+        XCTAssertEqual(fields["partialFallback.1.failure.0.api"],"AXChildren")
+        XCTAssertEqual(fields["partialFallback.1.failure.0.errorCode"],String(AXError.invalidUIElement.rawValue))
+        XCTAssertEqual(fields["partialFallback.1.native_query_error"],"true")
+        XCTAssertEqual(fields["partialFallback.2.incomplete_snapshot"],"true")
+        XCTAssertEqual(fields["partialFallback.1.nativeReads"],"1")
+        XCTAssertEqual(fields["partialFallbackCount"],"2")
+    }
+
     func testTraceReportsCacheReuseAndNativeMissWithoutExtraQueries() throws {
         let reads=AXPartialReads(previous:store(),tracing:true)
         try reads.prepare(dirty:[])

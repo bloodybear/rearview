@@ -1,11 +1,34 @@
 import XCTest
 import AppKit
+import ApplicationServices
 @testable import Rearview
+@testable import NotionAXCore
 
 final class DiagnosticPerformanceTests:XCTestCase {
     func event(_ frame:UUID? = nil, fields:[String:String] = [:], date:Date = Date()) -> DiagnosticEvent {
         .init(sequence:1,date:date,uptime:1,name:"ax.access",frame:frame,fields:fields)
     }
+    @MainActor func testPartialFallbackSurvivesContentExcludedExport() throws {
+        let reads=AXPartialReads(previous:nil)
+        let element=AXUIElementCreateApplication(111)
+        _=reads.read(element,name:"AXChildren",argument:nil) { (.cannotComplete,nil) }
+        var fields: [String:String] = [:]
+        AXPartialReads.appendFallback(reads.fallbackEvidence(status:.partial,elapsedSeconds:0.01),to:&fields)
+        let recorder=DiagnosticRecorder();recorder.begin()
+        recorder.event("ax.access",Dictionary(uniqueKeysWithValues:fields.map { ("ax."+$0.key,$0.value) }))
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        _=try DiagnosticBundleWriter.writeFolder(recorder.snapshot(),options:.init(includesContent:false),to:root)
+        let decoder=JSONDecoder();decoder.dateDecodingStrategy = .iso8601
+        let result=try decoder.decode(DiagnosticPerformance.self,from:Data(contentsOf:root.appendingPathComponent("performance.json")))
+        let exported=try XCTUnwrap(result.records.first { $0.name == "ax.access" }?.fields)
+        XCTAssertEqual(exported["ax.partialFallback.1.native_query_error"],"true")
+        XCTAssertEqual(exported["ax.partialFallback.1.incomplete_snapshot"],"true")
+        XCTAssertEqual(exported["ax.partialFallback.1.failure.0.api"],"AXChildren")
+        XCTAssertEqual(exported["ax.partialFallback.1.failure.0.errorCode"],String(AXError.cannotComplete.rawValue))
+        XCTAssertNil(exported["ax.partialFallbackAttempts"])
+    }
+
     func testPerformanceBoundaryExcludesContentAndRetainsNumbers() {
         let value=DiagnosticPerformanceHistory.sanitized(event(fields:["seconds":"0.35","title":"MY_SECRET","url":"https://secret","rawError":"MY_SECRET","ax.stage.tree.seconds":"0.1"]))!
         XCTAssertEqual(value.fields,["seconds":"0.35","ax.stage.tree.seconds":"0.1"])
