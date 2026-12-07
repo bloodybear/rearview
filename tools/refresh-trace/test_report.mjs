@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {performance} from 'node:perf_hooks';
 const source=readFileSync(new URL('../../Sources/Rearview/RefreshTraceReport.swift',import.meta.url),'utf8');
 const code=source.split('// MODEL BEGIN')[1].split('\n').slice(1).join('\n').split('// MODEL END')[0];
-const {summarizeTrace,unionDuration}=runInNewContext(code+';({summarizeTrace,unionDuration})');
+const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged})');
 let checks=0;
 function test(name,fn){fn();checks++;console.log('✓ '+name)}
 const row=(event,time=0,fields={},task='t',capture='c')=>({event,time,fields,task,capture,boxes:[],values:{}});
@@ -27,4 +27,9 @@ test('draw with invisible window excluded',()=>{const es=task();es.at(-1).fields
 test('recording end incomplete differs from failure',()=>{assert.equal(summary([capture,row('task.started'),row('processing.incomplete',1)]).status,'incomplete')});
 test('zero-valued AX error counters not errors',()=>{assert.equal(summary([capture,row('ax.incomplete_reasons',1,{processingFrameID:'10',missing:'0'})]).hasProblem,false)});
 test('10000 captures summarized without quadratic frame scans',()=>{const rows=[];for(let i=0;i<10000;i++)rows.push(row('capture',i/12,{frameID:String(i)},null,'c'+i),row('capture.skipped',i/12,{reason:'unchanged'},null,'c'+i));const start=performance.now();assert.equal(summarizeTrace(rows).summaries.length,10000);console.log('  10000 frames: '+(performance.now()-start).toFixed(1)+'ms')});
+test('all views resolve recorded comparison reference',()=>{const a={...capture,capture:'old',fields:{...capture.fields,frameID:'1'}},b={...capture,capture:'new',fields:{...capture.fields,frameID:'2'}};const m={capture:b,index:1,events:[row('ocr.plan',1,{referenceFrameID:'1'},null,'new')]};const r=resolveReference(m,'regions',new Map(),buildReferenceIndex([a,b]),[a,b]);assert.equal(r.capture.capture,'old');assert.equal(r.actual,true)});
+test('scroll reference remains actual baseline rather than adjacent capture',()=>{const cs=[1,2,3].map(i=>({...capture,capture:'c'+i,fields:{...capture.fields,frameID:String(i)}}));const r=resolveReference({capture:cs[2],index:2,events:[row('scroll',1,{referenceFrameID:'1',referenceCapture:'outside-recording'})]},'scroll',new Map(),buildReferenceIndex(cs),cs);assert.equal(r.capture.capture,'c1');assert.equal(r.actual,true)});
+test('missing baseline gets honestly labelled previous capture',()=>{const a={...capture,capture:'a',fields:{frameID:'1'}},b={...capture,capture:'b',fields:{frameID:'2'}};const r=resolveReference({capture:b,index:1,events:[row('comparison',1,{referenceFrameID:'999'})]},'comparison',new Map(),buildReferenceIndex([a,b]),[a,b]);assert.equal(r.capture.capture,'a');assert.equal(r.actual,false);assert.ok(r.missing.includes('999'))});
+test('references never cross capture stream',()=>{const a={...capture,fields:{frameID:'1',stream:'a'}},b={...capture,fields:{frameID:'2',stream:'b'}};assert.equal(resolveReference({capture:b,index:1,events:[]},'original',new Map(),buildReferenceIndex([a,b]),[a,b]).capture,null)});
+test('unchanged exclusion retains actual refinement work',()=>{assert.equal(isUnchanged({method:'none',reason:'unchanged'}),true);assert.equal(isUnchanged({method:'full',reason:'unchanged'}),false)});
 console.log(checks+' report model checks passed');
