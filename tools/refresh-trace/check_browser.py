@@ -13,6 +13,7 @@ checks=[]
 def check(name,expression):
  assert evaluate(expression),name
  checks.append(name)
+check('unchanged control stays outside collapsed filters','!document.getElementById("hideUnchanged").closest("details")')
 check('unchanged hidden by default','document.getElementById("hideUnchanged").checked&&filtered.every(m=>!isUnchanged(m))')
 if not evaluate('document.getElementById("filterPanel").open'):command('click','--selector','#filterPanel summary')
 command('click','--selector','#resetFilters')
@@ -63,6 +64,10 @@ check('scroll has three labelled corresponding points on both sides','document.q
 command('select','--selector','#referenceMode','--value','previous')
 check('previous selection shows immediate capture instead of older baseline','document.getElementById("referenceText").textContent.includes("직전 캡처 #10")&&document.querySelectorAll("#referenceOverlay [data-pair]").length===0')
 command('select','--selector','#referenceMode','--value','baseline')
+check('copy context identifies exact local file and current selected view','(()=>{const c=JSON.parse(currentContext().slice(currentContext().indexOf("{")));return c.report.endsWith("/ui-review/index.html")&&c.eventsFile.endsWith("/ui-review/events.jsonl")&&c.selection.captureKey==="c11"&&c.selection.taskID==="t11"&&c.view.id==="scroll"&&c.view.referenceFrameID==="8"&&c.view.comparison==="실제 비교 기준"&&c.summary.engine==="vision"})()')
+command('click','--selector','#copyContext')
+check('clipboard success acknowledged','document.getElementById("copyStatus").textContent.startsWith("복사됨")')
+check('blocked clipboard exposes selected manual copy text','(async()=>{const clip=navigator.clipboard,old=clip?.writeText,exec=document.execCommand;try{if(clip)clip.writeText=async()=>{throw Error("test denial")};document.execCommand=()=>false;await copyCurrentContext();return !document.getElementById("copyFallback").hidden&&document.getElementById("copyFallback").open&&document.getElementById("contextText").value.includes("c11")&&document.getElementById("copyStatus").textContent.includes("자동 복사 실패")}finally{if(clip)clip.writeText=old;document.execCommand=exec}})()')
 check('scroll displacement shown on corresponding point positions','Math.abs(Number(document.querySelector("#overlay [data-pair] circle").getAttribute("cy"))-Number(document.querySelector("#referenceOverlay [data-pair] circle").getAttribute("cy"))+40)<.01')
 command('click','--selector','#methodLegend button:first-of-type')
 check('legend shows excluded items and active state','document.querySelectorAll("#methodLegend button.excluded").length===3&&document.querySelector("#methodLegend button:first-of-type").getAttribute("aria-pressed")==="true"')

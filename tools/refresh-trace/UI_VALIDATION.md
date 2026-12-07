@@ -39,3 +39,11 @@
 - 최신 패키징 로그: `/tmp/trace-reference-mode-package.log`.
 
 - 최종 선택기는 실제 비교 기준이 없을 때 직전 캡처를 자동으로 대신 표시하지 않는다. 직전 캡처 모드에서는 필터와 무관하게 바로 앞 수신 캡처를 표시한다. 스크롤 기준이 다르면 대응점은 생략한다. ‘32×24 감지’로 변화 감지 방식을 명시했다.
+
+## AI 질문용 화면 정보 복사
+
+- 탐색 줄의 복사 버튼으로 실제 클립보드 성공 응답을 확인했다. 보고서·events.jsonl 경로, captureKey·frameID·taskID·event sequence, 선택 보기·실제 기준/직전 캡처 선택과 이미지 경로, 엔진·시간·필터·배율·스크롤 위치를 보존한다.
+- 클립보드 API와 기존 복사 방식이 모두 실패하는 조건을 주입해 직접 복사할 선택된 텍스트가 펼쳐지는 것도 확인했다. 복사 실패를 성공으로 표시하지 않는다.
+- ‘변경 없음 숨김’이 details 밖에 존재하고 필터를 접어도 표시되는지 확인했다.
+- 브라우저 회귀 검사 31건 통과: `/tmp/trace-clipboard-browser.json`. 기록기 XCTest 15건 통과: `/tmp/trace-clipboard-tests.log`. 제품 수집·OCR 스케줄링 변경은 없다.
+- 개발 앱 패키징 로그: `/tmp/trace-clipboard-package.log`.
