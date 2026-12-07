@@ -32,7 +32,7 @@ enum AXScrollPreview {
         let width = Int(size.width), height = Int(size.height)
         let dy = deltaY.rounded()
         guard width >= 64, height >= 64, width * height <= 3_000_000,
-              dy.isFinite, abs(dy) >= 4, abs(dy) < size.height / 2, snapshot.status == .complete,
+              dy.isFinite, abs(dy) >= 2, abs(dy) < size.height / 2, snapshot.status == .complete,
               let surface = snapshot.documentSurfaces.only, surface.dialogBoxes.isEmpty,
               !snapshot.imageRegions.contains(where: { $0.status == "selected" }) else { return nil }
         let body = Set(surface.bodyNodes)

@@ -42,12 +42,22 @@ final class OCRScrollEstimateTests: XCTestCase {
 #if DEBUG
 extension OCRScrollEstimateTests {
     func testNativePrecisionOnDocumentWithFixedChrome() throws {
-        for delta in [-73, 43, 180] {
+        for delta in [-73, -3, -2, 2, 3, 43, 180] {
             let before = try XCTUnwrap(FrameComparisonImage.make(OCRScrollFixture.image(offset: 240), frameID: 1, divisor: 1))
             let after = try XCTUnwrap(FrameComparisonImage.make(OCRScrollFixture.image(offset: 240-delta), frameID: 2, divisor: 1))
             let result = OCRScrollMatcher.estimate(previous: before, current: after, hint: nil)
             XCTAssertEqual(result?.deltaY, delta)
         }
+    }
+
+    func testSubthresholdAndLocalChangesAreRejected() throws {
+        let before = try XCTUnwrap(FrameComparisonImage.make(OCRScrollFixture.image(offset: 240), frameID: 1, divisor: 1))
+        for delta in [-1, 0, 1] {
+            let after = try XCTUnwrap(FrameComparisonImage.make(OCRScrollFixture.image(offset: 240-delta), frameID: 2, divisor: 1))
+            XCTAssertNil(OCRScrollMatcher.estimate(previous: before, current: after, hint: nil))
+        }
+        let changed = try XCTUnwrap(FrameComparisonImage.make(OCRScrollFixture.image(offset: 240, changed: true), frameID: 2, divisor: 1))
+        XCTAssertNil(OCRScrollMatcher.estimate(previous: before, current: changed, hint: nil))
     }
 
     func testAmbiguousRepeatedRowsAndHorizontalMovementAreRejected() throws {

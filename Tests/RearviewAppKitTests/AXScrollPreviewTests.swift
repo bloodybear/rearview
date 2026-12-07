@@ -46,7 +46,7 @@ final class AXScrollPreviewTests: XCTestCase {
         let artwork = AXRenderArtwork(background: previous, text: previous, debug: nil, items: [],
             fragments: [], clipRects: [line], diagnostics: [diagnostic], elapsed: 0)
         let region = AXScrollPreview.Region(viewport: CGRect(x: 0, y: 0, width: 96, height: 128))
-        for dy in [-16, 16] {
+        for dy in [-16, -2, 2, 16] {
             let preview = try XCTUnwrap(AXScrollPreview.make(size: CGSize(width: 96, height: 128),
                 deltaY: CGFloat(dy), artwork: artwork, snapshot: snapshot, previous: region, current: region))
             XCTAssertEqual(preview.diagnostics.first?.lineBoxes, [line.offsetBy(dx: 0, dy: CGFloat(dy))])
@@ -74,7 +74,9 @@ final class AXScrollPreviewTests: XCTestCase {
         let edgePreview = try XCTUnwrap(AXScrollPreview.make(size: CGSize(width: 96, height: 128), deltaY: 16,
             artwork: artwork, snapshot: snapshot, previous: leftOfPreview, current: leftOfPreview))
         XCTAssertEqual(edgePreview.clipRects.first?.maxX, bodyEdge)
-        XCTAssertNil(AXScrollPreview.make(size: CGSize(width: 96, height: 128), deltaY: 0, artwork: artwork, snapshot: snapshot, previous: region, current: region))
+        for dy in [-1, 0, 1] {
+            XCTAssertNil(AXScrollPreview.make(size: CGSize(width: 96, height: 128), deltaY: CGFloat(dy), artwork: artwork, snapshot: snapshot, previous: region, current: region))
+        }
     }
 }
 #endif

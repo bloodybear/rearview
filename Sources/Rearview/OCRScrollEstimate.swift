@@ -109,7 +109,7 @@ enum OCRScrollMatcher {
             if error < best { second = best; best = error; dy = delta }
             else { second = min(second, error) }
         }
-        guard abs(dy) >= 4, best <= 6, second - best >= 1, score(0) - best >= 4 else { return nil }
+        guard abs(dy) >= 2, best <= 6, second - best >= 1, score(0) - best >= 4 else { return nil }
         let supporters = points.filter { point in
             let y = point.y + dy
             return y > 0 && y < h && max(abs(point.value - Int(current.pixels[y*w+point.x])),
