@@ -5,7 +5,7 @@ import NotionAXCore
 /// AX handles, or nearby-box search. Evidence is taken from this capture.
 enum AXYomiMatching {
     struct Source { let node, line: Int; let text: String; let y: Double }
-    struct Match: Codable { let detection, node, line: Int; let dy: Double }
+    struct Match: Codable, Equatable { let detection, node, line: Int; let dy: Double }
     static func normalized(_ text: String) -> String { text.filter { !$0.isWhitespace } }
     static func matches(sources: [Source], lines: [(Int,YomiOCRResult.Line)], originY: Double) -> [Match] {
         let native=sources.map { ($0,normalized($0.text)) }
@@ -22,7 +22,8 @@ enum AXYomiMatching {
             return nil
         }
     }
-    static func displacement(_ matches: [Match]) -> Double? {
+    static func displacement(_ matches: [Match]) -> Double? { solution(matches)?.dy }
+    static func solution(_ matches: [Match]) -> (dy:Double,matches:[Match])? {
         var clusters: [[Match]] = []
         for p in matches {
             let c=matches.filter { abs($0.dy-p.dy)<=4 }
@@ -34,7 +35,7 @@ enum AXYomiMatching {
         let medians=clusters.map { median($0.map(\.dy)) }
         guard let lo=medians.min(),let hi=medians.max(),hi-lo<=4,
               let best=clusters.max(by:{$0.count<$1.count}) else {return nil}
-        return median(best.map(\.dy))
+        return (median(best.map(\.dy)),best)
     }
 
 }
@@ -45,6 +46,7 @@ final class AXYomiAlignment: @unchecked Sendable {
         var reason: String
         var dy: Double? = nil
         var selected = 0, matches: [AXYomiMatching.Match] = []
+        var inliers: [AXYomiMatching.Match] = []
         var wallMs = 0.0
         var fields: [String:String] { ["reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs)] }
     }
@@ -82,7 +84,8 @@ final class AXYomiAlignment: @unchecked Sendable {
         let start=CFAbsoluteTimeGetCurrent()
         let sources=snapshot.paragraphUnits.filter {body.paragraphIDs.contains($0.node)}.flatMap { p in p.lineRanges.enumerated().map { i,l in AXYomiMatching.Source(node:p.node,line:i,text:l.text,y:l.box.y) } }
         r.matches=AXYomiMatching.matches(sources:sources,lines:prepared.lines,originY:selection.minY)
-        r.dy=AXYomiMatching.displacement(r.matches)
+        let solution=AXYomiMatching.solution(r.matches)
+        r.dy=solution?.dy; r.inliers=solution?.matches ?? []
         do {
             if let dy=r.dy {r.snapshot=try AXYomiGeometry.applying(dy,body:body,to:snapshot);r.reason="matched"}
             else {r.reason="insufficient_or_conflicting_evidence"}

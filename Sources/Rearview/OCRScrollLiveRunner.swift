@@ -67,14 +67,15 @@ import AppKit
                 ("fast",[240,300,360,420,480,540,600,660,720,780],false,false),
                 ("repeated",[240,260,280,300,320,340,360,380,400,420],true,false),
                 ("fixed-edit",[240,260,280,300,320,340,360,380,400,420],false,true)]
-            for (name,offsets,repeated,changed) in cases {
+            let smoke = CommandLine.arguments.contains("--refresh-trace-smoke")
+            for (name,offsets,repeated,changed) in cases where !smoke || name == "small-reverse" {
                 // Render outside the timed capture/processing phase.
                 let images = offsets.enumerated().map { index, offset in
                     OCRScrollFixture.image(offset: offset,repeated: repeated,changed: changed && index >= 4)
                 }
                 for provider in OCRProvider.allCases {
                     provider.save()
-                    for enabled in [false,true] {
+                    for enabled in (smoke ? [true] : [false,true]) {
                         defaults.set(enabled,forKey: OCRScrollPreference.key)
                         let capture = Capture(), output = Output()
                         let coordinator = SessionCoordinator(broker: Translator(),capture: capture,targetResolver: Resolver(),

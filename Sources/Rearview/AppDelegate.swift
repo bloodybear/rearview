@@ -41,7 +41,7 @@ enum ScreenCapturePermissionConfirmation {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let shortcutLogger = Logger(subsystem: "io.github.bloodybear.rearview", category: "shortcuts")
     private let permissionClient: ScreenCapturePermissionClient
     private let defaults: UserDefaults
@@ -131,6 +131,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        RefreshTrace.shared.onChange = { [weak self] in
+            self?.rebuildStatusMenu()
+            let trace = RefreshTrace.shared
+            if !trace.isRecording, !trace.isFinishing, let error = trace.lastError {
+                let alert = NSAlert(); alert.messageText = "갱신 추적 자료 일부를 저장하지 못했습니다"
+                alert.informativeText = error + "\n보존된 자료와 누락 이유를 보고서에서 확인하세요."
+                alert.runModal()
+            }
+        }
+        RefreshTrace.shared.recover()
+#endif
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.recheckAccessibilityPermission() }
         }
@@ -355,6 +367,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = makeStatusMenu()
     }
 
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    @objc private func toggleRefreshTrace() {
+        let trace = RefreshTrace.shared
+        if trace.isRecording { trace.stop(); return }
+        guard !trace.isFinishing, coordinator.hasActiveRefreshTraceSession else { return }
+        let alert = NSAlert(); alert.messageText = "갱신 추적 시작"
+        alert.informativeText = "화면·원문·번역문을 최대 30초간 로컬에 저장합니다. 저장 위치: " + RefreshTrace.defaultRoot.path
+        alert.addButton(withTitle:"기록 시작"); alert.addButton(withTitle:"취소")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do { try trace.start(settings:coordinator.refreshTraceSettings()); coordinator.seedRefreshTrace() }
+        catch { let errorAlert = NSAlert(error:error); errorAlert.runModal() }
+    }
+    @objc private func openRefreshTrace() { RefreshTrace.shared.open() }
+    @objc private func revealRefreshTrace() { RefreshTrace.shared.reveal() }
+#endif
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        if menuItem.action == #selector(toggleRefreshTrace) {
+            let trace = RefreshTrace.shared
+            return !trace.isFinishing && (trace.isRecording || coordinator.hasActiveRefreshTraceSession)
+        }
+        if menuItem.action == #selector(revealRefreshTrace) { return RefreshTrace.shared.lastDirectory != nil }
+        if menuItem.action == #selector(openRefreshTrace) {
+            let trace = RefreshTrace.shared
+            return trace.lastDirectory != nil && !trace.isRecording && !trace.isFinishing
+        }
+#endif
+        return menuItem.isEnabled
+    }
     @objc private func exportDiagnostics() { coordinator.exportDiagnostics() }
 
     private func makeStatusMenu() -> NSMenu {
@@ -386,6 +427,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(withTitle: L10n.text("내장 벤치마크 실행 (60초)"), action: #selector(runBenchmark), keyEquivalent: "")
         ]
         setDebugMenuItemsVisible(DebugFeatures.load())
+#endif
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        let trace = RefreshTrace.shared
+        let traceItem = menu.addItem(withTitle: trace.isRecording ? "갱신 추적 종료 (기록 중)" : (trace.isFinishing ? "갱신 추적 보고서 생성 중…" : "갱신 추적 시작…"), action:#selector(toggleRefreshTrace), keyEquivalent:"")
+        traceItem.isEnabled = !trace.isFinishing && (trace.isRecording || coordinator.hasActiveRefreshTraceSession)
+        let reportItem = menu.addItem(withTitle: "마지막 갱신 추적 보고서 열기", action: #selector(openRefreshTrace), keyEquivalent: "")
+        reportItem.isEnabled = trace.lastDirectory != nil && !trace.isRecording && !trace.isFinishing
+        let folderItem=menu.addItem(withTitle:"갱신 추적 폴더 보기",action:#selector(revealRefreshTrace),keyEquivalent:"")
+        folderItem.isEnabled=trace.lastDirectory != nil
 #endif
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.text("진단 자료 내보내기…"), action: #selector(exportDiagnostics), keyEquivalent: "")

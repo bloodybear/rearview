@@ -128,9 +128,15 @@ package final class AXPartialReads {
     var nativeReads=0
     var nativeFailures=0
     var requiresFullRetry=false
+    private let tracing: Bool
+    private var traceNodes: [[String:Any]] = []
+    private var traceContainers: [[String:Any]] = []
+    private var traceElements: [Set<AXPartialReadStore.Object>] = []
+    private var traceNative: [AXPartialReadStore.Object:Int] = [:]
+    private var traceHits: [AXPartialReadStore.Object:Int] = [:]
 
-    init(previous: AXPartialReadStore?, scroll: AXScrollReuse? = nil) {
-        self.previous=previous; self.scroll=scroll
+    init(previous: AXPartialReadStore?, scroll: AXScrollReuse? = nil, tracing: Bool = false) {
+        self.previous=previous; self.scroll=scroll; self.tracing=tracing
     }
 
     func prepare(dirty: [CGRect]) throws {
@@ -142,6 +148,13 @@ package final class AXPartialReads {
             try (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.check()
             var footprint = boundary.footprint
             var dy: CGFloat = 0
+            var retained = false
+            defer {
+                if tracing {
+                    traceContainers.append(["index":traceContainers.count,"rect":[footprint.minX,footprint.minY,footprint.width,footprint.height],"kind":retained ? "reused":"invalidated","deltaY":dy])
+                    traceElements.append(boundary.elements)
+                }
+            }
             if let scroll, footprint.intersects(scroll.body) {
                 // Touching the viewport edge can mean AX has clipped a cell's
                 // frame there; do not mistake that truncated size for full geometry.
@@ -163,6 +176,7 @@ package final class AXPartialReads {
                 for element in boundary.elements { offsets[element] = dy }
             }
             retainedContainers += 1
+            retained = true
         }
         if !reusable.isEmpty { reason=scroll == nil ? "unchanged_containers" : "scroll_reuse" }
     }
@@ -203,6 +217,7 @@ package final class AXPartialReads {
         let key=AXPartialReadStore.Key(element:.init(value:element),name:name,argument:argument.map { .init(value:$0) })
         if cacheable, reusable.contains(key.element), let original=previous?.reads[key],
            let value = offsets[key.element].flatMap({ Self.moved(original,key:key,dy:$0) }) ?? (offsets[key.element] == nil ? original : nil) {
+            if tracing { traceHits[key.element,default:0] += 1 }
             hits += 1; lastReadWasCached=true
             // Call sites account a query before entering the native wrapper.
             let count=Thread.current.threadDictionary["rearview.ax.queryCount"] as? Int ?? 0
@@ -214,6 +229,7 @@ package final class AXPartialReads {
         if name == "AXURL", let old=previous?.reads[key], let new=result.1, !CFEqual(old,new) {
             reusable.removeAll(); reason="document_changed"
         }
+        if tracing { traceNative[key.element,default:0] += 1 }
         nativeReads += 1
         if result.0 != .success {
             nativeFailures += 1
@@ -222,11 +238,30 @@ package final class AXPartialReads {
         if cacheable, result.0 == .success, let value=result.1, output.reads.count<30000 { output.reads[key]=value }
         return result
     }
+    func observeNodes(rows:[[String:Any]],elements:[AXUIElement]) {
+        guard tracing else { return }
+        traceNodes = rows.compactMap { row in
+            guard let id=row["id"] as? Int,elements.indices.contains(id),let frame=row["frame"] as? [String:Double] else { return nil }
+            let key=AXPartialReadStore.Object(value:elements[id])
+            let native=traceNative[key] ?? 0, hits=traceHits[key] ?? 0
+            return ["node":id,"frame":frame,"nativeReads":native,"hits":hits]
+        }
+    }
     var diagnostics: [String:Any] {
-        ["strategy": hits>0 ? (scroll == nil ? "partial":"scroll"):"full", "reason":reason,
+        var result: [String:Any] = ["strategy": hits>0 ? (scroll == nil ? "partial":"scroll"):"full", "reason":reason,
          "movedContainers":movedContainers,"scrollDeltaY":scroll?.deltaY ?? 0,
          "reusedReads":hits,"nativeReads":nativeReads,"nativeFailures":nativeFailures,
          "checkedContainers":checkedContainers,"reusedContainers":retainedContainers,
          "cachedReads":output.reads.count,"reusedParagraphs":reusedParagraphs,"refreshedParagraphs":refreshedParagraphs]
+        if tracing {
+            result["traceNodes"] = traceNodes
+            result["traceContainers"] = traceContainers.enumerated().map { index, item in
+                var item=item
+                item["nativeReads"]=traceElements[index].reduce(0) { $0+(traceNative[$1] ?? 0) }
+                item["hits"]=traceElements[index].reduce(0) { $0+(traceHits[$1] ?? 0) }
+                return item
+            }
+        }
+        return result
     }
 }

@@ -6,6 +6,7 @@ public struct AXExtractionRequest: Sendable {
     public let diagnosticRequestID = UUID()
     /// Acknowledged native snapshot to reuse. Nil always requests a full collection.
     public var partialReference: UUID?
+    public var collectRefreshTrace = false
     public var changedRegions: [CGRect] = []
     /// Screen top-left points. Independent of preview and fresh-coordinate correction.
     public var scrollReuse: AXScrollReuse?
@@ -491,7 +492,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                     request.scrollCoordinateDisplacement == nil &&
                     (request.scrollReuse.map { $0.isValid && request.selectionRegion.contains($0.body) } ?? true) ? baseline.store : nil
             }
-            var reads=AXPartialReads(previous:baseline, scroll:request.scrollReuse)
+            var reads=AXPartialReads(previous:baseline, scroll:request.scrollReuse, tracing:request.collectRefreshTrace)
             func runCollection() throws -> AXExtractionSnapshot {
                 try AXCollector.collect(request, window: window, cancellation: cancellation, partialReads:reads,
                     prefetch: retain, scrollAnchors: rememberScrollAnchors, previousCoordinates: previousCoordinates,
@@ -505,12 +506,12 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 diagnostic.fields["partialFallback"]="collection_error"
                 diagnostic.fields["partialFallbackErrorDomain"]=(error as NSError).domain
                 diagnostic.fields["partialFallbackErrorCode"]=String((error as NSError).code)
-                reads=AXPartialReads(previous:nil)
+                reads=AXPartialReads(previous:nil, tracing:request.collectRefreshTrace)
                 snapshot=try runCollection()
             }
             if baseline != nil, reads.requiresFullRetry || snapshot.status != .complete {
                 diagnostic.fields["partialFallback"]="incomplete_or_invalid_reference"
-                reads=AXPartialReads(previous:nil)
+                reads=AXPartialReads(previous:nil, tracing:request.collectRefreshTrace)
                 snapshot=try runCollection()
             }
             if snapshot.status == .complete {

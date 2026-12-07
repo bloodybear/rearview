@@ -1,4 +1,11 @@
 import AppKit
+#if !LST_EXCLUDE_DEBUG_FEATURES
+if let index=CommandLine.arguments.firstIndex(of:"--render-refresh-trace"), CommandLine.arguments.count > index+1 {
+    do { try RefreshTrace.regenerate(URL(fileURLWithPath:CommandLine.arguments[index+1])); exit(0) }
+    catch { fputs("Refresh trace report: \(error)\n",stderr); exit(1) }
+}
+#endif
+
 import ScreenCaptureKit
 import ServiceManagement
 
@@ -35,6 +42,8 @@ if CommandLine.arguments.contains("--unregister-login-item") {
     Task { @MainActor in
         let status = await command()
 #if !LST_EXCLUDE_DEBUG_FEATURES
+        RefreshTrace.shared.stop(reason:"command_ended")
+        await RefreshTrace.shared.waitUntilFinished()
         if let i = CommandLine.arguments.firstIndex(of:"--command-status-file"), i+1 < CommandLine.arguments.count {
             do { try String(status).write(toFile:CommandLine.arguments[i+1],atomically:true,encoding:.utf8) }
             catch { fputs("Command status receipt failed: \(error)\n",stderr); exit(EXIT_FAILURE) }

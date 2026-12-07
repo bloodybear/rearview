@@ -876,6 +876,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             return ids.allSatisfy { elements.indices.contains($0) && partialReads.reusable.contains(.init(value:elements[$0])) }
         }.count
         partialReads.refreshedParagraphs=paragraphs.count-partialReads.reusedParagraphs
+        partialReads.observeNodes(rows:rows,elements:elements)
         metadata["partialCollection"]=partialReads.diagnostics
     }
     guard valid else { throw AXExtractionError.windowChanged }

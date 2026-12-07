@@ -10,6 +10,13 @@ final class AXYomiMatchingTests: XCTestCase {
         let conflicting=good+(3..<6).map { M(detection:$0,node:$0,line:0,dy:-190) }
         XCTAssertNil(AXYomiMatching.displacement(conflicting))
     }
+    func testTraceEvidenceUsesTheActualChosenClusterRatherThanDistanceFromMedian() {
+        let matches=[0.0,0,0,4,8].enumerated().map { AXYomiMatching.Match(detection:$0.offset,node:$0.offset,line:0,dy:$0.element) }
+        let solution=AXYomiMatching.solution(matches)
+        XCTAssertEqual(solution?.dy,0)
+        XCTAssertEqual(solution?.matches.count,5)
+        XCTAssertTrue(solution?.matches.contains(matches[4]) == true)
+    }
     func testMatchingDoesNotDependOnNearbyCoordinatesAndRejectsRepeatedSource() {
         typealias B=YomiOCRResult.Box;typealias P=YomiOCRResult.Point
         let box=B(Min:P(X:10,Y:20),Max:P(X:200,Y:36))

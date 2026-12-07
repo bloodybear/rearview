@@ -310,6 +310,21 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         try await super.tearDown()
     }
 
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    func testNormalSessionStartupDoesNotWaitForTraceFinalization() async throws {
+        let trace=RefreshTrace.shared,root=FileManager.default.temporaryDirectory.appendingPathComponent("TraceSession-\(UUID())")
+        defer { try? FileManager.default.removeItem(at:root) }
+        let (screen,selection)=try makeScreenAndSelection(),id=UUID()
+        try trace.start(root:root,settings:[:],limits:.init(drainSeconds:60))
+        trace.register(id:id,frame:1,session:UUID(),generation:1,task:1,source:makeImage(gray:255))
+        trace.event("ocr.request",id:id);trace.stop()
+        let coordinator=makeHeadlessCoordinator(capture:TestCaptureProvider())
+        try await coordinator.start(screen:screen,selection:selection)
+        XCTAssertTrue(trace.isFinishing,"Normal startup must not wait for the unrelated trace drain")
+        trace.event("processing.finished",id:id)
+        await trace.waitUntilFinished()
+    }
+#endif
     func testAXPartialAutomaticRefreshCommitsBaselineAndSettlesWithFullCollection() async throws {
         let context=try XCTUnwrap(CGContext(data:nil,width:320,height:240,bitsPerComponent:8,bytesPerRow:320,
             space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue))

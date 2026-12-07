@@ -13,6 +13,25 @@ final class AXPartialCollectionTests: XCTestCase {
             elements:[.init(value:a),.init(value:b)])]
         return store
     }
+    func testTraceReportsCacheReuseAndNativeMissWithoutExtraQueries() throws {
+        let reads=AXPartialReads(previous:store(),tracing:true)
+        try reads.prepare(dirty:[])
+        _=reads.read(a,name:"AXValue",argument:nil) { XCTFail("Must reuse");return (.failure,nil) }
+        _=reads.read(b,name:"AXValue",argument:nil) { (.success,"new" as CFString) }
+        let trace=reads.diagnostics["traceContainers"] as? [[String:Any]]
+        XCTAssertEqual(trace?.first?["kind"] as? String,"reused")
+        XCTAssertEqual(trace?.first?["hits"] as? Int,1)
+        XCTAssertEqual(trace?.first?["nativeReads"] as? Int,1)
+        XCTAssertEqual(reads.nativeReads,1)
+        XCTAssertNil(AXPartialReads(previous:store()).diagnostics["traceContainers"])
+    }
+    func testTraceReportsInvalidatedBox() throws {
+        let reads=AXPartialReads(previous:store(),tracing:true)
+        try reads.prepare(dirty:[box])
+        let trace=reads.diagnostics["traceContainers"] as? [[String:Any]]
+        XCTAssertEqual(trace?.first?["kind"] as? String,"invalidated")
+        XCTAssertEqual(trace?.first?["rect"] as? [CGFloat],[box.minX,box.minY,box.width,box.height])
+    }
     func testUnchangedContainerReusesWithoutBoundaryQueries() throws {
         let reads = AXPartialReads(previous: store())
         try reads.prepare(dirty: [CGRect(x:500,y:500,width:10,height:10)])

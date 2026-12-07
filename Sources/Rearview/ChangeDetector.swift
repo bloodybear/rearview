@@ -101,7 +101,7 @@ final class ChangeDetector: @unchecked Sendable {
 
     func reset() { previous = nil }
 
-    func analyze(_ image: CGImage) -> FrameChange {
+    func analyze(_ image: CGImage, observation: (([UInt8], [UInt8]?) -> Void)? = nil) -> FrameChange {
         var pixels = [UInt8](repeating: 0, count: columns * rows)
         guard let context = CGContext(
             data: &pixels, width: columns, height: rows, bitsPerComponent: 8,
@@ -116,6 +116,7 @@ final class ChangeDetector: @unchecked Sendable {
         context.interpolationQuality = .low
         context.draw(image, in: CGRect(x: 0, y: 0, width: columns, height: rows))
 
+        observation?(pixels, previous)
         var hash: UInt64 = 1469598103934665603
         for value in pixels { hash = (hash ^ UInt64(value)) &* 1099511628211 }
         guard let previous, previous.count == pixels.count else {

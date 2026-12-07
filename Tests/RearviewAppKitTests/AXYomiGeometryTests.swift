@@ -19,6 +19,24 @@ final class AXYomiGeometryTests: XCTestCase {
         return try AXExtractionSnapshot(nodes:rows,selected:[],paragraphs:[paragraph],metadata:["status":"complete",
             "documentSurfaces":[["node":0,"url":"page","bodyNodes":[2],"dialogBoxes":[]]]])
     }
+#if DEBUG && !LST_EXCLUDE_DEBUG_FEATURES
+    @MainActor func testTraceUsesCapturePixelsAndPreservesRawAXCoordinates() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("YomiTrace-\(UUID())")
+        defer { try? FileManager.default.removeItem(at:root) }
+        let source=try snapshot(),trace=RefreshTrace(),id=UUID()
+        let ctx=CGContext(data:nil,width:400,height:400,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0)!
+        let image=ctx.makeImage()!
+        try trace.start(root:root,settings:[:])
+        trace.register(id:id,frame:1,session:UUID(),generation:1,task:1,source:image)
+        trace.yomi(prepared:.init(result:.init(reason:"prepared")),result:.init(reason:"matched",dy:50),snapshot:source,selection:CGRect(x:0,y:0,width:200,height:200),image:image,id:id)
+        trace.event("processing.finished",id:id);trace.stop();await trace.waitUntilFinished()
+        let rows=try Data(contentsOf:root.appendingPathComponent("events.jsonl")).split(separator:10).map { try JSONDecoder().decode(RefreshTraceRow.self,from:Data($0)) }
+        let record=try XCTUnwrap(rows.first{$0.event=="yomi"})
+        XCTAssertEqual(record.boxes.first{$0.kind=="before"}?.rect,[20,80,120,40])
+        XCTAssertEqual(record.boxes.first{$0.kind=="after"}?.rect,[20,180,120,40])
+        XCTAssertEqual(source.paragraphUnits[0].lineRanges[0].box.y,40)
+    }
+#endif
     func testCollapsedStickyPortalDoesNotDisableBody() throws {
         XCTAssertNotNil(AXYomiBody(snapshot:try snapshot(emptyPortal:true)))
     }
