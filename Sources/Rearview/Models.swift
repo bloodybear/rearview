@@ -1427,7 +1427,7 @@ struct CapturePolicy: Equatable, Sendable {
     static let axSettleMillisecondsKey = "axSettleMilliseconds"
     static let defaultAXScrollMethod: AXScrollMethod = .pixel
     static let axScrollMethodKey = "axScrollMethod"
-    static let defaultAXSettleMilliseconds = 300
+    static let defaultAXSettleMilliseconds = 200
     static let axSettleMillisecondsRange = 0...2_000
     static let defaultTargetFPS = AppDefaults.captureTargetFPS
     static let defaultRealtimeOCRIntervalMilliseconds = AppDefaults.realtimeOCRIntervalMilliseconds

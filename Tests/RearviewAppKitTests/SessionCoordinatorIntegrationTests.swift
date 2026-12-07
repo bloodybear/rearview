@@ -326,6 +326,19 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 #endif
     func testAXPartialAutomaticRefreshCommitsBaselineAndSettlesWithFullCollection() async throws {
+        try await verifyAXPartialSettle(correction: .none)
+    }
+
+    func testAXYomiRunsForOrdinaryAndManualRefreshButNotStableRefresh() async throws {
+        try await verifyAXPartialSettle(correction: .yomi)
+    }
+
+    private func verifyAXPartialSettle(correction: AXCoordinateCorrection) async throws {
+        let defaults = UserDefaults.standard
+        let key = AXCoordinateCorrection.defaultsKey
+        let saved = defaults.object(forKey: key)
+        defer { if let saved { defaults.set(saved, forKey: key) } else { defaults.removeObject(forKey: key) } }
+        defaults.set(correction.rawValue, forKey: key)
         let context=try XCTUnwrap(CGContext(data:nil,width:320,height:240,bitsPerComponent:8,bytesPerRow:320,
             space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue))
         context.setFillColor(gray:40.0/255,alpha:1);context.fill(CGRect(x:0,y:0,width:320,height:240))
@@ -367,6 +380,14 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertFalse(requests[1].changedRegions.isEmpty)
         XCTAssertTrue(requests[1].changedRegions.allSatisfy { requests[1].selectionRegion.contains($0) })
         XCTAssertNil(requests[2].partialReference,"Stable refresh must not reuse native reads")
+        XCTAssertEqual(requests[0].trackGeometryObservations, correction == .yomi)
+        XCTAssertEqual(requests[1].trackGeometryObservations, correction == .yomi)
+        XCTAssertFalse(requests[2].trackGeometryObservations, "Stable refresh must not request Yomi timing observations")
+        XCTAssertNil(requests[2].scrollCoordinateDisplacement)
+        if correction == .yomi {
+            XCTAssertEqual(coordinator.diagnosticSnapshot().events.filter { $0.name == "ax.yomi_alignment" }.count, 2,
+                           "Only ordinary refreshes should prepare and complete Yomi correction")
+        }
         XCTAssertTrue(ocr.regions.isEmpty)
         let deadline=ContinuousClock.now + .seconds(1)
         while await ax.commits.count < 3, ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(10)) }
@@ -378,6 +399,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await fulfillment(of:[manual],timeout:2)
         let last=await ax.lastRequest
         XCTAssertNil(last?.partialReference,"Manual refresh must collect the whole tree")
+        XCTAssertEqual(last?.trackGeometryObservations, correction == .yomi)
+        if correction == .yomi {
+            XCTAssertEqual(coordinator.diagnosticSnapshot().events.filter { $0.name == "ax.yomi_alignment" }.count, 3)
+        }
     }
 
     func testAXScrollReuseFollowsCommittedFramesAndSettlesWithFullCollection() async throws {
@@ -1003,7 +1028,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         try await coordinator.start(screen: screen, selection: selection, captureTarget: .application(
             CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier, bundleIdentifier: "notion.id",
                                name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
-        await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 100))
+        await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 100, axSettleMilliseconds: 300))
         coordinator.setRefreshMode(.automatic)
         coordinator.setPaused(false)
         let first = expectation(description: "initial result")

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {performance} from 'node:perf_hooks';
 const source=readFileSync(new URL('../../Sources/Rearview/RefreshTraceReport.swift',import.meta.url),'utf8');
 const code=source.split('// MODEL BEGIN')[1].split('\n').slice(1).join('\n').split('// MODEL END')[0];
-const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason})');
+const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason,timelineMarkers}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason,timelineMarkers})');
 let checks=0;
 function test(name,fn){fn();checks++;console.log('✓ '+name)}
 const row=(event,time=0,fields={},task='t',capture='c')=>({event,time,fields,task,capture,boxes:[],values:{}});
@@ -37,4 +37,18 @@ test('missing baseline is not replaced by an unrelated capture',()=>{const a={..
 test('references never cross capture stream',()=>{const a={...capture,fields:{frameID:'1',stream:'a'}},b={...capture,fields:{frameID:'2',stream:'b'}};assert.equal(resolveReference({capture:b,index:1,events:[]},'original',new Map(),buildReferenceIndex([a,b]),[a,b]).capture,null)});
 test('unchanged exclusion retains actual refinement work',()=>{assert.equal(isUnchanged({method:'none',reason:'unchanged'}),true);assert.equal(isUnchanged({method:'full',reason:'unchanged'}),false)});
 test('view selects its own reference without cross-stage fallback',()=>{const cs=[1,2,3].map(i=>({...capture,capture:'c'+i,fields:{frameID:String(i)}}));const m={capture:cs[2],index:2,previousDraw:row('display.drawn',0,{},null,'c1'),events:[row('change.analyzed',0,{referenceCapture:'c2'}),row('comparison',0,{referenceCapture:'outside-recording',referenceFrameID:'999'}),row('ax.plan',0,{referenceCapture:'c1'})]};const keys=new Map(cs.map(c=>[c.capture,c]));const get=layer=>resolveReference(m,layer,keys,buildReferenceIndex(cs),cs);assert.equal(get('original').capture.capture,'c2');assert.equal(get('grid').capture.capture,'c2');assert.equal(get('comparison').capture,null);assert.equal(get('regions').capture.capture,'c1');assert.equal(get('result').capture.capture,'c1');assert.equal(get('result').title,'직전 표시');assert.equal(get('yomi').capture.capture,'c3');assert.equal(get('scroll').capture,null)});
+test('settle and unchanged markers coexist without changing method or outcome',()=>{
+ const es=[capture,row('change.analyzed',0,{kind:'unchanged'},null),row('capture.skipped',.01,{reason:'unchanged'},null),row('ax.settle.started',.02,{},null),...task('full').slice(1)];
+ const m=summary(es);assert.equal(m.method,'full');assert.equal(m.status,'completed');const marks=timelineMarkers(m);assert.equal(marks.settled,true);assert.equal(marks.unchanged,true);assert.equal(marks.label,'안=');
+});
+test('unchanged is distinct from unexecuted and unknown',()=>{
+ const idle=summary([capture,row('change.analyzed',0,{kind:'unchanged'},null),row('capture.skipped',.1,{reason:'unchanged'},null)]);assert.equal(timelineMarkers(idle).label,'=');assert.equal(idle.method,'none');
+ assert.equal(timelineMarkers(summary([capture,row('capture.replaced',.1,{},null)])).label,'');
+ assert.equal(timelineMarkers(summary(task('full'))).label,'');
+});
+test('settle marker belongs only to the first task started after settle',()=>{
+ const es=[...task('full'),row('ax.settle.started',.5,{},null),row('task.started',.6,{},'settle'),row('ax.actual',.7,{strategy:'full'},'settle'),row('task.ended',.8,{outcome:'completed'},'settle'),row('task.started',.9,{},'later')];
+ const m=summary(es);assert.equal(timelineMarkers(m,m.attempts.find(t=>t.id==='t')).settled,false);assert.equal(timelineMarkers(m,m.attempts.find(t=>t.id==='settle')).settled,true);assert.equal(timelineMarkers(m,m.attempts.find(t=>t.id==='later')).settled,false);
+ const ready=summary([...task('full'),row('ax.settle.ready',.5,{},null)]);assert.equal(timelineMarkers(ready).settled,false);
+});
 console.log(checks+' report model checks passed');

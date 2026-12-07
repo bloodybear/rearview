@@ -500,7 +500,7 @@ struct SettingsAndShortcutTests {
             #expect(high.targetFPS == 30)
             #expect(high.realtimeOCRIntervalMilliseconds == 2_000)
             #expect(high.axRefreshIntervalMilliseconds == 2_000)
-            #expect(CapturePolicy.load(from: defaults).axSettleInterval == .milliseconds(300))
+            #expect(CapturePolicy.load(from: defaults).axSettleInterval == .milliseconds(200))
             #expect(CapturePolicy.load(from: defaults).axScrollMethod == .pixel)
             #expect(CapturePolicy().axScrollMethod == .pixel)
             defaults.set("unknown", forKey: CapturePolicy.axScrollMethodKey)

@@ -305,7 +305,15 @@ final class RefreshTraceStore: @unchecked Sendable {
         guard isRecording || isFinishing else { return }
         let sx=CGFloat(image.width)/selection.width,sy=CGFloat(image.height)/selection.height
         if let id { asset("yomi-recognition.json",id:id,document:.init(prepared.lines.map(\.1),estimatedBytes:prepared.lines.count*2048)) }
-        var boxes:[RefreshTraceBox]=[]
+        var boxes=result.recognizedRegions.map { RefreshTraceBox($0,kind:"actual",label:"Yomi recognition · \(result.recognitionStrategy)") }
+        if result.reusedLines > 0 {
+            for (_,line) in prepared.lines {
+                let rect=AXYomiRecognition.rect(line.Box,scale:Double(image.width)/selection.width)
+                if !result.recognizedRegions.contains(where:{$0.intersects(rect)}) {
+                    boxes.append(RefreshTraceBox(rect,kind:"reused",label:"Yomi cached line"))
+                }
+            }
+        }
         let matches=Dictionary(grouping:result.matches,by:{$0.detection})
         for (index,line) in prepared.lines {
             for word in line.Words {

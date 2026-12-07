@@ -49,16 +49,27 @@ final class AXYomiAlignment: @unchecked Sendable {
         var inliers: [AXYomiMatching.Match] = []
         var wallMs = 0.0
         var correctionMs = 0.0
+        var recognitionStrategy = "full"
+        var recognitionFallback = ""
+        var recognizedRegions: [CGRect] = []
+        var reusedLines = 0
+        var recognitionCalls = 0
+        var recognitionReference: UInt64?
         var corrections: [AXYomiTemporalCorrection.Record] = []
-        var fields: [String:String] { ["reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs),"correctionMs":String(correctionMs),"individualCoordinates":String(corrections.count)] }
+        var fields: [String:String] { ["recognitionStrategy":recognitionStrategy,"recognitionReferenceFrameID":recognitionReference.map(String.init) ?? "","newLines":String(selected-reusedLines),"recognitionFallback":recognitionFallback,"reusedLines":String(reusedLines),"recognitionCalls":String(recognitionCalls),"recognitionArea":String(recognizedRegions.reduce(0){$0+$1.width*$1.height}),"reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs),"correctionMs":String(correctionMs),"individualCoordinates":String(corrections.count)] }
     }
     struct Prepared: @unchecked Sendable {
         var result: Result
         var lines: [(Int,YomiOCRResult.Line)] = []
+        var recognition: AXYomiRecognition.Output?
     }
     // A separate instance avoids waiting behind supplemental image OCR work.
-    private let ocr: YomiOCR
-    init(ocr: YomiOCR = YomiOCR()) { self.ocr = ocr }
+    private let recognition: AXYomiRecognition
+    init(ocr: YomiOCR = YomiOCR()) {
+        recognition=AXYomiRecognition { image,scale in try await ocr.recognize(image,scale:scale).lines ?? [] }
+    }
+    func clearRecognition() {recognition.clear()}
+    func commitRecognition(_ prepared: Prepared) {if let output=prepared.recognition {recognition.commit(output)}}
     /// Capture edges are independently rounded to pixels, so their size may
     /// differ from logical size * scale by up to one pixel on either axis.
     /// Keep the capture engine's scale rather than inferring it from that size.
@@ -69,7 +80,7 @@ final class AXYomiAlignment: @unchecked Sendable {
               abs(Double(pixels.height)-Double(selection.height)*captureScale) <= 1.000001 else { return nil }
         return captureScale
     }
-    func prepare(image: CGImage, selection: CGRect, captureScale: Double) async -> Prepared {
+    func prepare(image: CGImage, selection: CGRect, captureScale: Double, reuseKey: String? = nil, frameID: UInt64 = 0, plan: AXYomiRecognition.Plan? = nil) async -> Prepared {
         let start = CFAbsoluteTimeGetCurrent()
         guard selection.width > 0, selection.height > 0 else { return Prepared(result: Result(reason:"invalid_selection")) }
         guard let scale = Self.recognitionScale(pixels:CGSize(width:image.width,height:image.height),
@@ -77,16 +88,20 @@ final class AXYomiAlignment: @unchecked Sendable {
             return Prepared(result:Result(reason:"scale_mismatch"))
         }
         do {
-            let value = try await ocr.recognize(image, scale:scale)
-            let lines = value.lines ?? []
-            var result = Result(reason:"prepared")
-            result.selected = lines.count
-            result.wallMs = (CFAbsoluteTimeGetCurrent()-start)*1000
-            return Prepared(result:result,lines:Array(lines.enumerated()))
-        } catch {
-            return Prepared(result:Result(reason:Task.isCancelled ? "cancelled" : "ocr_unavailable"))
-        }
+            let output=try await recognition.prepare(image:image,scale:scale,key:reuseKey.map {"\($0):\(selection)"},frame:frameID,plan:plan)
+            var result=Result(reason:"prepared")
+            result.selected=output.lines.count
+            result.recognitionStrategy=output.strategy
+            result.recognitionFallback=output.fallback
+            result.recognizedRegions=output.regions
+            result.reusedLines=output.reused
+            result.recognitionCalls=output.calls
+            result.recognitionReference=output.reference
+            result.wallMs=(CFAbsoluteTimeGetCurrent()-start)*1000
+            return Prepared(result:result,lines:Array(output.lines.enumerated()),recognition:output)
+        } catch {return Prepared(result:Result(reason:Task.isCancelled ? "cancelled":"ocr_unavailable"))}
     }
+
     func complete(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect) async -> Result {
         await Task.detached(priority:.userInitiated) { self.finish(prepared,snapshot:snapshot,selection:selection) }.value
     }

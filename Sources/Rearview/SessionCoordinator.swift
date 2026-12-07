@@ -710,6 +710,7 @@ final class SessionCoordinator {
 
     private func invalidateScrollWork(cancelCorrection: Bool) {
         scrollOptionsRevision += 1
+        yomiAlignment.clearRecognition()
         if cancelCorrection, scrollCorrectionTaskSequence == ocrTaskSequence {
             ocrTask?.cancel()
         }
@@ -820,7 +821,9 @@ final class SessionCoordinator {
 #if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.taskStarted(diagnosticID)
 #endif
-            let correction = AXCoordinateCorrection.load()
+            // Stable full collection uses native AX geometry; do not run Yomi OCR
+            // or apply motion correction after the screen has settled.
+            let correction: AXCoordinateCorrection = settled ? .none : .load()
             let correctionRevision = self.scrollOptionsRevision
             defer {
                 yomiPreparation?.cancel()
@@ -874,6 +877,7 @@ final class SessionCoordinator {
                 }
                 var comparison: FrameComparisonImage?
                 var scrollImage: FrameComparisonImage?
+                var yomiPlan: AXYomiRecognition.Plan?
                 if self.axPartialUpdatesEnabled {
                     let baseline=self.axPartialBaseline
                     let compatible = origin == .automatic && !settled && baseline?.key == partialKey &&
@@ -886,6 +890,7 @@ final class SessionCoordinator {
 #endif
                     comparison=difference.current
                     var dirty=eligible ? difference.regions : nil
+                    var yomiScroll: OCRScrollPlan?
                     if AXScrollPreference.enabled(), collectionRequest.scrollCoordinateDisplacement == nil {
                         let broad=(difference.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width*$1.height } > CGFloat(frame.image.width*frame.image.height)*0.25
                         let motion=await self.comparisonWorker.scroll(frame.image,frameID:frame.id,
@@ -894,6 +899,7 @@ final class SessionCoordinator {
                             attempt:compatible && (!eligible || broad))
                         scrollImage=motion.current
                         if let plan=motion.plan {
+                            yomiScroll=plan
                             let selection=collectionRequest.selectionRegion
                             let sx=selection.width/CGFloat(frame.image.width),sy=selection.height/CGFloat(frame.image.height)
                             collectionRequest.scrollReuse=AXScrollReuse(deltaY:CGFloat(plan.geometry.deltaY)*sy,
@@ -909,6 +915,7 @@ final class SessionCoordinator {
                         self.diagnostics.event("ax.scroll.comparison",frame:diagnosticID,[
                             "accepted":"false","reason":"coordinate_correction"])
                     }
+                    if compatible, let baseline { yomiPlan = .init(reference:baseline.image.frameID,dirty:dirty,scroll:yomiScroll) }
                     if compatible, let dirty, !dirty.isEmpty, let baseline {
                         collectionRequest.partialReference=baseline.requestID
                         let region=collectionRequest.selectionRegion
@@ -958,7 +965,7 @@ final class SessionCoordinator {
                 self.diagnostics.event("ax.requested",frame:diagnosticID)
                 if correction == .yomi {
                     let worker = self.yomiAlignment
-                    yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion,captureScale:frame.captureScale) }
+                    yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion,captureScale:frame.captureScale,reuseKey:"\(activeGeneration):\(correctionRevision):\(partialKey)",frameID:frame.id,plan:yomiPlan) }
                 }
                 let result = try await self.ax.collect(request)
                 if request.partialReference != nil,
@@ -988,6 +995,7 @@ final class SessionCoordinator {
                     self.diagnostics.event("ax.yomi_alignment",frame:diagnosticID,yomiResult?.fields ?? [:])
                     guard !Task.isCancelled, self.generation == activeGeneration, self.contentRevision == activeRevision,
                           self.ocrTaskSequence == sequence, self.scrollOptionsRevision == correctionRevision else { return }
+                    self.yomiAlignment.commitRecognition(prepared)
                 }
                 let usedScrollCorrection = request.scrollCoordinateDisplacement != nil
                 if request.partialReference == nil, !usedScrollCorrection, result.status == .complete, self.axSettleEpoch == collectionEpoch,
@@ -1561,6 +1569,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        yomiAlignment.clearRecognition()
         axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
@@ -1685,6 +1694,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        yomiAlignment.clearRecognition()
         axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         direction.save()
@@ -1709,6 +1719,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        yomiAlignment.clearRecognition()
         axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil; latestAXTranslation = nil; latestAXRenderedFrame = nil
         TranslationTextProtection.save(enabled)
@@ -1871,6 +1882,7 @@ final class SessionCoordinator {
             contentRevision += 1
             ocrTask?.cancel(); ocrTask = nil; ocrTaskRevision = nil
             axPartialBaseline = nil
+            yomiAlignment.clearRecognition()
             axRefreshSchedule = OCRRefreshSchedule()
             cancelProcessingStatus()
         }
@@ -2291,6 +2303,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        yomiAlignment.clearRecognition()
         axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
@@ -2823,6 +2836,7 @@ final class SessionCoordinator {
         bodyRetention.reset()
         imageOCRProcessor.reset()
         axPartialBaseline = nil
+        yomiAlignment.clearRecognition()
         axRefreshSchedule = OCRRefreshSchedule()
         latestAXFrame = nil
         latestAXTranslation = nil; latestAXRenderedFrame = nil
