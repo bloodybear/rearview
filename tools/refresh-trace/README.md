@@ -20,7 +20,17 @@
 
 ## AI에 현재 화면 전달
 
-프레임 탐색 줄의 **AI 질문용 현재 화면 정보 복사**를 누르면 보고서·저널·데이터 파일 경로와 선택 캡처/작업 ID, 현재 보기·비교 모드/프레임/이미지 경로, 엔진·시간 요약·필터·배율·스크롤 위치를 클립보드에 넣는다. AI에 붙여넣고 해당 화면에 관한 질문을 이어갈 수 있다. frameID는 재사용될 수 있으므로 보고서 경로·captureKey·taskID·event sequence를 함께 보존한다. 원문·이미지 자체를 복사하거나 외부로 전송하지 않는다.
+프레임 탐색 줄의 **AI 질문용 현재 화면 정보 복사**는 보고서 경로·captureKey·taskID·현재 보기만 복사한다. 박스 숨김은 설정되어 있을 때만 포함한다. 요약·이벤트 목록·중복 파일 경로는 보고서에서 조회한다. frameID만으로 캡처를 식별하지 않는다. 이전 형식의 긴 복사 내용도 진단에 사용할 수 있다.
+
+갱신 추적 질문은 [전용 진단 스킬](../../.agents/skills/rearview-refresh-trace/SKILL.md)을 사용한다. 기본 조회는 다음과 같으며 출력 제한·페이지 이동·필드/배열 범위 지정으로 상세 조사를 이어갈 수 있다.
+
+```sh
+node tools/refresh-trace/inspect_trace.mjs /absolute/path/to/trace --capture capture-24
+node tools/refresh-trace/inspect_trace.mjs --help
+node tools/refresh-trace/test_inspector.mjs
+```
+
+보고서·저널은 읽기만 하며 원본을 변경하지 않는다. 조사 기록은 `.local/refresh-trace/investigations/`에 보존하고 후속 질문에서 재사용한다.
 
 브라우저가 클립보드 쓰기를 막으면 기존 복사 방식으로 시도하고, 실패하면 직접 복사할 수 있는 선택된 텍스트를 펼친다. 복사 성공 여부는 버튼 옆에 표시한다. **변경 없음 숨김** 체크는 접힌 필터 밖에 항상 보인다.
 
@@ -75,3 +85,11 @@ python3 notion-fixtures/tools/run_ax_prototype.py rich-r04 --collector rearview 
 ```
 
 [기존 검증 기록](VALIDATION.md) / [시각화 개선 검증](UI_VALIDATION.md)
+
+## 진단 스킬 검증 (2026-12-07)
+
+- Node 조회·복사 검증 15개, 기존 보고서 모델 검증 26개, `swift test --filter RefreshTraceTests` 15개 통과.
+- 스킬 형식 검증 통과. 검증기의 PyYAML은 임시 가상환경에 설치했으며 제품 의존성은 추가하지 않았다.
+- 실제 기록 D11899B3…에서 capture-25 최초 대기/대체와 capture-24 보정 중단을 확인했다. 조회 출력은 각각 2423 / 1045바이트였다. 두 캡처의 전체 원시 이벤트는 합계 367,070바이트다. 이는 출력량 비교이며 토큰 수·절감률 측정은 아니다.
+- 조사 메모를 저장·재열람하고 저널 크기/수정시간을 대조한 뒤 후속 질문의 Yomi 이벤트만 추가 조회했다. 이전 기록은 `scale_mismatch`였으며 수정 이후 제품 동작을 검증하는 자료로 해석하지 않았다.
+- 복사 성공·거절·수동 복사 경로는 실제 제품 함수를 Node에서 실행해 검사했다. GUI 창이나 실제 클립보드를 사용하지 않았고 실제 브라우저 통합 검증을 수행했다고 주장하지 않는다.
