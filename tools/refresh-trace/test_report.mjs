@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {performance} from 'node:perf_hooks';
 const source=readFileSync(new URL('../../Sources/Rearview/RefreshTraceReport.swift',import.meta.url),'utf8');
 const code=source.split('// MODEL BEGIN')[1].split('\n').slice(1).join('\n').split('// MODEL END')[0];
-const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged})');
+const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason})');
 let checks=0;
 function test(name,fn){fn();checks++;console.log('✓ '+name)}
 const row=(event,time=0,fields={},task='t',capture='c')=>({event,time,fields,task,capture,boxes:[],values:{}});
@@ -19,6 +19,10 @@ test('cancel keeps method',()=>{const m=summary([capture,row('task.started'),row
 test('finished alone is not success or cancellation',()=>{assert.equal(summary([capture,row('task.started'),row('processing.finished',1)]).status,'unknown')});
 test('unchanged capture remains visible',()=>{const m=summary([capture,row('capture.skipped',.1,{reason:'unchanged'},null)]);assert.equal(m.status,'skipped');assert.equal(m.reason,'unchanged')});
 test('interval waiting without task',()=>{assert.equal(summary([capture,row('frame.queued',.1,{reason:'refresh_interval'},null)]).status,'waiting')});
+test('replaced capture keeps the reason it initially waited',()=>{const es=[capture,row('frame.queued',.01,{reason:'refresh_in_progress'},null),row('capture.replaced',.09,{replacementFrameID:'2'},null)];const m=summary(es);assert.equal(m.status,'skipped');assert.equal(m.method,'none');assert.equal(m.reason,'refresh_in_progress');assert.equal(m.followupReason,'replaced');assert.equal(summaryReason(m),'이전 갱신 진행 중 대기 → 최신 캡처로 대체');assert.equal(m.events.length,es.length);m.events.forEach((r,i)=>assert.equal(r,es[i]))});
+test('first wait cause wins when later wait conditions change',()=>{const m=summary([capture,row('frame.queued',.01,{reason:'refresh_interval'},null),row('frame.queued',.02,{reason:'refresh_in_progress'},null),row('capture.replaced',.09,{},null)]);assert.equal(m.reason,'refresh_interval');assert.equal(summaryReason(m),'갱신간격 대기 → 최신 캡처로 대체')});
+test('replacement without recorded waiting does not invent a cause',()=>{const m=summary([capture,row('capture.replaced',.09,{},null)]);assert.equal(m.reason,'replaced');assert.equal(summaryReason(m),'최신 캡처로 대체')});
+test('direct skip and unfinished wait retain their existing classifications',()=>{const skipped=summary([capture,row('capture.skipped',.01,{reason:'paused'},null)]),waiting=summary([capture,row('frame.queued',.01,{reason:'refresh_in_progress'},null)]);assert.equal(summaryReason(skipped),'일시정지');assert.equal(skipped.status,'skipped');assert.equal(summaryReason(waiting),'이전 갱신 진행 중 대기');assert.equal(waiting.status,'waiting')});
 test('wait overlap counted once',()=>{assert.ok(Math.abs(unionDuration([[0,.2],[.1,.3],[.5,.6]])-400)<.001)});
 test('open wait is not zero',()=>{const m=summary([capture,row('wait.started',.1,{waitID:'w'},null)]);assert.equal(m.wait,null);assert.equal(m.waitIncomplete,true)});
 test('preview is not final result',()=>{const m=summary([capture,row('task.started'),row('ax.scroll_preview'),row('display.drawn',.2,{windowVisible:'true',axScrollPreview:'true'})]);assert.equal(m.first,null);assert.equal(m.method,'none')});
