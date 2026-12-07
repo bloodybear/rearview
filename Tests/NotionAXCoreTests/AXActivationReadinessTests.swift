@@ -70,4 +70,25 @@ final class AXActivationReadinessTests: XCTestCase {
         }
     }
 
+    func testUnverifiedControlNameDoesNotMakeDocumentIncompleteOrRetry() {
+        for role in ["AXButton", "AXPopUpButton", "AXRadioButton"] {
+            let candidate: [String:Any] = ["text":"コメント", "source":role+".AXTitle / native frame",
+                "lineRangeStatus":"no_static_text_descendants", "lineSourceNodes":[Int](),
+                "lineRanges":[[String:Any]]()]
+            XCTAssertFalse(AXActivationReadiness.hasIncompleteText(candidate))
+            XCTAssertEqual(AXActivationReadiness.reasons(paragraphs:[candidate],truncated:false),[])
+            // Real text failures remain incomplete, even on a control.
+            var actualText = candidate
+            actualText["lineSourceNodes"] = [12]
+            XCTAssertTrue(AXActivationReadiness.hasIncompleteText(actualText))
+            actualText = candidate
+            actualText["lineRangeStatus"] = "marker_bounds_unavailable"
+            XCTAssertTrue(AXActivationReadiness.hasIncompleteText(actualText))
+            XCTAssertEqual(AXActivationReadiness.reasons(paragraphs:[actualText],truncated:false),["marker_bounds_unavailable"])
+        }
+        XCTAssertTrue(AXActivationReadiness.hasIncompleteText([
+            "lineRangeStatus":"no_static_text_descendants", "source":"AXStaticText.AXValue / native frame",
+            "lineSourceNodes":[Int](), "lineRanges":[[String:Any]]()]))
+    }
+
 }

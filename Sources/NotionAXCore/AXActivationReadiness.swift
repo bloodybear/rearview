@@ -26,6 +26,22 @@ package enum AXActivationReadiness {
         !rows.contains { ["AXWebArea", "AXSheet", "AXDialog", "AXMenu"].contains($0["role"] as? String ?? "") ||
             ["AXDialog", "AXSystemDialog"].contains($0["subrole"] as? String ?? "") }
     }
+    /// A control's accessible name may describe an icon rather than visible glyphs.
+    /// Keep the candidate and its failure diagnostics, without treating absent
+    /// text descendants as failed document text collection. No extra AX reads.
+    static func isUnverifiedControlTitle(_ paragraph: [String:Any]) -> Bool {
+        guard paragraph["lineRangeStatus"] as? String == "no_static_text_descendants",
+              let nodes = paragraph["lineSourceNodes"] as? [Int], nodes.isEmpty,
+              let lines = paragraph["lineRanges"] as? [[String:Any]], lines.isEmpty,
+              let source = paragraph["source"] as? String else { return false }
+        return ["AXButton", "AXPopUpButton", "AXRadioButton"].contains {
+            source == $0 + ".AXTitle / native frame"
+        }
+    }
+    static func hasIncompleteText(_ paragraph: [String:Any]) -> Bool {
+        paragraph["lineRangeStatus"] as? String != "complete_unverified" &&
+            !isUnverifiedControlTitle(paragraph)
+    }
     static let missingStatuses: Set<String> = [
         "leaf_span_unavailable", "native_source_read_failed", "native_source_empty",
         "leaf_endpoint_unavailable", "marker_range_unavailable", "marker_line_start_unavailable",
@@ -36,6 +52,7 @@ package enum AXActivationReadiness {
         guard !truncated else { return [] }
         var reasons = Set<String>()
         for paragraph in paragraphs {
+            if isUnverifiedControlTitle(paragraph) { continue }
             let parts = paragraph["inlineContent"] as? [[String:Any]]
             let units = parts?.filter { $0["kind"] as? String == "text" } ?? [paragraph]
             for unit in units {

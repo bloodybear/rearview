@@ -843,7 +843,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     let codePartial = paragraphs.contains { ($0["codeSegments"] as? [[String:Any]])?.contains(where: { $0["status"] as? String == "partial" }) == true }
     let missingDocumentTree = !truncated && AXActivationReadiness.documentTreeMissing(rows:rows)
     let readinessReasons = AXActivationReadiness.reasons(paragraphs:paragraphs,truncated:truncated) + (missingDocumentTree ? ["document_webarea_unavailable"] : [])
-    let partial = missingDocumentTree || codePartial || truncated || paragraphs.contains { ($0["lineRangeStatus"] as? String ?? "unavailable") != "complete_unverified" }
+    let partial = missingDocumentTree || codePartial || truncated || paragraphs.contains { AXActivationReadiness.hasIncompleteText($0) }
     enterAXStage("image_regions")
     let imageRegions = imageViewer.map { [$0.region(in: captureViewport)] } ?? ImageRegionBuilder.build(rows:rows,selection:request.selectionRegion,
         viewport:{ id in
