@@ -1,7 +1,9 @@
 ---
 name: rearview-diagnostics
-description: Analyze Rearview AX or OCR diagnostic ZIPs or extracted folders to explain missing translations, capture or refresh failures, and rendering problems.
+description: Analyze Rearview AX/OCR diagnostic exports (ZIPs or extracted folders). When the question includes copied refresh trace screen context headed "Rearview 갱신 추적 · 현재 보고 있는 내용", use rearview-refresh-trace instead.
 ---
+
+Routing: questions accompanied by copied refresh trace screen context (`Rearview 갱신 추적 · 현재 보고 있는 내용`, with report path and selected capture/task) belong to `rearview-refresh-trace`, including legacy verbose copies. Otherwise use this skill for existing AX/OCR diagnostic exports. ZIP packaging and symptoms are not routing criteria.
 
 This skill is maintained with the Rearview repository and depends on its diagnostic tools. Run commands from the repository root containing this `.agents/skills/rearview-diagnostics` directory.
 
