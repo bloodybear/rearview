@@ -57,12 +57,23 @@ final class AXYomiAlignment: @unchecked Sendable {
         var lines: [(Int,YomiOCRResult.Line)] = []
     }
     // A separate instance avoids waiting behind supplemental image OCR work.
-    private let ocr = YomiOCR()
-    func prepare(image: CGImage, selection: CGRect) async -> Prepared {
+    private let ocr: YomiOCR
+    init(ocr: YomiOCR = YomiOCR()) { self.ocr = ocr }
+    /// Capture edges are independently rounded to pixels, so their size may
+    /// differ from logical size * scale by up to one pixel on either axis.
+    /// Keep the capture engine's scale rather than inferring it from that size.
+    static func recognitionScale(pixels: CGSize, selection: CGSize, captureScale: Double) -> Double? {
+        guard [pixels.width,pixels.height,selection.width,selection.height].allSatisfy({ $0.isFinite && $0 > 0 }),
+              captureScale.isFinite, captureScale >= 1,
+              abs(Double(pixels.width)-Double(selection.width)*captureScale) <= 1.000001,
+              abs(Double(pixels.height)-Double(selection.height)*captureScale) <= 1.000001 else { return nil }
+        return captureScale
+    }
+    func prepare(image: CGImage, selection: CGRect, captureScale: Double) async -> Prepared {
         let start = CFAbsoluteTimeGetCurrent()
         guard selection.width > 0, selection.height > 0 else { return Prepared(result: Result(reason:"invalid_selection")) }
-        let scale = Double(image.width) / selection.width
-        guard scale >= 1, abs(Double(image.height)/selection.height-scale) < 0.02 else {
+        guard let scale = Self.recognitionScale(pixels:CGSize(width:image.width,height:image.height),
+            selection:selection.size,captureScale:captureScale) else {
             return Prepared(result:Result(reason:"scale_mismatch"))
         }
         do {

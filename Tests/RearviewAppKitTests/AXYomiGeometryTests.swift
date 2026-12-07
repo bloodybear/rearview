@@ -37,6 +37,33 @@ final class AXYomiGeometryTests: XCTestCase {
         XCTAssertEqual(source.paragraphUnits[0].lineRanges[0].box.y,40)
     }
 #endif
+    func testTablesAndCellsRemainEligibleForEvidenceBasedCorrection() throws {
+        let initial=try snapshot()
+        for classes in [["notion-simple-table"],["notion-table-view-cell"],["notion-collection-view"]] {
+            var rows=try JSONSerialization.jsonObject(with:initial.nodes) as! [[String:Any]]
+            rows[2]["role"]="AXCell";rows[2]["domClasses"]=classes
+            let source=try AXExtractionSnapshot(nodes:JSONSerialization.data(withJSONObject:rows),selected:initial.selected,paragraphs:initial.paragraphs,metadata:initial.metadata)
+            let body=try XCTUnwrap(AXYomiBody(snapshot:source))
+            XCTAssertTrue(body.paragraphIDs.contains(2))
+            let corrected=try AXYomiGeometry.applying(12,body:body,to:source)
+            XCTAssertEqual(corrected.paragraphUnits[0].lineRanges[0].box.y,52)
+            XCTAssertEqual(source.paragraphUnits[0].lineRanges[0].box.y,40)
+        }
+    }
+    func testFixedSurfacesAndIndependentVerticalScrollersRemainExcluded() throws {
+        let initial=try snapshot()
+        var rows=try JSONSerialization.jsonObject(with:initial.nodes) as! [[String:Any]]
+        rows[2]["domClasses"]=["notion-selectable","notion-topbar"]
+        let fixed=try AXExtractionSnapshot(nodes:JSONSerialization.data(withJSONObject:rows),selected:initial.selected,paragraphs:initial.paragraphs,metadata:initial.metadata)
+        XCTAssertNil(AXYomiBody(snapshot:fixed))
+        rows[2]["domClasses"]=["notion-selectable"]
+        rows[3]["domClasses"]=["notion-scroller","vertical"]
+        var paragraphs=try JSONSerialization.jsonObject(with:initial.paragraphs) as! [String:Any]
+        var units=paragraphs["units"] as! [[String:Any]]
+        var nested=units[0];nested["node"]=3;units.append(nested);paragraphs["units"]=units
+        let source=try AXExtractionSnapshot(nodes:JSONSerialization.data(withJSONObject:rows),selected:initial.selected,paragraphs:JSONSerialization.data(withJSONObject:paragraphs),metadata:initial.metadata)
+        XCTAssertEqual(AXYomiBody(snapshot:source)?.paragraphIDs,Set([2]))
+    }
     func testCollapsedStickyPortalDoesNotDisableBody() throws {
         XCTAssertNotNil(AXYomiBody(snapshot:try snapshot(emptyPortal:true)))
     }

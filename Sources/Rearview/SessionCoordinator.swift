@@ -1087,7 +1087,7 @@ final class SessionCoordinator {
                 self.diagnostics.event("ax.requested",frame:diagnosticID)
                 if correction == .yomi {
                     let worker = self.yomiAlignment
-                    yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion) }
+                    yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion,captureScale:frame.captureScale) }
                 }
                 let result = try await self.ax.collect(request)
                 if request.partialReference != nil,

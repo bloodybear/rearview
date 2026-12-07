@@ -47,13 +47,7 @@ struct AXYomiBody {
         }
         let eligible = snapshot.paragraphUnits.filter { paragraph in
             let ancestry = chain(paragraph.node)
-            guard ancestry.contains(where:bodyNodes.contains), !ancestry.contains(where:fixed.contains) else { return false }
-            return !ancestry.contains { id in
-                let c = classes(id)
-                return nodes[id]?["role"] as? String == "AXCell" || c.contains(where: {
-                    $0.hasPrefix("notion-collection") || $0.hasPrefix("notion-table") || $0.hasPrefix("notion-simple-table")
-                })
-            }
+            return ancestry.contains(where:bodyNodes.contains) && !ancestry.contains(where:fixed.contains)
         }
         // The outer body scroller must be unambiguous; independent nested
         // scrollers are omitted rather than inheriting another region's shift.
