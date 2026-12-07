@@ -25,6 +25,14 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(result['slowestFrames'][0]['processingToFinalDrawMs'],500)
         self.assertEqual(result['incompleteReasons'],{'marker_bounds_unavailable':2})
         self.assertEqual(result['droppedRecords'],5)
+    def test_final_draw_without_removed_preview_field(self):
+        events=[self.event('processing.start',1,{'mode':'ax'}),
+                self.event('processing.phase',1.4,{'phase':'completed'}),
+                self.event('display.drawn',1.5)]
+        result=module.performance_summary(dict(schemaVersion=1,records=events))
+        self.assertEqual(result['slowestFrames'][0]['processingToFinalDrawMs'],500)
+        self.assertTrue(result['slowestFrames'][0]['finalDrawObserved'])
+
     def test_no_displayed_frame_can_have_no_events_file(self):
         files={'manifest.json':json.dumps(dict(schemaVersion=1,frames=[]))}
         result,_=module.inspect(files.__getitem__,set(files))

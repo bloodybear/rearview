@@ -224,7 +224,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let ocrIntervalField = NSTextField()
     private let ocrIntervalStepper = NSStepper()
     private let axCoordinateCorrectionPopup = NSPopUpButton()
-    private let axScrollPreviewSwitch = NSSwitch()
     private let axScrollMethodPopup = NSPopUpButton()
     private let axSettleField = NSTextField()
     private let axSettleStepper = NSStepper()
@@ -356,7 +355,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
         extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
         mirrorFollowSize.state = MirrorFollowsSelectionSize.load() ? .on : .off
-        axScrollPreviewSwitch.state = UserDefaults.standard.bool(forKey: AppDefaults.axScrollPreviewKey) ? .on : .off
         axCoordinateCorrectionPopup.removeAllItems()
         axCoordinateCorrectionPopup.addItems(withTitles: AXCoordinateCorrection.allCases.map(\.title))
         axCoordinateCorrectionPopup.selectItem(at: AXCoordinateCorrection.allCases.firstIndex(of: .load()) ?? 0)
@@ -570,7 +568,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let captureSection = makeSection(title: L10n.text("캡처"), rows: [
             makePreferenceRow(title: L10n.text("화면 캡처 속도"), description: L10n.text("화면 변화를 확인할 초당 프레임 수입니다. 설정 범위는 1–30fps입니다."), control: makeNumberControl(field: captureFPSField, stepper: captureFPSStepper, unit: "fps")),
             makePreferenceRow(title: L10n.text("타겟 앱 창 추적"), description: L10n.text("대상 창이 이동하거나 크기가 바뀌면 선택 영역도 창의 네 변과 같은 간격을 유지합니다."), control: targetApplicationTracking),
-            makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("디버그 박스 사용 중 스크롤 미리보기 기록은 이 폴더의 Scroll Previews에 저장합니다."), control: makeImageSaveDirectoryControl()),
+            makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("이미지를 저장할 폴더를 선택합니다."), control: makeImageSaveDirectoryControl()),
             makePreferenceRow(title: L10n.text("이미지 파일명 규칙"), description: L10n.text("{yyyy}, {MM}, {dd}, {HH}, {mm}, {ss}, {counter} 토큰을 사용할 수 있습니다."), control: imageSaveFilenameField),
         ])
         scrollAXSwitch.state = UserDefaults.standard.bool(forKey: AXScrollPreference.key) ? .on : .off
@@ -589,9 +587,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let updateSection = makeSection(title: L10n.text("갱신"), rows: [
             makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("변경된 영역의 AX 정보를 다시 수집하고 나머지는 재사용합니다."), control: partialAXSwitch),
             makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 수집합니다."), control: scrollAXSwitch),
-            makePreferenceRow(title: L10n.text("스크롤 미리보기"), description: L10n.text("정식 갱신 전에 본문 번역을 스크롤 위치로 옮겨 표시합니다."), control: axScrollPreviewSwitch),
             makePreferenceRow(title: L10n.text("AX 좌표 보정"), description: L10n.text("스크롤 이동량 또는 현재 화면의 Yomi OCR 결과로 AX 본문 좌표를 보정합니다."), control: axCoordinateCorrectionPopup),
-            makePreferenceRow(title: L10n.text("스크롤 이동량 계산"), description: L10n.text("스크롤 미리보기와 좌표 보정에 사용할 이동량 계산 방식을 선택합니다."), control: axScrollMethodPopup),
+            makePreferenceRow(title: L10n.text("스크롤 이동량 계산"), description: L10n.text("스크롤 좌표 보정에 사용할 이동량 계산 방식을 선택합니다."), control: axScrollMethodPopup),
             makePreferenceRow(title: L10n.text("AX 안정 갱신 간격"), description: L10n.text("화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다. 설정 범위는 0–2000ms입니다."), control: makeNumberControl(field: axSettleField, stepper: axSettleStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("전체 AX 최소 간격"), description: L10n.text("전체 AX 갱신의 최소 시작 간격입니다. 부분 갱신을 끄면 모든 자동 AX 갱신에 적용합니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: axIntervalField, stepper: axIntervalStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("부분 AX 최소 간격"), description: L10n.text("부분 AX 갱신의 최소 시작 간격입니다. 0ms: 추가 대기 없음. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialAXIntervalField, stepper: partialAXIntervalStepper, unit: "ms")),
@@ -932,8 +929,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateScrollMethodAvailability()
         axCoordinateCorrectionPopup.target = self
         axCoordinateCorrectionPopup.action = #selector(axScrollCoordinateCorrectionChanged)
-        axScrollPreviewSwitch.target = self
-        axScrollPreviewSwitch.action = #selector(axScrollPreviewChanged)
         targetApplicationTracking.target = self
         targetApplicationTracking.action = #selector(targetApplicationTrackingChanged)
         launchAtLogin.target = self
@@ -1665,14 +1660,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         onAXScrollOptionsChange?()
     }
 
-    @objc private func axScrollPreviewChanged() {
-        UserDefaults.standard.set(axScrollPreviewSwitch.state == .on, forKey: AppDefaults.axScrollPreviewKey)
-        updateScrollMethodAvailability()
-        onAXScrollOptionsChange?()
-    }
-
     private func updateScrollMethodAvailability() {
-        axScrollMethodPopup.isEnabled = axScrollPreviewSwitch.state == .on || AXCoordinateCorrection.load() == .scroll
+        axScrollMethodPopup.isEnabled = AXCoordinateCorrection.load() == .scroll
     }
 
     @objc private func targetApplicationTrackingChanged() {

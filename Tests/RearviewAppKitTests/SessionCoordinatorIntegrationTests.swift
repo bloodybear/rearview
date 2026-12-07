@@ -388,11 +388,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
     private func verifyAXScrollReuse(enabled:Bool) async throws {
         let defaults=UserDefaults.standard
-        let keys=[AXPartialPreference.key,AXScrollPreference.key,AXCoordinateCorrection.defaultsKey,AppDefaults.axScrollPreviewKey]
+        let keys=[AXPartialPreference.key,AXScrollPreference.key,AXCoordinateCorrection.defaultsKey,"axScrollPreviewEnabled"]
         let saved=keys.map { defaults.object(forKey:$0) }
         defer { for (key,value) in zip(keys,saved) { defaults.set(value,forKey:key) } }
         defaults.set(true,forKey:AXPartialPreference.key);defaults.set(enabled,forKey:AXScrollPreference.key)
-        defaults.set("none",forKey:AXCoordinateCorrection.defaultsKey);defaults.set(false,forKey:AppDefaults.axScrollPreviewKey)
+        defaults.set("none",forKey:AXCoordinateCorrection.defaultsKey);defaults.set(false,forKey:"axScrollPreviewEnabled")
         func image(_ shift:Int) throws -> CGImage {
             let context=try XCTUnwrap(CGContext(data:nil,width:320,height:480,bitsPerComponent:8,bytesPerRow:320,
                 space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0))
@@ -717,13 +717,13 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(output.frames.allSatisfy { $0.axArtwork == nil && $0.translatedItems.isEmpty })
     }
 
-    func testAXScrollFeaturesDefaultToDisabledForBothMethods() async throws {
+    func testRemovedPreviewPreferenceDoesNotEnableScrollWorkForEitherMethod() async throws {
         let defaults = UserDefaults.standard
-        let key = AppDefaults.axScrollPreviewKey
+        let key = "axScrollPreviewEnabled"
         let correctionKey = AppDefaults.axScrollCoordinateCorrectionKey
         let previous = defaults.object(forKey: key)
         let previousCorrection = defaults.object(forKey: correctionKey)
-        defaults.removeObject(forKey: key)
+        defaults.set(true, forKey: key) // Obsolete preference must not enable work.
         defaults.removeObject(forKey: correctionKey)
         defer {
             defaults.set(previous, forKey: key)
@@ -763,7 +763,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     func testAXScrollCorrectionDisabledWhileReadingMotionUsesAnUncorrectedRequest() async throws {
         let defaults = UserDefaults.standard
-        let key = AppDefaults.axScrollPreviewKey
+        let key = "axScrollPreviewEnabled"
         let correctionKey = AppDefaults.axScrollCoordinateCorrectionKey
         let previous = defaults.object(forKey: key)
         let previousCorrection = defaults.object(forKey: correctionKey)
@@ -835,7 +835,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         let reuseSaved=reuseKeys.map { defaults.object(forKey:$0) }
         defaults.set(true,forKey:AXScrollPreference.key);defaults.set(true,forKey:AXPartialPreference.key)
         defer { for (key,value) in zip(reuseKeys,reuseSaved) { defaults.set(value,forKey:key) } }
-        let key = AppDefaults.axScrollPreviewKey
+        let key = "axScrollPreviewEnabled"
         let correctionKey = AppDefaults.axScrollCoordinateCorrectionKey
         let previous = defaults.object(forKey: key)
         let previousCorrection = defaults.object(forKey: correctionKey)

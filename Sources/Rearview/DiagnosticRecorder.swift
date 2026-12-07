@@ -191,7 +191,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     func submitted(_ frame:MirrorFrame, id:UUID?) {
         guard enabled,let id,matches(id) else { return }
         displayed=id
-        mark("display.submitted",id:id,["items":String(frame.translatedItems.count),"axScrollPreview":String(frame.isAXScrollPreview)])
+        mark("display.submitted",id:id,["items":String(frame.translatedItems.count)])
         let textBytes=frame.translatedItems.reduce(0) { $0+$1.translatedText.utf8.count*4+2048 }
         // Reuse the saved-image layer format for exact OCR geometry and presentation flags.
         let layer=AXImageOCRLayer(image:frame.image,pixelBox:CGRect(x:0,y:0,width:frame.image.width,height:frame.image.height),items:frame.translatedItems,debugItems:frame.ocrDebugItems,ocrProvider:frame.ocrProvider)

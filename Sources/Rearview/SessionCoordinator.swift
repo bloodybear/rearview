@@ -681,8 +681,8 @@ final class SessionCoordinator {
             selectionRegion:screenCaptureRect(for:selection,screenFrame:screen.frame,displayBounds:CGDisplayBounds(displayID)),
             collectParentTextDiagnostics:CommandLine.arguments.contains("--ax-collect-parent-values"), visibleFirst: visibleFirstAXCollection,
             pruneOffscreenBranches: pruneOffscreenAXBranches, prefetch: prefetchEnabled,
-            retainScrollAnchors: scrollPreviewEnabled || scrollCoordinateCorrectionEnabled,
-            readsScrollAnchorPositions: (scrollPreviewEnabled || scrollCoordinateCorrectionEnabled) && capturePolicy.axScrollMethod == .ax)
+            retainScrollAnchors: scrollCoordinateCorrectionEnabled,
+            readsScrollAnchorPositions: (scrollCoordinateCorrectionEnabled) && capturePolicy.axScrollMethod == .ax)
     }
 
     private func axPresentation(_ value: AXTranslatedFrame, artwork: AXRenderArtwork) -> MirrorFrame {
@@ -701,15 +701,6 @@ final class SessionCoordinator {
         return frame
     }
 
-    private var scrollPreviewEnabled: Bool {
-        guard UserDefaults.standard.bool(forKey: AppDefaults.axScrollPreviewKey) else { return false }
-        #if !LST_EXCLUDE_DEBUG_FEATURES
-        return !CommandLine.arguments.contains("--disable-ax-scroll-preview")
-        #else
-        return true
-        #endif
-    }
-
     private var scrollOptionsRevision = 0
     private var scrollCorrectionTaskSequence: UInt64?
 
@@ -719,7 +710,6 @@ final class SessionCoordinator {
 
     private func invalidateScrollWork(cancelCorrection: Bool) {
         scrollOptionsRevision += 1
-        cancelWaitingScrollPreview()
         if cancelCorrection, scrollCorrectionTaskSequence == ocrTaskSequence {
             ocrTask?.cancel()
         }
@@ -732,102 +722,34 @@ final class SessionCoordinator {
         return AXCoordinateCorrection.load() == .scroll
     }
 
-    private var scrollPreviewFrameID: UInt64?
-    private let scrollDebugSession = UUID().uuidString
-
-    private func scrollDebugExport(frameID: UInt64, whileWaiting: Bool) -> AXScrollDebugExport? {
-        guard usesAXExtraction, mirror?.axScrollDebugEnabled == true,
-              let directory = ImageSaveSettings.configuredDirectoryURL() else { return nil }
-        return AXScrollDebugExport(directory: directory.appendingPathComponent("Scroll Previews", isDirectory: true),
-                                  session: "\(scrollDebugSession)-\(generation)", frameID: frameID,
-                                  method: capturePolicy.axScrollMethod, whileWaiting: whileWaiting)
-    }
-
-    private var waitingScrollPreview: Task<Void, Never>?
-    private var waitingScrollPreviewID: UInt64?
-
-    private func cancelWaitingScrollPreview() {
-        waitingScrollPreview?.cancel()
-        waitingScrollPreview = nil
-        waitingScrollPreviewID = nil
-    }
-
-    private func previewWhileWaiting(_ frame: FrameEnvelope) {
-        let debug = scrollDebugExport(frameID: frame.id, whileWaiting: true)
-        guard usesAXExtraction else { return }
-        guard waitingScrollPreview == nil, ocrTask == nil else {
-            debug?.record(ocrTask != nil ? "refresh_in_progress" : "preview_in_progress")
-            return
-        }
-        guard scrollPreviewEnabled, mirror?.allowsAXScrollPreview == true else {
-            debug?.record(scrollPreviewEnabled ? "mirror_unavailable" : "preview_disabled")
-            return
-        }
-        guard let request = try? axRequest() else {
-            debug?.record("target_geometry_unavailable")
-            return
-        }
-        waitingScrollPreviewID = frame.id
-        waitingScrollPreview = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.waitingScrollPreviewID == frame.id {
-                    self.waitingScrollPreview = nil
-                    self.waitingScrollPreviewID = nil
-                }
-            }
-            guard let preview = await self.prepareAXScrollUpdate(frame, request: request,
-                                                               diagnosticID: nil, origin: .automatic, debug: debug) else { return }
-            await withTaskCancellationHandler {
-                await preview.value
-            } onCancel: {
-                preview.cancel()
-            }
-        }
-    }
-
-    private func prepareAXScrollUpdate(_ frame: FrameEnvelope, request: AXExtractionRequest,
+    private func prepareAXScrollCorrection(_ frame: FrameEnvelope, request: AXExtractionRequest,
                                     diagnosticID: UUID?, origin: MirrorStatusOrigin,
-                                    debug: AXScrollDebugExport? = nil,
-                                    onCoordinateProbe: ((UUID, CGFloat, Bool) -> Void)? = nil) async -> Task<Void, Never>? {
+                                    onCoordinateProbe: ((UUID, CGFloat, Bool) -> Void)? = nil) async {
         let preferenceRevision = scrollOptionsRevision
         let method = capturePolicy.axScrollMethod
-        let canPreview = scrollPreviewEnabled && mirrorUpdateStyle == .atomic && mirror?.allowsAXScrollPreview == true
         let canCorrect = onCoordinateProbe != nil && scrollCoordinateCorrectionEnabled
-        guard origin == .automatic, translatesAXParagraphs else { return nil }
-        if !canPreview {
-            debug?.record(mirrorUpdateStyle != .atomic ? "progressive_update" : "mirror_unavailable")
-        }
-        guard request.retainScrollAnchors, canPreview || canCorrect else { return nil }
+        guard origin == .automatic, translatesAXParagraphs else { return }
+        guard request.retainScrollAnchors, canCorrect else { return }
         guard let previous = latestAXTranslation, previous.retainedBody == nil,
               let sourceID = previous.frame.scrollAnchorRequestID,
               let rendered = latestAXRenderedFrame, rendered.frameID == previous.frame.frameID,
-              let artwork = rendered.axArtwork, frame.id > rendered.frameID,
+              rendered.axArtwork != nil, frame.id > rendered.frameID,
               frame.image.width == previous.frame.image.width, frame.image.height == previous.frame.image.height else {
-            if canPreview { debug?.record("reference_unavailable") }
-            return nil
-        }
-        let debugReference = debug.map { _ in
-            AXScrollDebugExport.Reference(frameID: rendered.frameID, source: previous.frame.image,
-                artwork: artwork, receivedAt: previous.frame.receivedAt, stable: previous.frame.scrollAlignmentReference)
+            return
         }
         let generation = generation, revision = contentRevision, sequence = ocrTaskSequence, epoch = stabilityEpoch
-        let started = ContinuousClock.now
         // Read these anchors before starting the regular collection on the same AX queue.
         let observedMotion = await ax.scrollMotion(from: sourceID, to: request)
         guard !Task.isCancelled, self.generation == generation, self.contentRevision == revision,
               self.ocrTaskSequence == sequence, self.stabilityEpoch == epoch,
               self.scrollOptionsRevision == preferenceRevision else {
-            if canPreview { debug?.record("superseded") }
-            return nil
+            return
         }
         guard let motion = observedMotion else {
-            if canPreview { debug?.record("scroll_geometry_unavailable") }
-            return nil
+            return
         }
         let size = CGSize(width: frame.image.width, height: frame.image.height)
-        let previousRegion = AXScrollPreview.Region(motion.previous, selection: request.selectionRegion, size: size)
-        let currentRegion = AXScrollPreview.Region(motion.current, selection: request.selectionRegion, size: size)
+        let currentRegion = AXScrollCorrectionRegion.Region(motion.current, selection: request.selectionRegion, size: size)
         let displacement: CGFloat?
         switch method {
         case .ax:
@@ -853,12 +775,10 @@ final class SessionCoordinator {
               self.ocrTaskSequence == sequence, self.stabilityEpoch == epoch,
               self.scrollOptionsRevision == preferenceRevision,
               self.capturePolicy.axScrollMethod == method else {
-            if canPreview { debug?.record("superseded") }
-            return nil
+            return
         }
         guard let displacement, displacement.isFinite, displacement != 0 else {
-            debug?.record(displacement == nil ? "displacement_unresolved" : "no_vertical_displacement")
-            return nil
+            return
         }
         let stableReference = previous.frame.scrollAlignmentReference
         if canCorrect, stableReference || previous.frame.appliesScrollCoordinateCorrection {
@@ -879,56 +799,10 @@ final class SessionCoordinator {
                  "method": method.rawValue, "displacement": String(Double(displacement))])
         }
         #endif
-        guard canPreview else { return nil }
-        let deltaY = -displacement * size.height / request.selectionRegion.height
-        return Task { [weak self] in
-            let worker = Task.detached(priority: .userInitiated) {
-                AXScrollPreview.make(size: size, deltaY: deltaY, artwork: artwork, snapshot: previous.frame.snapshot,
-                                     previous: previousRegion, current: currentRegion)
-            }
-            let result = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: { worker.cancel() }
-            guard let self, !Task.isCancelled, self.generation == generation, self.contentRevision == revision,
-                  self.ocrTaskSequence == sequence, self.stabilityEpoch == epoch,
-                  self.scrollOptionsRevision == preferenceRevision,
-                  self.latestAXRenderedFrame?.frameID == rendered.frameID,
-                  self.capturePolicy.axScrollMethod == method, self.scrollPreviewEnabled,
-                  self.mirror?.allowsAXScrollPreview == true else {
-                debug?.record("superseded", shift: deltaY.rounded())
-                return
-            }
-            guard let result else {
-                debug?.record("no_reusable_artwork", shift: deltaY.rounded())
-                return
-            }
-            var preview = MirrorFrame(image: frame.image, translatedItems: [], frameID: frame.id)
-            preview.axArtwork = result
-            preview.isAXScrollPreview = true
-            preview.axScrollDebugExport = debug
-            preview.axScrollDebugReference = debugReference
-            preview.axScrollDebugReceivedAt = frame.receivedAt
-            preview.axScrollPreviewShift = deltaY.rounded()
-            debug?.record("submitted", shift: deltaY.rounded(), reference: debugReference, currentReceivedAt: frame.receivedAt)
-            self.scrollPreviewFrameID = frame.id
-            let previewID = diagnosticID
-                ?? self.diagnostics.find(frameID: frame.id, generation: generation, revision: revision)
-                ?? self.beginDiagnosticFrame(frame, task: sequence)
-            self.diagnostics.recordReference(frameID: previous.frame.frameID, to: previewID)
-            self.diagnostics.event("ax.scroll_preview", frame: previewID, [
-                "frameID": String(frame.id), "whileWaiting": String(onCoordinateProbe == nil),
-                "body": String(describing: currentRegion.viewport),
-                "destination": String(describing: result.clipRects.reduce(CGRect.null) { $0.union($1) }),
-                "shift": String(Double(deltaY)), "method": method == .ax ? "ax_position" : "pixel", "parts": String(result.diagnostics.count),
-                "referenceFrameID": String(previous.frame.frameID),
-                "elapsed": String(describing: started.duration(to: .now))
-            ])
-            self.display(preview)
-        }
+        return
     }
 
     private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
-        cancelWaitingScrollPreview()
         cancelPrefetch()
         let activeGeneration = generation, activeRevision = contentRevision
         ocrTaskSequence &+= 1
@@ -942,7 +816,6 @@ final class SessionCoordinator {
         showProcessingStatus(.recognizing, frameID:frame.id, origin:origin)
         ocrTask = Task { [weak self] in
             guard let self else { return }
-            var preview: Task<Void, Never>?
             var yomiPreparation: Task<AXYomiAlignment.Prepared,Never>?
 #if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.taskStarted(diagnosticID)
@@ -951,7 +824,6 @@ final class SessionCoordinator {
             let correctionRevision = self.scrollOptionsRevision
             defer {
                 yomiPreparation?.cancel()
-                preview?.cancel()
 #if !LST_EXCLUDE_DEBUG_FEATURES
                 RefreshTrace.shared.taskEnded(diagnosticID, cancelled:Task.isCancelled,
                     superseded:self.generation != activeGeneration || self.contentRevision != activeRevision || self.ocrTaskSequence != sequence)
@@ -985,11 +857,10 @@ final class SessionCoordinator {
                 var collectionRequest = try self.axRequest()
                 diagnosticRequestID=collectionRequest.diagnosticRequestID
                 collectionRequest.trackScrollCoordinates = self.scrollCoordinateCorrectionEnabled
-                if !settled, self.scrollPreviewEnabled || self.scrollCoordinateCorrectionEnabled {
+                if !settled, self.scrollCoordinateCorrectionEnabled {
                     let preferenceRevision = self.scrollOptionsRevision
                     var coordinateProbe: (UUID, CGFloat, Bool)?
-                    preview = await self.prepareAXScrollUpdate(frame, request: collectionRequest, diagnosticID: diagnosticID, origin: origin,
-                                                            debug: self.scrollDebugExport(frameID: frame.id, whileWaiting: false)) { coordinateProbe = ($0, $1, $2) }
+                    await self.prepareAXScrollCorrection(frame, request: collectionRequest, diagnosticID: diagnosticID, origin: origin) { coordinateProbe = ($0, $1, $2) }
                     if self.scrollOptionsRevision != preferenceRevision {
                         collectionRequest = try self.axRequest()
                         diagnosticRequestID = collectionRequest.diagnosticRequestID
@@ -1308,9 +1179,6 @@ final class SessionCoordinator {
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                 self.axPartialBaseline=nil
                 if let axError=error as? AXExtractionError, [.windowMappingFailed,.windowChanged,.targetTerminated].contains(axError) { self.bodyRetention.reset() }
-                if self.scrollPreviewFrameID != nil, let previous = self.latestAXRenderedFrame {
-                    self.display(previous)
-                }
                 self.reportFailure(error, stage: .ax, userInitiated: origin == .userAction, frameID: frame.id)
                 self.onAXExtractionError?(error)
             }
@@ -2376,7 +2244,6 @@ final class SessionCoordinator {
             startupTiming?.firstResultAt = DispatchTime.now().uptimeNanoseconds
             diagnostics.event("session.firstResult")
         }
-        if !original.isAXScrollPreview { scrollPreviewFrameID = nil }
         var frame=original
         let id=diagnostics.find(frameID:frame.frameID,generation:generation,revision:contentRevision)
         if let id { frame.diagnosticContext=DiagnosticFrameContext(diagnostics,id:id) }
@@ -3080,7 +2947,6 @@ final class SessionCoordinator {
 
     private func clearAXSettle(reason: String = #function) {
         if axSettleEpoch != nil { diagnostics.event("ax.settle.cleared", ["reason": reason]) }
-        cancelWaitingScrollPreview()
         axSettleEpoch = nil
         axSettleTask?.cancel()
         axSettleTask = nil
@@ -3220,13 +3086,11 @@ final class SessionCoordinator {
             guard lastRealtimeOCR.duration(to: now) >= automaticRefreshInterval else {
                 diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":"refresh_interval"])
                 storePendingAutomaticFrame(frame)
-                previewWhileWaiting(frame)
                 return
             }
             guard ocrTask == nil else {
                 diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":"refresh_in_progress"])
                 storePendingAutomaticFrame(frame)
-                scrollDebugExport(frameID: frame.id, whileWaiting: true)?.record("refresh_in_progress")
                 PerformanceProfiler.shared.increment("ocr.realtimeSkippedInFlight")
                 return
             }
@@ -3242,11 +3106,7 @@ final class SessionCoordinator {
             // The visual change is already the detector baseline. Keep the newest
             // equivalent frame until the OCR interval and in-flight task allow it.
             storePendingAutomaticFrame(frame)
-            if !processPendingAutomaticFrameIfPossible(),
-               lastMotion.duration(to: now) < capturePolicy.axSettleInterval,
-               scrollPreviewFrameID == nil {
-                previewWhileWaiting(frame)
-            }
+            _ = processPendingAutomaticFrameIfPossible()
             return
         }
 

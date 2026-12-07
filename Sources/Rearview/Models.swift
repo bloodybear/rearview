@@ -153,7 +153,6 @@ enum AppDefaults {
     static let realtimeOCRIntervalMilliseconds = 500
     static let axRefreshIntervalMilliseconds = 250
     static let axScrollCoordinateCorrectionKey = "axScrollCoordinateCorrectionEnabled"
-    static let axScrollPreviewKey = "axScrollPreviewEnabled"
     static let mirrorUpdateStyle: MirrorUpdateStyle = .atomic
 
     // OCR Execution
@@ -256,7 +255,7 @@ enum AppSettings {
         "toolbarShortcut.alwaysOnTop.label", "toolbarShortcut.alwaysOnTop.enabled",
         "toolbarShortcut.pause.keyCode", "toolbarShortcut.pause.modifiers",
         "toolbarShortcut.pause.label", "toolbarShortcut.pause.enabled",
-        AppDefaults.axScrollPreviewKey, AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.defaultsKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, CapturePolicy.axScrollMethodKey,
+        AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.defaultsKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, CapturePolicy.axScrollMethodKey,
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
@@ -1819,11 +1818,6 @@ func makeMirrorItems(
 
 struct MirrorFrame {
     var ocrProvider: OCRProvider = .vision
-    var isAXScrollPreview = false
-    var axScrollDebugExport: AXScrollDebugExport?
-    var axScrollDebugReference: AXScrollDebugExport.Reference?
-    var axScrollDebugReceivedAt: UInt64?
-    var axScrollPreviewShift: CGFloat?
     var diagnosticContext: DiagnosticFrameContext? = nil
     var axArtwork: AXRenderArtwork? = nil
     var imageOCRLayers: [AXImageOCRLayer] = []

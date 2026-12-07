@@ -97,7 +97,7 @@ def performance_summary(document):
     for frame, events in frames.items():
         start = next((r for r in events if r["name"] == "processing.start"),None)
         completed = next((r for r in events if r["name"] == "processing.phase" and r.get("fields",{}).get("phase")=="completed"),None)
-        drawn = next((r for r in events if completed and r["name"]=="display.drawn" and r["uptime"]>=completed["uptime"] and r.get("fields",{}).get("axScrollPreview") == "false"),None)
+        drawn = next((r for r in events if completed and r["name"]=="display.drawn" and r["uptime"]>=completed["uptime"] and r.get("fields",{}).get("axScrollPreview") != "true"),None)
         number = start.get("fields",{}).get("processingFrameID") if start else None
         capture = capture_times.get(number)
         mode = start.get("fields",{}).get("mode") if start else None
