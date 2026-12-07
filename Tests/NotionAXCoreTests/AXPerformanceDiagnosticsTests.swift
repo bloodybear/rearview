@@ -3,6 +3,43 @@ import ApplicationServices
 @testable import NotionAXCore
 
 final class AXPerformanceDiagnosticsTests:XCTestCase {
+    func testMetadataReplacementPreservesSnapshotPayload() throws {
+        let source = try AXExtractionSnapshot(nodes: [], selected: [], paragraphs: [], metadata: ["status": "failed"])
+        let updated = try source.replacingMetadata(["status": "failed", "imageViewerActive": true, "prefetchCandidateCount": 7, "custom": "preserved"])
+        XCTAssertEqual(source.nodes, updated.nodes)
+        XCTAssertEqual(source.selected, updated.selected)
+        XCTAssertEqual(source.paragraphs, updated.paragraphs)
+        XCTAssertEqual(source.observations.count, updated.observations.count)
+        XCTAssertEqual(source.paragraphUnits.count, updated.paragraphUnits.count)
+        XCTAssertTrue(updated.imageViewerActive)
+        XCTAssertEqual(updated.prefetchCandidateCount, 7)
+        XCTAssertEqual(updated.status, source.status)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: updated.metadata) as? [String: Any])
+        XCTAssertEqual(fields["custom"] as? String, "preserved")
+    }
+
+    func testMetadataReplacementBenchmark() throws {
+        let rows = (0..<1000).map { ["id": $0, "title": "sample"] as [String:Any] }
+        let source = try AXExtractionSnapshot(nodes:[],selected:rows,paragraphs:[],metadata:["status":"failed"])
+        var old:[Double]=[], updated:[Double]=[]
+        for index in 0..<24 {
+            for fast in (index % 2 == 0 ? [false,true] : [true,false]) {
+                let start = ProcessInfo.processInfo.systemUptime
+                let result: AXExtractionSnapshot
+                if fast { result = try source.replacingMetadata(["status":"failed"]) }
+                else {
+                    result = try AXExtractionSnapshot(nodes:[], selected:JSONSerialization.jsonObject(with:source.selected) as! [[String:Any]], paragraphs:[],metadata:["status":"failed"])
+                }
+                XCTAssertEqual(result.selected,source.selected)
+                if index >= 4 {
+                    let elapsed = ProcessInfo.processInfo.systemUptime-start
+                    if fast { updated.append(elapsed) } else { old.append(elapsed) }
+                }
+            }
+        }
+        print("metadata benchmark seconds old=\(old.sorted()[10]) replacement=\(updated.sorted()[10])")
+    }
+
     func testAPIAggregatesHistogramErrorsAndSlowBound() {
         let q=AXQueryDiagnostics()
         q.enter("paragraph_lines")

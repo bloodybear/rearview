@@ -22,6 +22,29 @@ package func frame(_ e: AXUIElement) -> CGRect? {
     guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
     return CGRect(origin: point, size: size)
 }
+// Only initial traversal geometry is batched; temporal probes use frame(_:).
+package func traversalFrame(_ element: AXUIElement) -> CGRect? {
+    guard (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled != true else { return nil }
+    recordAXQuery()
+    var raw: CFArray?
+    let result = timedAXMultiple(element, ["AXPosition", "AXSize"] as CFArray, [], &raw)
+    recordAXResult("AXPosition+AXSize", result)
+    let observation = AXCoordinateTracking.current?.last
+    let values = result == .success ? raw as? [Any] : nil
+    func valid(_ index: Int, _ type: AXValueType) -> AXValue? {
+        guard let values, values.indices.contains(index), CFGetTypeID(values[index] as CFTypeRef) == AXValueGetTypeID() else { return nil }
+        let value = values[index] as! AXValue
+        return AXValueGetType(value) == type ? value : nil
+    }
+    let position = valid(0, .cgPoint) ?? (get(element, "AXPosition").flatMap { CFGetTypeID($0) == AXValueGetTypeID() ? ($0 as! AXValue) : nil })
+    let positionObservation = valid(0, .cgPoint) == nil ? AXCoordinateTracking.current?.last : observation
+    let size = valid(1, .cgSize) ?? (get(element, "AXSize").flatMap { CFGetTypeID($0) == AXValueGetTypeID() ? ($0 as! AXValue) : nil })
+    AXCoordinateTracking.current?.last = positionObservation
+    var point = CGPoint.zero, extent = CGSize.zero
+    guard let position, let size, AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) else { return nil }
+    return CGRect(origin: point, size: extent)
+}
+
 package func position(_ e: AXUIElement) -> CGPoint? {
     guard let value = get(e, "AXPosition"), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     var point = CGPoint.zero
@@ -110,7 +133,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         let needsTitle = !omitUnusedAttributes || isWebArea || controlRoles.contains(role)
         var title = needsTitle ? get(node,"AXTitle") as? String ?? "" : ""
         let isRootDocument = isWebArea && !insideWebArea && title != "Tab Bar"
-        let rootDocumentFrame = isRootDocument ? frame(node) : nil
+        let rootDocumentFrame = isRootDocument ? traversalFrame(node) : nil
         if let rootDocumentFrame, isParkedNotionDocument(rootDocumentFrame, window: before) {
             parkedDocumentCount += 1
             continue
@@ -153,7 +176,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         // geometry is unused: no frame, full-range bounds or line API requests.
         // See AX_MATH_POLICY.md before changing this exclusion or migrating it.
         let excludedMath = row["mathOwner"] != nil
-        let nodeFrame = excludedMath ? nil : (isRootDocument ? rootDocumentFrame : frame(node))
+        let nodeFrame = excludedMath ? nil : (isRootDocument ? rootDocumentFrame : traversalFrame(node))
         if !isRootDocument, nodeFrame != nil, let observation=AXCoordinateTracking.current?.last { row["frameObservation"]=observation.json }
         let tinyFrame = nodeFrame.map(isTinyTextFrame) == true
         // Some control titles are used to group their visible text children.

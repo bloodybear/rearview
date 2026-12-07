@@ -126,6 +126,8 @@ package final class AXPartialReads {
     var lastReadWasCached=false
     var reusedParagraphs=0
     var refreshedParagraphs=0
+    private var sameCollectionDuplicates: [String:Int] = [:]
+    private var sameCollectionDuplicateSeconds: [String:Double] = [:]
     var nativeReads=0
     var nativeFailures=0
     var requiresFullRetry=false
@@ -255,7 +257,13 @@ package final class AXPartialReads {
             output.reads[key]=value
             return (.success,value)
         }
+        let duplicate = argument == nil && ["AXRole", "AXSubrole", "AXDOMClassList"].contains(name) && output.reads[key] != nil
+        let duplicateStarted = duplicate ? DispatchTime.now().uptimeNanoseconds : 0
         let result=load()
+        if duplicate {
+            sameCollectionDuplicates[name, default:0] += 1
+            sameCollectionDuplicateSeconds[name, default:0] += Double(DispatchTime.now().uptimeNanoseconds-duplicateStarted)/1_000_000_000
+        }
         if name == "AXURL", let old=previous?.reads[key], let new=result.1, !CFEqual(old,new) {
             reusable.removeAll(); reason="document_changed"
         }
@@ -353,6 +361,8 @@ package final class AXPartialReads {
          "reusedReads":hits,"nativeReads":nativeReads,"nativeFailures":nativeFailures,
          "checkedContainers":checkedContainers,"reusedContainers":retainedContainers,
          "cachedReads":output.reads.count,"reusedParagraphs":reusedParagraphs,"refreshedParagraphs":refreshedParagraphs]
+        result["sameCollectionDuplicateReads"] = sameCollectionDuplicates
+        result["sameCollectionDuplicateSeconds"] = sameCollectionDuplicateSeconds
         if tracing {
             result["reuseDecisions"] = Dictionary(grouping:traceContainers,by:{$0["reason"] as? String ?? "unknown"}).mapValues(\.count)
             result["traceNodes"] = traceNodes

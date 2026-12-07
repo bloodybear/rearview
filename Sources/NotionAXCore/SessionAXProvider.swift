@@ -79,6 +79,22 @@ public struct AXExtractionSnapshot: Sendable {
         prefetchCandidateCount = fields?["prefetchCandidateCount"] as? Int ?? 0
         status = AXCollectionStatus(rawValue:fields?["status"] as? String ?? "failed") ?? .failed
     }
+    private init(copying source: Self, metadata fields: [String: Any]) throws {
+        nodes = source.nodes
+        selected = source.selected
+        paragraphs = source.paragraphs
+        observations = source.observations
+        paragraphUnits = source.paragraphUnits
+        metadata = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .prettyPrinted])
+        imageViewerActive = fields["imageViewerActive"] as? Bool ?? false
+        prefetchCandidateCount = fields["prefetchCandidateCount"] as? Int ?? 0
+        status = AXCollectionStatus(rawValue: fields["status"] as? String ?? "failed") ?? .failed
+    }
+
+    package func replacingMetadata(_ fields: [String: Any]) throws -> Self {
+        try Self(copying: self, metadata: fields)
+    }
+
     init(nodes: [[String: Any]], selected: [[String: Any]], paragraphs: [[String: Any]], metadata: [String: Any]) throws {
         let options: JSONSerialization.WritingOptions = [.sortedKeys, .prettyPrinted]
         self.nodes = try JSONSerialization.data(withJSONObject: nodes, options: options)
@@ -588,7 +604,7 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
         metadata["activationReadinessAttempts"] = attempts
         metadata["activationReadinessExit"] = diagnostic.fields["activationReadinessExit"]
         enterAXStage("provider_serialization")
-        snapshot = try AXExtractionSnapshot(nodes: JSONSerialization.jsonObject(with:snapshot.nodes) as! [[String:Any]], selected: JSONSerialization.jsonObject(with:snapshot.selected) as! [[String:Any]], paragraphs: (JSONSerialization.jsonObject(with:snapshot.paragraphs) as! [String:Any])["units"] as! [[String:Any]], metadata: metadata)
+        snapshot = try snapshot.replacingMetadata(metadata)
         diagnostic.fields["stage"]="finished"
         diagnostic.fields["status"]=snapshot.status.rawValue
         diagnostic.fields["nodes"]=String(snapshot.observations.count)

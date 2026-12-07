@@ -6,6 +6,18 @@ final class AXPartialCollectionTests: XCTestCase {
     private let a=AXUIElementCreateApplication(111)
     private let b=AXUIElementCreateApplication(222)
     private let box=CGRect(x:10,y:20,width:100,height:30)
+    func testSameCollectionDuplicateMetricsDoNotCacheOrRetainValues() {
+        let reads = AXPartialReads(previous:nil)
+        var loads = 0
+        for _ in 0..<3 {
+            _ = reads.read(a,name:"AXRole",argument:nil) { loads += 1; return (.success,"AXGroup" as CFString) }
+            _ = reads.read(a,name:"AXPosition",argument:nil) { loads += 1; return (.success,"uncached" as CFString) }
+        }
+        XCTAssertEqual(loads,6)
+        XCTAssertEqual(reads.diagnostics["sameCollectionDuplicateReads"] as? [String:Int], ["AXRole":2])
+        XCTAssertEqual(reads.hits,0)
+    }
+
     private func store() -> AXPartialReadStore {
         let store=AXPartialReadStore()
         store.reads[.init(element:.init(value:a),name:"AXValue",argument:nil)]="原文" as CFString
