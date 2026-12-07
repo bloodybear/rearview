@@ -38,6 +38,8 @@ public struct AXExtractionRequest: Sendable {
 }
 public struct AXScrollReuse: Sendable {
     public let deltaY: CGFloat
+    /// Image-validated moving region in screen points; not an AX clipping viewport.
+    /// Vertical reuse constrains full source/destination height, not horizontal width.
     public let body: CGRect
     public init(deltaY: CGFloat, body: CGRect) { self.deltaY = deltaY; self.body = body }
     package var isValid: Bool {

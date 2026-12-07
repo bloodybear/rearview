@@ -119,6 +119,9 @@ if CommandLine.arguments.contains("--review-diagnostics") {
 if CommandLine.arguments.contains("--review-ax-report") {
     runAsyncCommand { await AXReportCollectionRunner.reviewSaved() }
 }
+if CommandLine.arguments.contains("--verify-ax-scroll-boundaries") {
+    runAsyncCommand { await AXScrollBoundaryVerificationRunner.run() }
+}
 if CommandLine.arguments.contains("--collect-ax-report") {
     runAsyncCommand { await AXReportCollectionRunner.run() }
 }

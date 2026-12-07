@@ -288,7 +288,7 @@ final class RefreshTraceStore: @unchecked Sendable {
         let containers=partial["traceContainers"] as? [[String:Any]] ?? []
         var boxes=containers.compactMap { c -> RefreshTraceBox? in
             guard let a=c["rect"] as? [Double],a.count==4 else {return nil}
-            return RefreshTraceBox(pixels(CGRect(x:a[0],y:a[1],width:a[2],height:a[3])),kind:c["kind"] as? String ?? "invalidated",label:"container \(c["index"] ?? "") · native \(c["nativeReads"] ?? 0) / reused \(c["hits"] ?? 0)")
+            return RefreshTraceBox(pixels(CGRect(x:a[0],y:a[1],width:a[2],height:a[3])),kind:c["kind"] as? String ?? "invalidated",label:"container \(c["index"] ?? "") · \(c["reason"] ?? "unrecorded") · native \(c["nativeReads"] ?? 0) / reused \(c["hits"] ?? 0)")
         }
         if let nodes=partial["traceNodes"] as? [[String:Any]],request.partialReference != nil {
             let ids=Set(nodes.filter { ($0["nativeReads"] as? Int ?? 0)>0 }.compactMap { $0["node"] as? Int })
@@ -299,7 +299,7 @@ final class RefreshTraceStore: @unchecked Sendable {
         if request.partialReference == nil || partial["strategy"] as? String == "full" {
             boxes += snapshot.paragraphUnits.map { p in RefreshTraceBox(pixels(CGRect(x:p.box.x,y:p.box.y,width:p.box.width,height:p.box.height)),kind:"actual",label:"node \(p.node)") }
         }
-        detail("ax.actual",id:id,fields:["strategy":partial["strategy"] as? String ?? "full","reason":partial["reason"] as? String ?? "full_requested","nativeReads":String(describing:partial["nativeReads"] ?? ""),"status":snapshot.status.rawValue],boxes:boxes)
+        detail("ax.actual",id:id,fields:["strategy":partial["strategy"] as? String ?? "full","reason":partial["reason"] as? String ?? "full_requested","nativeReads":String(describing:partial["nativeReads"] ?? ""),"status":snapshot.status.rawValue,"reuseDecisions":String(describing:partial["reuseDecisions"] ?? [:])],boxes:boxes)
     }
     func yomi(prepared:AXYomiAlignment.Prepared,result:AXYomiAlignment.Result,snapshot:AXExtractionSnapshot,selection:CGRect,image:CGImage,id:UUID?) {
         guard isRecording || isFinishing else { return }

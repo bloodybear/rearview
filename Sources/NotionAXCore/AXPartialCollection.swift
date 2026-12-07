@@ -149,26 +149,49 @@ package final class AXPartialReads {
             var footprint = boundary.footprint
             var dy: CGFloat = 0
             var retained = false
+            let original = footprint
+            var decision = "stationary_reuse"
             defer {
                 if tracing {
-                    traceContainers.append(["index":traceContainers.count,"rect":[footprint.minX,footprint.minY,footprint.width,footprint.height],"kind":retained ? "reused":"invalidated","deltaY":dy])
+                    let projected=scroll.map { boundary.movesWithBody && $0.isValid ? original.offsetBy(dx:0,dy:$0.deltaY) : original } ?? original
+                    traceContainers.append(["index":traceContainers.count,"rect":[footprint.minX,footprint.minY,footprint.width,footprint.height],"sourceRect":[original.minX,original.minY,original.width,original.height],"projectedRect":[projected.minX,projected.minY,projected.width,projected.height],"kind":retained ? "reused":"invalidated","deltaY":dy,"reason":decision,"movesWithBody":boundary.movesWithBody])
                     traceElements.append(boundary.elements)
                 }
             }
-            if let scroll, footprint.intersects(scroll.body) {
-                // Touching the viewport edge can mean AX has clipped a cell's
-                // frame there; do not mistake that truncated size for full geometry.
-                let interior=scroll.body.insetBy(dx:1,dy:1)
-                guard scroll.isValid, boundary.movesWithBody, interior.contains(footprint) else { continue }
-                dy = scroll.deltaY
-                footprint = footprint.offsetBy(dx:0,dy:dy)
-                guard interior.contains(footprint) else { continue }
-                // Unknown coordinate-shaped attributes are refreshed, never blindly shifted.
-                guard boundary.elements.allSatisfy({ element in
-                    (entries[element] ?? []).allSatisfy { Self.moved($0.value,key:$0.key,dy:dy) != nil }
-                }) else { continue }
+            if let scroll {
+                decision = "invalid_scroll"
+                guard scroll.isValid else { continue }
+                if footprint.intersects(scroll.body) {
+                    decision = "outside_observed_motion"
+                    guard footprint.maxX > scroll.body.minX, footprint.minX < scroll.body.maxX else { continue }
+                    decision = "not_moving_body"
+                    guard boundary.movesWithBody else { continue }
+                    // body is the image-validated motion region, not an AX clipping
+                    // viewport. Horizontal overflow is harmless for vertical motion.
+                    // Preserve the entire footprint and both vertical edge guards.
+                    let top=scroll.body.minY+1, bottom=scroll.body.maxY-1
+                    decision = "vertical_source_edge"
+                    guard footprint.minY >= top, footprint.maxY <= bottom else { continue }
+                    dy = scroll.deltaY
+                    footprint = footprint.offsetBy(dx:0,dy:dy)
+                    decision = "vertical_destination_edge"
+                    guard footprint.minY >= top, footprint.maxY <= bottom else { continue }
+                    decision = "unknown_coordinate"
+                    guard boundary.elements.allSatisfy({ element in
+                        (entries[element] ?? []).allSatisfy { Self.moved($0.value,key:$0.key,dy:dy) != nil }
+                    }) else { continue }
+                    decision = "scroll_reuse"
+                } else if boundary.movesWithBody {
+                    // Outside the observed motion region cannot be called stationary
+                    // merely because we have no pixels there to validate its motion.
+                    decision = "outside_observed_motion"
+                    continue
+                }
             }
-            guard !dirty.contains(where: { $0.intersects(footprint) }) else { continue }
+            if dirty.contains(where: { $0.intersects(footprint) }) {
+                decision = "dirty_overlap"
+                continue
+            }
             checkedContainers += 1 // In-memory candidate checks; no live boundary queries.
             reusable.formUnion(boundary.elements)
             if dy != 0 {
@@ -254,6 +277,7 @@ package final class AXPartialReads {
          "checkedContainers":checkedContainers,"reusedContainers":retainedContainers,
          "cachedReads":output.reads.count,"reusedParagraphs":reusedParagraphs,"refreshedParagraphs":refreshedParagraphs]
         if tracing {
+            result["reuseDecisions"] = Dictionary(grouping:traceContainers,by:{$0["reason"] as? String ?? "unknown"}).mapValues(\.count)
             result["traceNodes"] = traceNodes
             result["traceContainers"] = traceContainers.enumerated().map { index, item in
                 var item=item

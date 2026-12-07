@@ -1,5 +1,6 @@
 # 캡처·갱신 추적
 
+[AX 세로 스크롤의 가로 경계 수정·검증](AX_SCROLL_BOUNDARY_VALIDATION.md)
 
 [갱신 동작 순서·분기 인터랙티브 흐름도](refresh-flow.html) — 단계 클릭과 오른쪽 고정 설명, 9개 예시 경로, 검색·확대·이동.
 

@@ -107,6 +107,54 @@ final class AXPartialCollectionTests: XCTestCase {
         try reads.prepare(dirty:[CGRect(x:180,y:22,width:5,height:5)])
         XCTAssertTrue(reads.reusable.isEmpty)
     }
+    func testVerticalScrollAllowsHorizontalOverflowAndPreservesOriginalGeometry() throws {
+        let body=CGRect(x:100,y:0,width:200,height:400)
+        for frame in [CGRect(x:80,y:100,width:120,height:40),CGRect(x:220,y:100,width:120,height:40),CGRect(x:80,y:100,width:260,height:40)] {
+            for delta:CGFloat in [-30,30] {
+                let saved=store();saved.boundaries[0].footprint=frame;saved.boundaries[0].movesWithBody=true
+                var position=frame.origin
+                saved.reads[.init(element:.init(value:a),name:"AXPosition",argument:nil)]=AXValueCreate(.cgPoint,&position)!
+                let reads=AXPartialReads(previous:saved,scroll:.init(deltaY:delta,body:body),tracing:true)
+                try reads.prepare(dirty:[])
+                let value=reads.read(a,name:"AXPosition",argument:nil){XCTFail("Must reuse");return (.failure,nil)}.1!
+                var moved=CGPoint.zero;XCTAssertTrue(AXValueGetValue(value as! AXValue,.cgPoint,&moved))
+                XCTAssertEqual(moved,CGPoint(x:frame.minX,y:frame.minY+delta));XCTAssertEqual(saved.boundaries[0].footprint,frame)
+                XCTAssertEqual(reads.movedContainers,1);XCTAssertEqual(reads.nativeReads,0)
+                let trace=(reads.diagnostics["traceContainers"] as! [[String:Any]])[0]
+                XCTAssertEqual(trace["sourceRect"] as? [CGFloat],[frame.minX,frame.minY,frame.width,frame.height])
+                XCTAssertEqual(trace["projectedRect"] as? [CGFloat],[frame.minX,frame.minY+delta,frame.width,frame.height])
+                XCTAssertEqual(trace["reason"] as? String,"scroll_reuse")
+            }
+        }
+    }
+    func testHorizontalOverflowStillRejectsVerticalEdgesDirtyAndUnobservedMotion() throws {
+        let body=CGRect(x:100,y:0,width:200,height:400)
+        let cases:[(CGRect,CGFloat,String)]=[
+            (.init(x:80,y:0,width:260,height:40),30,"vertical_source_edge"),
+            (.init(x:80,y:350,width:260,height:50),-30,"vertical_source_edge"),
+            (.init(x:80,y:20,width:260,height:40),-30,"vertical_destination_edge"),
+            (.init(x:80,y:340,width:260,height:40),30,"vertical_destination_edge"),
+            (.init(x:80,y:100,width:260,height:40),30,"dirty_overlap"),
+            (.init(x:400,y:100,width:100,height:40),30,"outside_observed_motion")]
+        for (frame,dy,reason) in cases {
+            let saved=store();saved.boundaries[0].footprint=frame;saved.boundaries[0].movesWithBody=true
+            let reads=AXPartialReads(previous:saved,scroll:.init(deltaY:dy,body:body),tracing:true)
+            try reads.prepare(dirty:reason == "dirty_overlap" ? [frame.offsetBy(dx:0,dy:dy)] : [])
+            XCTAssertTrue(reads.reusable.isEmpty,reason)
+            XCTAssertEqual((reads.diagnostics["traceContainers"] as! [[String:Any]])[0]["reason"] as? String,reason)
+        }
+    }
+    func testNarrowSelectionGeometryRetainsFourteenInteriorCandidates() throws {
+        let body=CGRect(x:88.87660217285156,y:139.44432067871094,width:691.0922088623047,height:980.7072906494141)
+        let frames:[CGRect]=[(226.0,96.0),(338,79),(417,64),(481,68),(548,41),(588,41),(628,41),(668,41),(708,41),(748,41),(788,41),(828,41),(868,68),(935,65),(999,65),(1063,65)].map{CGRect(x:96,y:$0.0,width:703,height:$0.1)}
+        var candidates=0
+        for frame in frames {
+            let saved=store();saved.boundaries[0].footprint=frame;saved.boundaries[0].movesWithBody=true
+            let reads=AXPartialReads(previous:saved,scroll:.init(deltaY:-112.96628322465219,body:body))
+            try reads.prepare(dirty:[]);if reads.movedContainers>0 {candidates+=1}
+        }
+        XCTAssertEqual(candidates,14)
+    }
     func testScrollMovesPositionsAndBoundsButNotTextSizeOrRanges() throws {
         let store=store()
         store.boundaries[0].movesWithBody=true
