@@ -16,14 +16,14 @@ final class AXPartialSettingsTests: XCTestCase {
         let name = "AXPartialSettingsTests.\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertFalse(AXScrollPreference.enabled(in: defaults))
+        XCTAssertTrue(AXScrollPreference.enabled(in: defaults))
         defaults.set(true,forKey:AXScrollPreference.key)
         XCTAssertTrue(AXScrollPreference.enabled(in: defaults))
         defaults.set(false,forKey:AXPartialPreference.key)
         XCTAssertFalse(AXScrollPreference.enabled(in: defaults))
         defaults.removeObject(forKey:AXPartialPreference.key)
         XCTAssertTrue(AXPartialPreference.enabled(in: defaults))
-        XCTAssertEqual(AXPartialPreference.interval(in: defaults), 100)
+        XCTAssertEqual(AXPartialPreference.interval(in: defaults), 50)
         defaults.set(false, forKey: AXPartialPreference.key)
         XCTAssertFalse(AXPartialPreference.enabled(in: defaults))
         defaults.set(-1, forKey: AXPartialPreference.intervalKey)
@@ -34,7 +34,7 @@ final class AXPartialSettingsTests: XCTestCase {
         XCTAssertEqual(AXPartialPreference.interval(in: defaults), 50)
         AppSettings.reset(to:defaults)
         XCTAssertNil(defaults.object(forKey:AXScrollPreference.key))
-        XCTAssertFalse(AXScrollPreference.enabled(in:defaults))
+        XCTAssertTrue(AXScrollPreference.enabled(in:defaults))
     }
     @MainActor func testAXSettingsControlsSaveAndDisablePartialInterval() throws {
         let defaults = UserDefaults.standard
@@ -55,7 +55,7 @@ final class AXPartialSettingsTests: XCTestCase {
         }
         let partialRow = try row("부분 AX 최소 간격")
         let field = try XCTUnwrap(views(partialRow).compactMap { $0 as? NSTextField }.first { $0.isEditable })
-        XCTAssertEqual(field.integerValue,100)
+        XCTAssertEqual(field.integerValue,50)
         field.integerValue = 0
         XCTAssertTrue(field.sendAction(try XCTUnwrap(field.action),to:field.target))
         XCTAssertEqual(AXPartialPreference.interval(),0)

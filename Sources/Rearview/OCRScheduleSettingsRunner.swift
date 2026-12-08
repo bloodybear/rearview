@@ -93,15 +93,15 @@ import AppKit
                 reset.performClick(nil)
                 clickTimer.invalidate();timeoutTimer.invalidate()
                 try require(confirmation.clicked,"Reset confirmation was not clicked")
-                try require(OCRProvider.load() == .vision && !OCRPartialPreference.enabled(),"Reset did not restore engine/shared defaults")
+                try require(OCRProvider.load() == .vision && OCRPartialPreference.enabled(),"Reset did not restore engine/shared defaults")
                 try require(defaults.object(forKey:OCRProviderSettings.partialIntervalKey) == nil,"Reset retained the new partial setting")
-                try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 500 && OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 500,"Reset did not clear both engine intervals")
+                try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 500 && OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 250,"Reset did not clear both engine intervals")
                 try require(defaults.object(forKey:OCRProviderSettings.visionPartialIntervalKey) == nil,"Reset retained Vision partial")
-                result["resetDefaultProvider"]="vision";result["resetSharedPartialEnabled"]=false
+                result["resetDefaultProvider"]="vision";result["resetSharedPartialEnabled"]=true
                 try category("OCR");try select(.yomi)
-                try require(try field("전체 OCR 최소 간격").integerValue == 500,"Reset UI full value mismatch")
+                try require(try field("전체 OCR 최소 간격").integerValue == 250,"Reset UI full value mismatch")
                 let partial=try field("부분 OCR 최소 간격")
-                try require(partial.integerValue == OCRProviderSettings.defaultPartialIntervalMilliseconds && !partial.isEnabled,"Reset UI partial value/state mismatch")
+                try require(partial.integerValue == OCRProviderSettings.defaultPartialIntervalMilliseconds && partial.isEnabled,"Reset UI partial value/state mismatch")
                 result["resetConfirmationClicked"]=true;result["resetVerified"]=true
                 result["resetPartialMS"]=partial.integerValue
             } else {throw Failure(message:"Unknown phase")}

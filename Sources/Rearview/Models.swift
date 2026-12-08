@@ -1340,7 +1340,10 @@ enum AXCoordinateCorrection: String, CaseIterable, Sendable {
     static let defaultsKey = "axCoordinateCorrection"
     static func load(from defaults: UserDefaults = .standard) -> Self {
         if let raw = defaults.string(forKey:defaultsKey), let value = Self(rawValue:raw) { return value }
-        return defaults.bool(forKey:AppDefaults.axScrollCoordinateCorrectionKey) ? .scroll : .none
+        if defaults.object(forKey: AppDefaults.axScrollCoordinateCorrectionKey) != nil {
+            return defaults.bool(forKey: AppDefaults.axScrollCoordinateCorrectionKey) ? .scroll : .none
+        }
+        return .yomi
     }
     var title: String {
         switch self {
@@ -1365,7 +1368,7 @@ enum AXScrollMethod: String, CaseIterable, Sendable {
 enum OCRFontCorrection {
     static func key(_ provider: OCRProvider) -> String { "ocr.\(provider.rawValue).fontCorrectionPercent" }
     // Paired native AX/OCR captures; see tools/ocr-font/README.md.
-    static func defaultPercent(_ provider: OCRProvider) -> Int { provider == .vision ? 95 : 136 }
+    static func defaultPercent(_ provider: OCRProvider) -> Int { provider == .vision ? 100 : 136 }
     static func percent(_ provider: OCRProvider, defaults: UserDefaults = .standard) -> Int {
         guard let number = defaults.object(forKey: key(provider)) as? NSNumber,
               number.doubleValue.isFinite else { return defaultPercent(provider) }
@@ -1376,7 +1379,7 @@ enum OCRFontCorrection {
 struct OCRProviderSettings: Equatable, Sendable {
     static let partialIntervalKey = "ocr.yomi.partialMinimumIntervalMilliseconds"
     static let defaultPartialIntervalMilliseconds = 50
-    static let defaultVisionPartialIntervalMilliseconds = 100
+    static let defaultVisionPartialIntervalMilliseconds = 50
     static let visionPartialIntervalKey = "ocr.vision.partialMinimumIntervalMilliseconds"
     static func partialIntervalKey(for provider: OCRProvider) -> String {
         provider == .vision ? visionPartialIntervalKey : partialIntervalKey
@@ -1392,7 +1395,7 @@ struct OCRProviderSettings: Equatable, Sendable {
     }
     static func load(provider: OCRProvider, from defaults: UserDefaults = .standard) -> Self {
         let key = intervalKey(for: provider)
-        let interval = defaults.object(forKey: key) == nil ? 500 : defaults.integer(forKey: key)
+        let interval = defaults.object(forKey: key) == nil ? (provider == .yomi ? 250 : 500) : defaults.integer(forKey: key)
         return Self(minimumIntervalMilliseconds: min(2000, max(100, interval)),
                     minimumConfidence: OCRRecognitionPolicy.load(from: defaults, provider: provider))
     }
@@ -1405,7 +1408,7 @@ struct OCRProviderSettings: Equatable, Sendable {
 enum AXScrollPreference {
     static let key = "ax.scrollUpdates.enabled"
     static func enabled(in defaults: UserDefaults = .standard) -> Bool {
-        AXPartialPreference.enabled(in: defaults) && defaults.bool(forKey: key)
+        AXPartialPreference.enabled(in: defaults) && (defaults.object(forKey: key) == nil || defaults.bool(forKey: key))
     }
 }
 
@@ -1416,7 +1419,7 @@ enum AXPartialPreference {
         defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
     static func interval(in defaults: UserDefaults = .standard) -> Int {
-        defaults.object(forKey: intervalKey) == nil ? 100 : min(2000, max(0, defaults.integer(forKey: intervalKey)))
+        defaults.object(forKey: intervalKey) == nil ? 50 : min(2000, max(0, defaults.integer(forKey: intervalKey)))
     }
 }
 
@@ -1447,7 +1450,7 @@ struct CapturePolicy: Equatable, Sendable {
         targetFPS: Int = defaultTargetFPS,
         realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds,
         axRefreshIntervalMilliseconds: Int = AppDefaults.axRefreshIntervalMilliseconds,
-        axPartialIntervalMilliseconds: Int = 100,
+        axPartialIntervalMilliseconds: Int = 50,
         axSettleMilliseconds: Int = defaultAXSettleMilliseconds,
         axScrollMethod: AXScrollMethod = Self.defaultAXScrollMethod
     ) {

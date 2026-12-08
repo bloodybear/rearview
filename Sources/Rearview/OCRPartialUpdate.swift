@@ -2,7 +2,7 @@ import AppKit
 
 enum OCRPartialPreference {
     static let key = "ocr.partialUpdates.enabled"
-    static func enabled(in defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool { (defaults.object(forKey: key) == nil || defaults.bool(forKey: key)) }
 }
 
 struct OCRPartialSnapshot {

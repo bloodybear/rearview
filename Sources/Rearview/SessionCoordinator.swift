@@ -985,10 +985,19 @@ final class SessionCoordinator {
                 guard !Task.isCancelled, self.generation == activeGeneration,
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                 if result.status == .failed { throw SessionCollectionFailure.failed }
+                try AXSnapshotIdentityFailure.validate(result,phase:"extraction",frameID:frame.id)
                 var yomiResult: AXYomiAlignment.Result?
                 if let preparation = yomiPreparation {
                     let prepared = await preparation.value
                     yomiResult = await self.yomiAlignment.complete(prepared,snapshot:result,selection:request.selectionRegion)
+                    if let corrected = yomiResult?.snapshot {
+                        do { try AXSnapshotIdentityFailure.validate(corrected,phase:"rendering",frameID:frame.id) }
+                        catch {
+                            self.diagnostics.add("ax-rendering-nodes.json",document:.init(data:corrected.nodes),to:diagnosticID)
+                            self.diagnostics.add("ax-rendering-paragraphs.json",document:.init(data:corrected.paragraphs),to:diagnosticID)
+                            throw error
+                        }
+                    }
 #if !LST_EXCLUDE_DEBUG_FEATURES
                     if let yomiResult { RefreshTrace.shared.yomi(prepared:prepared,result:yomiResult,snapshot:result,selection:request.selectionRegion,image:frame.image,id:diagnosticID) }
 #endif
@@ -1173,6 +1182,10 @@ final class SessionCoordinator {
                 }
             } catch {
                 if let requestID=diagnosticRequestID { self.recordAXAccessDiagnostic(await self.ax.diagnosticSnapshot(for:requestID),requestID:requestID,id:diagnosticID) }
+                if let conflict = error as? AXSnapshotIdentityFailure {
+                    self.diagnostics.add("ax-identity-conflict.json",document:.init(conflict,estimatedBytes:4096+conflict.collisions.count*128),to:diagnosticID)
+                    self.diagnostics.mark("ax.identity_conflict",id:diagnosticID,["identityConflictPhase":conflict.phase,"identityConflictFrameID":String(conflict.frameID),"identityCollisionCount":String(conflict.collisions.count),"identityCollisionSample":conflict.collisions.prefix(16).map { "\($0.kind):\($0.id)@\($0.indices.prefix(16).map(String.init).joined(separator:","))" }.joined(separator:";")])
+                }
                 self.diagnostics.error(error,stage:"ax",id:diagnosticID)
                 self.updateWorkspaceVisibility()
                 if !Task.isCancelled, self.generation == activeGeneration,

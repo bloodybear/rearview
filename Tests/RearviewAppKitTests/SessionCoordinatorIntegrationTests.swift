@@ -553,6 +553,52 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(diagnostic.frames.contains { $0.summary["status"]=="partial" && $0.documents["ax-paragraphs.json"] != nil })
     }
 
+    func testDuplicateAXParagraphFailsSafelyAndExportsEvidence() async throws {
+        let original = try translatedAXFixture(complete:true)
+        let raw = try JSONSerialization.jsonObject(with:original.paragraphs) as! [String:Any]
+        let unit = (raw["units"] as! [[String:Any]])[0]
+        let snapshot = try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[unit,unit],metadata:["status":"complete"])
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let translator = TestTranslationProvider(translations:[:])
+        let coordinator = SessionCoordinator(broker:translator,capture:capture,targetResolver:TestTargetResolver(),
+            ocr:TestOCRProvider(batch:makeBatch(lines:[])),ax:TestAXProvider(snapshot:snapshot),
+            outputSink:output,createsOutputWindow:false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen,selection) = try makeScreenAndSelection()
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
+            CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
+        coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
+        let done = expectation(description:"safe failure")
+        coordinator.onAXExtraction = { _,_,_ in XCTFail("Invalid snapshot must not be published") }
+        coordinator.onAXExtractionError = { error in
+            XCTAssertTrue(error is AXSnapshotIdentityFailure)
+            done.fulfill()
+        }
+        capture.emit(makeImage(gray:40),frameID:1)
+        await fulfillment(of:[done],timeout:2)
+        XCTAssertTrue(translator.calls.isEmpty)
+        XCTAssertTrue(output.frames.isEmpty)
+        XCTAssertTrue(output.statuses.contains { $0.isFailure })
+        XCTAssertNil(coordinator.latestAXSnapshot)
+        let diagnostic = coordinator.diagnosticSnapshot()
+        let failed = try XCTUnwrap(diagnostic.frames.first { $0.id == diagnostic.failed })
+        let document = try XCTUnwrap(failed.documents["ax-identity-conflict.json"])
+        let evidence = try JSONDecoder().decode(AXSnapshotIdentityFailure.self,from:document.encode())
+        XCTAssertEqual(evidence.collisions.first?.id,10)
+        XCTAssertEqual(evidence.collisions.first?.indices,[0,1])
+        XCTAssertNotNil(failed.documents["ax-paragraphs.json"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        _ = try DiagnosticBundleWriter.writeFolder(diagnostic,options:.init(includesContent:false),to:root)
+        let manifest = try String(contentsOf:root.appendingPathComponent("manifest.json"),encoding:.utf8)
+        XCTAssertTrue(manifest.contains("identityCollisionCount"))
+        let contentRoot = root.appendingPathComponent("with-content")
+        _ = try DiagnosticBundleWriter.writeFolder(diagnostic,options:.init(includesContent:true),to:contentRoot)
+        let exported = contentRoot.appendingPathComponent(failed.id.uuidString).appendingPathComponent("ax-identity-conflict.json")
+        XCTAssertEqual(try JSONDecoder().decode(AXSnapshotIdentityFailure.self,from:Data(contentsOf:exported)).collisions.first?.indices,[0,1])
+    }
+
     func testLineFailureEvidenceSurvivesSessionContentExcludedExport() async throws {
         let capture=TestCaptureProvider()
         var failures=AXLineFailureDiagnostics()
@@ -1637,6 +1683,14 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 
     func testNewestPendingFrameRunsAfterInFlightOCRFinishes() async throws {
+        // Exercise full-refresh scheduling independently of partial-result reuse.
+        let defaults = UserDefaults.standard
+        let previousPartial = defaults.object(forKey: OCRPartialPreference.key)
+        defaults.set(false, forKey: OCRPartialPreference.key)
+        defer {
+            if let previousPartial { defaults.set(previousPartial, forKey: OCRPartialPreference.key) }
+            else { defaults.removeObject(forKey: OCRPartialPreference.key) }
+        }
         let gate = TestGate()
         let ocr = TestOCRProvider(
             batch: makeBatch(lines: [makeLine(sourceText: "設定")]), gate: gate

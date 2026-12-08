@@ -54,14 +54,14 @@ final class OCRScrollUpdateTests: XCTestCase {
     }
     func testPreferenceDefaultsAndGlobalReset() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        XCTAssertFalse(OCRScrollPreference.enabled(in: defaults))
-        defaults.set(true,forKey: OCRScrollPreference.key)
+        XCTAssertTrue(OCRScrollPreference.enabled(in: defaults))
+        defaults.set(false,forKey: OCRPartialPreference.key)
         XCTAssertFalse(OCRScrollPreference.enabled(in: defaults))
         defaults.set(true,forKey: OCRPartialPreference.key)
         XCTAssertTrue(OCRScrollPreference.enabled(in: defaults))
         AppSettings.reset(to: defaults)
         XCTAssertNil(defaults.object(forKey: OCRScrollPreference.key))
-        XCTAssertFalse(OCRScrollPreference.enabled(in: defaults))
+        XCTAssertTrue(OCRScrollPreference.enabled(in: defaults))
     }
 }
 #endif

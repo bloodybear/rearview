@@ -3,13 +3,13 @@ import XCTest
 @testable import Rearview
 
 final class OCRPartialPreferenceTests: XCTestCase {
-    func testPreferenceIsOffByDefaultAndResetIncludesIt() throws {
+    func testPreferenceIsOnByDefaultAndResetIncludesIt() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "partial-test-\(UUID())"))
-        XCTAssertFalse(OCRPartialPreference.enabled(in: defaults))
+        XCTAssertTrue(OCRPartialPreference.enabled(in: defaults))
         defaults.set(true, forKey: OCRPartialPreference.key)
         XCTAssertTrue(OCRPartialPreference.enabled(in: defaults))
         AppSettings.reset(to: defaults)
-        XCTAssertFalse(OCRPartialPreference.enabled(in: defaults))
+        XCTAssertTrue(OCRPartialPreference.enabled(in: defaults))
     }
     func testYomiPartialIntervalClampsAndResetPreservesLegacyDefaults() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "partial-interval-\(UUID())"))
@@ -25,7 +25,7 @@ final class OCRPartialPreferenceTests: XCTestCase {
         AppSettings.reset(to: defaults)
         XCTAssertNil(defaults.object(forKey: OCRProviderSettings.partialIntervalKey))
         XCTAssertEqual(OCRProviderSettings.partialInterval(from: defaults), 50)
-        XCTAssertEqual(OCRProviderSettings.load(provider: .yomi, from: defaults).minimumIntervalMilliseconds, 500)
+        XCTAssertEqual(OCRProviderSettings.load(provider: .yomi, from: defaults).minimumIntervalMilliseconds, 250)
     }
 
     func testEnginePartialIntervalsAreIndependentAndBothReset() throws {
@@ -37,7 +37,7 @@ final class OCRPartialPreferenceTests: XCTestCase {
         AppSettings.reset(to: defaults)
         XCTAssertNil(defaults.object(forKey: OCRProviderSettings.visionPartialIntervalKey))
         XCTAssertNil(defaults.object(forKey: OCRProviderSettings.partialIntervalKey))
-        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .vision, from: defaults), 100)
+        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .vision, from: defaults), 50)
         XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .yomi, from: defaults), 50)
     }
 }

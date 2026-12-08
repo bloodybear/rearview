@@ -25,6 +25,9 @@ struct SessionFailure: Equatable {
             return Self(stage: stage, permission: .screenCapture, message: L10n.text("화면 기록 권한이 없어 화면을 캡처할 수 없습니다."))
         }
         let message: String
+        if error is AXSnapshotIdentityFailure {
+            return Self(stage:stage,permission:nil,message:L10n.text("번역에 실패했습니다."))
+        }
         switch stage {
         case .capture: message = L10n.text("화면 캡처에 실패했습니다.")
         case .ocr: message = L10n.text("화면의 글자 인식에 실패했습니다.")

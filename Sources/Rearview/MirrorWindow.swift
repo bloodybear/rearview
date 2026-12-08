@@ -366,6 +366,15 @@ func mirrorClipboardText(items: [MirrorItem]) -> String {
     return result
 }
 
+/// A monotonic hold shared by both result surfaces. Incoming progress cannot
+/// erase a failure before the user has had a chance to see it.
+struct MirrorFailureHold {
+    private(set) var until: TimeInterval?
+    mutating func begin(at now: TimeInterval) { until = now + 5 }
+    func isActive(at now: TimeInterval) -> Bool { until.map { now < $0 } ?? false }
+    mutating func reset() { until = nil }
+}
+
 enum MirrorProcessingStatus: Equatable {
     case preparing
     case recognizing
@@ -511,6 +520,8 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 
     private func show(title: String, isProcessing: Bool, symbol: String? = nil, failure: SessionFailure? = nil) {
         self.failure = failure
+        resultIcon.contentTintColor = failure == nil ? .labelColor : .systemOrange
+        label.textColor = failure == nil ? .labelColor : .systemOrange
         settingsButton.isHidden = failure?.settingsURL == nil
         label.stringValue = title
         spinner.isHidden = !isProcessing
@@ -1408,6 +1419,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private var hasAppliedNativeContentSize = false
     private var statusFrameID: UInt64?
     private var statusDismissal: Task<Void, Never>?
+    private var failureHold = MirrorFailureHold()
+    private var pendingProcessingStatus: (MirrorProcessingStatus, UInt64, MirrorStatusOrigin)?
     private var transientStatusDismissal: Task<Void, Never>?
     private var zoomBadgeDismissal: Task<Void, Never>?
     private var currentProcessingStatus: MirrorProcessingStatus?
@@ -1908,6 +1921,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         onFirstSessionDraw = nil
         statusDismissal?.cancel()
         statusDismissal = nil
+        failureHold.reset()
+        pendingProcessingStatus = nil
         transientStatusDismissal?.cancel()
         transientStatusDismissal = nil
         zoomBadgeDismissal?.cancel()
@@ -2408,6 +2423,14 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         _ status: MirrorProcessingStatus, frameID: UInt64,
         origin: MirrorStatusOrigin = .automatic
     ) {
+        if failureHold.isActive(at: ProcessInfo.processInfo.systemUptime) {
+            if !status.isFailure { pendingProcessingStatus = (status, frameID, origin) }
+            return
+        }
+        if status.isFailure {
+            failureHold.begin(at: ProcessInfo.processInfo.systemUptime)
+            pendingProcessingStatus = nil
+        }
         if origin == .userAction, isTransientStatusVisible {
             transientStatusDismissal?.cancel()
             transientStatusDismissal = nil
@@ -2438,15 +2461,24 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         guard sessionPresentationActive else { return }
         statusDismissal = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(status.isFailure ? 5000 : 500))
-            guard !Task.isCancelled, self?.statusFrameID == frameID,
-                  self?.isTransientStatusVisible == false else { return }
-            self?.hideStatusOnAllSurfaces(animated: true)
-            self?.statusFrameID = nil
-            self?.currentProcessingStatus = nil
+            guard !Task.isCancelled, let self, self.statusFrameID == frameID else { return }
+            self.failureHold.reset()
+            if let pending = self.pendingProcessingStatus {
+                self.pendingProcessingStatus = nil
+                self.statusFrameID = pending.1
+                self.showProcessingStatus(pending.0,frameID:pending.1,origin:pending.2)
+                return
+            }
+            guard !self.isTransientStatusVisible else { return }
+            self.hideStatusOnAllSurfaces(animated: true)
+            self.statusFrameID = nil
+            self.currentProcessingStatus = nil
         }
     }
 
     func cancelProcessingStatus() {
+        failureHold.reset()
+        pendingProcessingStatus = nil
         statusFrameID = nil
         currentProcessingStatus = nil
         isProcessingStatusVisible = false

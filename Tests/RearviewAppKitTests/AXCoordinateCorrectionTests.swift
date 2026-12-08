@@ -6,7 +6,7 @@ final class AXCoordinateCorrectionTests: XCTestCase {
         let name = "AXCoordinateCorrectionTests.\(UUID())"
         let defaults = UserDefaults(suiteName:name)!
         defer { defaults.removePersistentDomain(forName:name) }
-        XCTAssertEqual(AXCoordinateCorrection.load(from:defaults), .none)
+        XCTAssertEqual(AXCoordinateCorrection.load(from:defaults), .yomi)
         defaults.set(true,forKey:AppDefaults.axScrollCoordinateCorrectionKey)
         XCTAssertEqual(AXCoordinateCorrection.load(from:defaults), .scroll)
         defaults.set("yomi",forKey:AXCoordinateCorrection.defaultsKey)
