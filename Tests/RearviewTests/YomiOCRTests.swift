@@ -10,7 +10,7 @@ struct YomiOCRTests {
         defaults.set(900, forKey: "realtimeOCRIntervalMilliseconds")
         defaults.set(0.3, forKey: "ocr.filter.minimumConfidence")
         #expect(OCRProviderSettings.load(provider: .vision, from: defaults).minimumIntervalMilliseconds == 900)
-        #expect(OCRProviderSettings.load(provider: .yomi, from: defaults).minimumIntervalMilliseconds == 500)
+        #expect(OCRProviderSettings.load(provider: .yomi, from: defaults).minimumIntervalMilliseconds == 250)
         #expect(OCRProviderSettings.load(provider: .yomi, from: defaults).minimumConfidence == 0.1)
         OCRProviderSettings(minimumIntervalMilliseconds: 200, minimumConfidence: 0.7).save(provider: .yomi, to: defaults)
         #expect(OCRProviderSettings.load(provider: .vision, from: defaults).minimumConfidence == 0.3)
@@ -25,7 +25,7 @@ struct YomiOCRTests {
         #expect(OCRProviderSettings.load(provider: .vision, from: defaults).minimumIntervalMilliseconds == 900)
         AppSettings.reset(to: defaults)
         for provider in OCRProvider.allCases {
-            #expect(OCRProviderSettings.load(provider: provider, from: defaults).minimumIntervalMilliseconds == 500)
+            #expect(OCRProviderSettings.load(provider: provider, from: defaults).minimumIntervalMilliseconds == (provider == .yomi ? 250 : 500))
             #expect(OCRProviderSettings.load(provider: provider, from: defaults).minimumConfidence == 0.1)
         }
     }
