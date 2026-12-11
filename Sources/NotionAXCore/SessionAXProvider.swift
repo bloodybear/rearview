@@ -434,13 +434,13 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 collectionStarted = ProcessInfo.processInfo.systemUptime
                 snapshot=try runCollection()
             }
-            if baseline != nil, reads.requiresFullRetry || snapshot.status != .complete {
+            if reads.previous != nil, snapshot.status == .failed {
                 preserveFallback(snapshot)
-                diagnostic.fields["partialFallback"]="incomplete_or_invalid_reference"
+                diagnostic.fields["partialFallback"]="failed_snapshot"
                 reads=AXPartialReads(previous:nil, tracing:request.collectRefreshTrace)
                 snapshot=try runCollection()
             }
-            if snapshot.status == .complete {
+            if snapshot.status != .failed {
                 partialCandidate=(request.diagnosticRequestID,request,reads.output)
             } else { partialCandidate=nil; partialBaseline=nil }
             totalMappingSeconds += mappingSeconds

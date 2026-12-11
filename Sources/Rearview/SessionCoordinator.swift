@@ -885,10 +885,6 @@ final class SessionCoordinator {
                           self.ocrTaskSequence == sequence, self.coordinateCorrectionRevision == correctionRevision else { return }
                     self.yomiAlignment.commitRecognition(prepared)
                 }
-                if request.partialReference == nil, result.status == .complete, self.axSettleEpoch == collectionEpoch,
-                   self.stabilityEpoch == collectionEpoch, frame.receivedAt >= self.axSettleFrameTime {
-                    self.clearAXSettle()
-                }
                 self.failureDeduplicator.succeeded(.ax)
                 let bodyScope=AXBodyScope(generation:activeGeneration,processID:request.processID,windowID:request.windowID,
                     window:request.windowFrame,selection:request.selectionRegion,pixels:CGSize(width:frame.image.width,height:frame.image.height),
@@ -1037,7 +1033,7 @@ final class SessionCoordinator {
                 } else {
                     self.showProcessingStatus(.axCompleted(translationFailures:0, imageFailures:0, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
                 }
-                if result.status == .complete, retainedBody == nil, let comparison,
+                if result.status != .failed, retainedBody == nil, let comparison,
                    !Task.isCancelled, self.generation == activeGeneration,
                    self.contentRevision == activeRevision, self.ocrTaskSequence == sequence {
                     await self.ax.commitCollection(requestID:request.diagnosticRequestID)
@@ -1045,6 +1041,10 @@ final class SessionCoordinator {
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
                     self.axPartialBaseline=(request.diagnosticRequestID,partialKey,comparison,scrollImage,fullEpoch)
                 } else { self.axPartialBaseline=nil }
+                if request.partialReference == nil, (result.status == .complete || self.axPartialBaseline?.requestID == request.diagnosticRequestID), self.axSettleEpoch == collectionEpoch,
+                   self.stabilityEpoch == collectionEpoch, frame.receivedAt >= self.axSettleFrameTime {
+                    self.clearAXSettle()
+                }
                 // Acknowledge native reads before background read-ahead can occupy
                 // the serial AX queue. Foreground pending frames must not wait for it.
                 if self.translatesAXParagraphs, result.status == .complete,

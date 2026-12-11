@@ -13,7 +13,7 @@ final class DiagnosticPerformanceTests:XCTestCase {
         let element=AXUIElementCreateApplication(111)
         _=reads.read(element,name:"AXChildren",argument:nil) { (.cannotComplete,nil) }
         var fields: [String:String] = [:]
-        AXPartialReads.appendFallback(reads.fallbackEvidence(status:.partial,elapsedSeconds:0.01),to:&fields)
+        AXPartialReads.appendFallback(reads.fallbackEvidence(status:.failed,elapsedSeconds:0.01),to:&fields)
         let recorder=DiagnosticRecorder();recorder.begin()
         recorder.event("ax.access",Dictionary(uniqueKeysWithValues:fields.map { ("ax."+$0.key,$0.value) }))
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -22,7 +22,7 @@ final class DiagnosticPerformanceTests:XCTestCase {
         let decoder=JSONDecoder();decoder.dateDecodingStrategy = .iso8601
         let result=try decoder.decode(DiagnosticPerformance.self,from:Data(contentsOf:root.appendingPathComponent("performance.json")))
         let exported=try XCTUnwrap(result.records.first { $0.name == "ax.access" }?.fields)
-        XCTAssertEqual(exported["ax.partialFallback.1.native_query_error"],"true")
+        XCTAssertEqual(exported["ax.partialFallback.1.native_query_error"],"false")
         XCTAssertEqual(exported["ax.partialFallback.1.incomplete_snapshot"],"true")
         XCTAssertEqual(exported["ax.partialFallback.1.failure.0.api"],"AXChildren")
         XCTAssertEqual(exported["ax.partialFallback.1.failure.0.errorCode"],String(AXError.cannotComplete.rawValue))

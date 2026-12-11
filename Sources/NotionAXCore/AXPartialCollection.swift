@@ -130,10 +130,8 @@ package final class AXPartialReads {
     private var sameCollectionDuplicateSeconds: [String:Double] = [:]
     var nativeReads=0
     var nativeFailures=0
-    var requiresFullRetry=false
     // Bounded, content-free evidence from existing calls; never query AX to diagnose a failure.
     private var nativeFailureSamples: [[String:Any]] = []
-    private var retryTriggerCount = 0
     private var failureCounts: [String:Int] = [:]
     private let tracing: Bool
     private var traceNodes: [[String:Any]] = []
@@ -271,8 +269,6 @@ package final class AXPartialReads {
         nativeReads += 1
         if result.0 != .success {
             nativeFailures += 1
-            let triggersRetry = result.0 == .invalidUIElement || result.0 == .cannotComplete
-            if triggersRetry { requiresFullRetry=true; retryTriggerCount += 1 }
             let context = reusable.contains(key.element) ? "reuse_candidate" : "fresh_element"
             let category = "\(name):\(result.0.rawValue):\(context)"
             failureCounts[category, default:0] += 1
@@ -280,7 +276,7 @@ package final class AXPartialReads {
                 nativeFailureSamples.append(["attribute":name,"errorCode":result.0.rawValue,
                     "nativeReadOrdinal":nativeReads,"context":context,
                     "hadCachedValue":previous?.reads[key] != nil,"parameterized":argument != nil,
-                    "triggersFullRetry":triggersRetry])
+                    "triggersFullRetry":false])
             }
         }
         if cacheable, result.0 == .success, let value=result.1, output.reads.count<30000 { output.reads[key]=value }
@@ -299,14 +295,13 @@ package final class AXPartialReads {
     /// excludes tree/geometry/text arrays, even when refresh tracing is enabled.
     func fallbackEvidence(status: AXCollectionStatus?, metadata: Data? = nil, elapsedSeconds: Double,
                           error: NSError? = nil) -> [String:Any] {
-        let incomplete = status.map { $0 != .complete } ?? false
+        let incomplete = status == .failed
         var triggers: [String] = []
         if error != nil { triggers.append("collection_error") }
-        if requiresFullRetry { triggers.append("native_query_error") }
         if incomplete { triggers.append("incomplete_snapshot") }
         var value: [String:Any] = ["schemaVersion":1,"triggers":triggers,
             "status":status?.rawValue ?? "not_returned","elapsedSeconds":elapsedSeconds,
-            "requiresFullRetry":requiresFullRetry,"retryTriggerCount":retryTriggerCount,
+            "requiresFullRetry":!triggers.isEmpty,"retryTriggerCount":triggers.count,
             "nativeFailureCounts":failureCounts,"nativeFailureSamples":nativeFailureSamples,
             "omittedNativeFailures":max(0,nativeFailures-nativeFailureSamples.count)]
         value["collection"] = diagnostics.filter { !["traceContainers","traceNodes"].contains($0.key) }

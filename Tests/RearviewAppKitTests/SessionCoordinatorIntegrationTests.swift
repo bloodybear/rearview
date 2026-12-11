@@ -319,7 +319,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         try await verifyAXPartialSettle(correction: true)
     }
 
-    private func verifyAXPartialSettle(correction: Bool) async throws {
+    func testRepeatedPartialSnapshotsPartialSettle() async throws {
+        try await verifyAXPartialSettle(correction: false, status: .partial)
+    }
+
+    private func verifyAXPartialSettle(correction: Bool, status: AXCollectionStatus = .complete) async throws {
         let defaults = UserDefaults.standard
         let key = AXCoordinateCorrection.enabledKey
         let saved = defaults.object(forKey: key)
@@ -330,7 +334,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         context.setFillColor(gray:40.0/255,alpha:1);context.fill(CGRect(x:0,y:0,width:320,height:240))
         context.setFillColor(gray:1,alpha:1);context.fill(CGRect(x:140,y:100,width:32,height:32))
         let changed=try XCTUnwrap(context.makeImage())
-        let snapshot=try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":"complete"])
+        let snapshot=try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":status.rawValue])
         let ax=TestAXProvider(snapshot:snapshot), capture=TestCaptureProvider(stillImage:changed), output=TestOutputSink()
         let ocr=TestOCRProvider(batch:makeBatch(lines:[]))
         let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,
@@ -396,7 +400,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     func testAXScrollReuseDisabledDoesNotProjectCachedResults() async throws {
         try await verifyAXScrollReuse(enabled:false)
     }
-    private func verifyAXScrollReuse(enabled:Bool) async throws {
+    func testRepeatedPartialSnapshotsScrollReuse() async throws {
+        try await verifyAXScrollReuse(enabled: true, status: .partial)
+    }
+
+    private func verifyAXScrollReuse(enabled:Bool, status: AXCollectionStatus = .complete) async throws {
         let defaults=UserDefaults.standard
         let keys=[AXPartialPreference.key,AXScrollPreference.key,AXCoordinateCorrection.enabledKey,"axScrollPreviewEnabled"]
         let saved=keys.map { defaults.object(forKey:$0) }
@@ -414,7 +422,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             return try XCTUnwrap(context.makeImage())
         }
         let final=try image(26)
-        let ax=TestAXProvider(snapshot:try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":"complete"]))
+        let ax=TestAXProvider(snapshot:try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":status.rawValue]))
         let capture=TestCaptureProvider(stillImage:final),ocr=TestOCRProvider(batch:makeBatch(lines:[]))
         let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,targetResolver:TestTargetResolver(),
             ocr:ocr,ax:ax,outputSink:TestOutputSink(),createsOutputWindow:false,translatesAXParagraphs:false)
