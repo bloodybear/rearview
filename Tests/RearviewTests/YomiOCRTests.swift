@@ -26,6 +26,7 @@ struct YomiOCRTests {
         AppSettings.reset(to: defaults)
         for provider in OCRProvider.allCases {
             #expect(OCRProviderSettings.load(provider: provider, from: defaults).minimumIntervalMilliseconds == (provider == .yomi ? 250 : 500))
+            #expect(CapturePolicy.load(from: defaults, provider: provider).realtimeOCRIntervalMilliseconds == (provider == .yomi ? 250 : 500))
             #expect(OCRProviderSettings.load(provider: provider, from: defaults).minimumConfidence == 0.1)
         }
     }

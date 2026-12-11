@@ -386,8 +386,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateCapturePolicyControls(CapturePolicy.load())
         ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRRecognitionPolicy.minimumConfidence)
         ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
+        partialAXSwitch.state = AXPartialPreference.enabled() ? .on : .off
+        partialAXIntervalField.integerValue = AXPartialPreference.interval()
+        partialAXIntervalStepper.integerValue = partialAXIntervalField.integerValue
+        partialAXIntervalField.isEnabled = AXPartialPreference.enabled()
+        partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
+        scrollAXSwitch.state = AXScrollPreference.load() ? .on : .off
+        scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
         partialOCRSwitch.state = OCRPartialPreference.enabled() ? .on : .off
-        scrollOCRSwitch.state = UserDefaults.standard.bool(forKey: OCRScrollPreference.key) ? .on : .off
+        scrollOCRSwitch.state = OCRScrollPreference.load() ? .on : .off
         let refinementPolicy = RefinementOCRPolicy.load()
         automaticStrategyPopup.selectItem(withTitle: refinementPolicy.automaticStrategy.title)
         manualStrategyPopup.selectItem(withTitle: refinementPolicy.manualStrategy.title)
@@ -571,7 +578,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("이미지를 저장할 폴더를 선택합니다."), control: makeImageSaveDirectoryControl()),
             makePreferenceRow(title: L10n.text("이미지 파일명 규칙"), description: L10n.text("{yyyy}, {MM}, {dd}, {HH}, {mm}, {ss}, {counter} 토큰을 사용할 수 있습니다."), control: imageSaveFilenameField),
         ])
-        scrollAXSwitch.state = UserDefaults.standard.bool(forKey: AXScrollPreference.key) ? .on : .off
+        scrollAXSwitch.state = AXScrollPreference.load() ? .on : .off
         scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
         scrollAXSwitch.target = self
         scrollAXSwitch.action = #selector(scrollAXChanged(_:))

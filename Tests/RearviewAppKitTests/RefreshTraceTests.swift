@@ -4,6 +4,20 @@ import XCTest
 @testable import Rearview
 
 final class RefreshTraceTests: XCTestCase {
+    @MainActor func testDefaultRecordingHasNoTimeLimitAndElapsedFreezesAfterStop() async throws {
+        XCTAssertFalse(RefreshTrace.Limits().seconds.isFinite)
+        let trace = RefreshTrace(), root = folder()
+        defer { try? FileManager.default.removeItem(at:root) }
+        try trace.start(root:root,settings:[:])
+        XCTAssertTrue(trace.isRecording)
+        XCTAssertEqual(trace.elapsedTitle,"00:00")
+        trace.stop(reason:"debug_disabled")
+        let elapsed = trace.elapsed
+        await trace.waitUntilFinished()
+        XCTAssertEqual(trace.elapsed,elapsed)
+        XCTAssertEqual(trace.stopReasonTitle,"개발자 기능 꺼짐")
+        XCTAssertTrue(FileManager.default.fileExists(atPath:root.appendingPathComponent("index.html").path))
+    }
     private func folder() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("RefreshTraceTests-\(UUID())") }
     private func image() -> CGImage {
         let c=CGContext(data:nil,width:64,height:48,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!

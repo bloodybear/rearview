@@ -4,7 +4,10 @@ import Foundation
 enum OCRScrollPreference {
     static let key = "ocr.scrollUpdates.enabled"
     static func enabled(in defaults: UserDefaults = .standard) -> Bool {
-        OCRPartialPreference.enabled(in: defaults) && (defaults.object(forKey: key) == nil || defaults.bool(forKey: key))
+        OCRPartialPreference.enabled(in: defaults) && load(from: defaults)
+    }
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
 }
 

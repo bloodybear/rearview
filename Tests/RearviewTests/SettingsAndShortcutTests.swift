@@ -355,6 +355,7 @@ struct SettingsAndShortcutTests {
         )
         let overlayIDs = overlay.map(\.id)
         #expect(!overlayIDs.contains(.docking))
+        #expect(overlayIDs.contains(.refreshTrace))
         #expect(OverlayControlBarCatalog.compactOrder == [
             .refreshMode, .translationDirection, .displayMode, .application
         ])
@@ -378,10 +379,10 @@ struct SettingsAndShortcutTests {
             == overlayIDs.firstIndex(of: .translationDirection).map { $0 + 1 })
         #expect(overlay.contains(where: { $0.id == .search }))
         #expect(!overlay.contains(where: { $0.id == .zoomOut }))
-        #expect(overlayControlBarResponsiveLayout(width: 900, items: overlay)
+        #expect(overlayControlBarResponsiveLayout(width: 1000, items: overlay)
             == OverlayControlBarResponsiveLayout(visibleItemIDs: overlayIDs, overflowItemIDs: []))
         let overlayCompactPresentation = overlayControlBarResponsivePresentation(
-            width: 814,
+            width: 814 + OverlayControlBarMetrics.iconControlWidth + OverlayControlBarMetrics.itemSpacing,
             items: overlay,
             includesChrome: true,
             minimumSpacerWidth: OverlayControlBarMetrics.itemSpacing
@@ -400,6 +401,7 @@ struct SettingsAndShortcutTests {
         let releaseOverlay = OverlayControlBarCatalog.availableItems(
             displayMode: .overlay, debugFeaturesEnabled: false
         )
+        #expect(!releaseOverlay.contains(where: { $0.id == .refreshTrace }))
         #expect(overlayControlBarResponsiveLayout(width: 850, items: releaseOverlay)
             == OverlayControlBarResponsiveLayout(
                 visibleItemIDs: releaseOverlay.map(\.id), overflowItemIDs: []

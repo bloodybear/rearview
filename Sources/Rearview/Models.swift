@@ -1408,7 +1408,10 @@ struct OCRProviderSettings: Equatable, Sendable {
 enum AXScrollPreference {
     static let key = "ax.scrollUpdates.enabled"
     static func enabled(in defaults: UserDefaults = .standard) -> Bool {
-        AXPartialPreference.enabled(in: defaults) && (defaults.object(forKey: key) == nil || defaults.bool(forKey: key))
+        AXPartialPreference.enabled(in: defaults) && load(from: defaults)
+    }
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
 }
 
@@ -1468,14 +1471,10 @@ struct CapturePolicy: Equatable, Sendable {
     }
 
     static func load(from defaults: UserDefaults = .standard, provider: OCRProvider = .load()) -> CapturePolicy {
-        let realtimeOCRIntervalMillisecondsKey = OCRProviderSettings.intervalKey(for: provider)
         return CapturePolicy(
             targetFPS: defaults.object(forKey: targetFPSKey) == nil
                 ? defaultTargetFPS : defaults.integer(forKey: targetFPSKey),
-            realtimeOCRIntervalMilliseconds:
-                defaults.object(forKey: realtimeOCRIntervalMillisecondsKey) == nil
-                ? defaultRealtimeOCRIntervalMilliseconds
-                : defaults.integer(forKey: realtimeOCRIntervalMillisecondsKey),
+            realtimeOCRIntervalMilliseconds: OCRProviderSettings.load(provider: provider, from: defaults).minimumIntervalMilliseconds,
             axRefreshIntervalMilliseconds: defaults.object(forKey: axRefreshIntervalMillisecondsKey) == nil
                 ? AppDefaults.axRefreshIntervalMilliseconds : defaults.integer(forKey: axRefreshIntervalMillisecondsKey),
             axPartialIntervalMilliseconds: AXPartialPreference.interval(in: defaults),

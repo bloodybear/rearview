@@ -141,11 +141,29 @@ final class RefreshTraceStore: @unchecked Sendable {
 /// Developer-only explicit recording. Heavy work is never performed on the capture path.
 @MainActor final class RefreshTrace {
     static let shared = RefreshTrace()
-    struct Limits { var seconds: Double = 30; var bytes = 512*1024*1024; var pendingBytes = 64*1024*1024; var drainSeconds: Double = 10 }
+    struct Limits { var seconds: Double = .infinity; var bytes = 512*1024*1024; var pendingBytes = 64*1024*1024; var drainSeconds: Double = 10 }
     private(set) var isRecording = false
     private(set) var isFinishing = false
     private(set) var lastDirectory: URL?
     private(set) var lastError: String?
+    private(set) var startedAt: TimeInterval?
+    private(set) var stoppedAt: TimeInterval?
+    var elapsed: TimeInterval { guard let startedAt else { return 0 }; return max(0, (stoppedAt ?? ProcessInfo.processInfo.systemUptime)-startedAt) }
+    var elapsedTitle: String {
+        let seconds = Int(elapsed)
+        return seconds >= 3600 ? String(format:"%02d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60) : String(format:"%02d:%02d",seconds/60,seconds%60)
+    }
+    var stopReason: String { reason }
+    var stopReasonTitle: String {
+        switch reason {
+        case "session_ended": return "세션 종료"
+        case "debug_disabled": return "개발자 기능 꺼짐"
+        case "pending_memory_limit": return "저장 대기 메모리 제한"
+        case "storage_failure_or_limit": return "저장 오류 또는 용량 제한"
+        case "time_limit": return "시간 제한"
+        default: return "사용자 종료"
+        }
+    }
     var onChange: (() -> Void)?
     private var store: RefreshTraceStore?
     private var timer: Task<Void,Never>?
@@ -178,10 +196,11 @@ final class RefreshTraceStore: @unchecked Sendable {
         token = UUID(); lastError = nil; store = next; lastDirectory = root; pendingBytes = 0; serial = 0; assetSerial = 0
         captured = [:]; latestByFrame = [:]; captureFields = [:]; scopedReferences = [:]; tasks = [:]; taskCaptures = [:]; inFlight = []; latestCapture = nil
         taskResults = [:]; waitCaptures = [:]
+        startedAt = ProcessInfo.processInfo.systemUptime; stoppedAt = nil
         isRecording = true; isFinishing = false
         emit(.init(event:"recording.started",fields:settings))
         let current = token
-        timer = Task { try? await Task.sleep(for:.seconds(limits.seconds)); if !Task.isCancelled, self.token == current { self.stop(reason:"time_limit") } }
+        if limits.seconds.isFinite { timer = Task { try? await Task.sleep(for:.seconds(limits.seconds)); if !Task.isCancelled, self.token == current { self.stop(reason:"time_limit") } } }
         onChange?(); return root
     }
     func capture(_ image: CGImage, id: UInt64, session: UUID, generation: Int, stream: String, fields: [String:String]) {
@@ -377,6 +396,7 @@ final class RefreshTraceStore: @unchecked Sendable {
     }
     func stop(reason: String = "user") {
         guard isRecording else { return }
+        stoppedAt = ProcessInfo.processInfo.systemUptime
         self.reason = reason
         isRecording = false; isFinishing = true; timer?.cancel(); timer = nil
         emit(.init(event:"recording.stopped",fields:["reason":reason])); onChange?()

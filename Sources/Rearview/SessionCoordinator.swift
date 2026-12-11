@@ -1878,7 +1878,16 @@ final class SessionCoordinator {
         onOverlayPresentationChange?()
     }
     func setMirrorAlwaysOnTop(_ enabled: Bool) { mirror?.setAlwaysOnTop(enabled) }
-    func setDebugFeaturesEnabled(_ enabled: Bool) { mirror?.setDebugFeaturesEnabled(enabled) }
+    func setDebugFeaturesEnabled(_ enabled: Bool) {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        if !enabled, RefreshTrace.shared.isRecording { RefreshTrace.shared.stop(reason:"debug_disabled"); return }
+        if !enabled, RefreshTrace.shared.isFinishing { return }
+#endif
+        mirror?.setDebugFeaturesEnabled(enabled)
+    }
+    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool) {
+        mirror?.setRefreshTracePresentation(title:title, url:url, recording:recording, finishing:finishing)
+    }
 
     func setCapturePolicy(_ policy: CapturePolicy) async {
         let previous = capturePolicy

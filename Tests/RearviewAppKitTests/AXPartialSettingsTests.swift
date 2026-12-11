@@ -38,15 +38,30 @@ final class AXPartialSettingsTests: XCTestCase {
     }
     @MainActor func testAXSettingsControlsSaveAndDisablePartialInterval() throws {
         let defaults = UserDefaults.standard
-        let keys = [AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key]
+        let keys = [AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, OCRScrollPreference.key, OCRPartialPreference.key]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key,value) in zip(keys,saved) { if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) } } }
         defaults.removeObject(forKey: AXPartialPreference.key)
         defaults.removeObject(forKey: AXPartialPreference.intervalKey)
+        defaults.removeObject(forKey: AXScrollPreference.key)
+        defaults.removeObject(forKey: OCRScrollPreference.key)
+        defaults.removeObject(forKey: OCRPartialPreference.key)
         let controller = SettingsWindowController()
         defer { controller.close() }
         func views(_ view:NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let root = try XCTUnwrap(controller.window?.contentView)
+        let ocrCategory = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == "OCR" })
+        ocrCategory.performClick(nil)
+        let ocrScroll = try XCTUnwrap(views(root).compactMap { $0 as? NSSwitch }.first {
+            $0.action.map(NSStringFromSelector) == "scrollOCRChanged:"
+        })
+        XCTAssertEqual(ocrScroll.state, .on)
+        defaults.set(false, forKey: OCRScrollPreference.key)
+        controller.refresh()
+        XCTAssertEqual(ocrScroll.state, .off)
+        defaults.removeObject(forKey: OCRScrollPreference.key)
+        controller.refresh()
+        XCTAssertEqual(ocrScroll.state, .on)
         let category = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == "AX" })
         category.performClick(nil)
         func row(_ title:String) throws -> NSView {
@@ -60,6 +75,7 @@ final class AXPartialSettingsTests: XCTestCase {
         XCTAssertTrue(field.sendAction(try XCTUnwrap(field.action),to:field.target))
         XCTAssertEqual(AXPartialPreference.interval(),0)
         let scroll = try XCTUnwrap(views(try row("스크롤 시 기존 결과 재사용")).compactMap { $0 as? NSSwitch }.first)
+        XCTAssertEqual(scroll.state, .on)
         scroll.state = .on
         XCTAssertTrue(scroll.sendAction(try XCTUnwrap(scroll.action),to:scroll.target))
         XCTAssertTrue(AXScrollPreference.enabled())
@@ -71,7 +87,21 @@ final class AXPartialSettingsTests: XCTestCase {
         XCTAssertFalse(scroll.isEnabled)
         XCTAssertTrue(defaults.bool(forKey:AXScrollPreference.key),"Keep the saved setting when partial updates are disabled")
         controller.refresh()
+        XCTAssertEqual(scroll.state, .on, "Retain the preference while partial updates are disabled")
+        defaults.set(false, forKey: AXScrollPreference.key)
+        controller.refresh()
+        XCTAssertEqual(scroll.state, .off)
+        defaults.removeObject(forKey: AXScrollPreference.key)
+        defaults.removeObject(forKey: AXPartialPreference.key)
+        controller.refresh()
+        XCTAssertEqual(scroll.state, .on, "Reset restores the displayed default")
+        XCTAssertTrue(scroll.isEnabled)
         _ = try row("전체 AX 최소 간격")
         XCTAssertEqual(AXPartialPreference.interval(),0)
+        defaults.removeObject(forKey: AXPartialPreference.intervalKey)
+        controller.refresh()
+        XCTAssertEqual(toggle.state, .on)
+        XCTAssertEqual(field.integerValue, 50)
+        XCTAssertTrue(field.isEnabled)
     }
 }

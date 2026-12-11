@@ -162,6 +162,7 @@ enum OverlayControlBarItemID: String, CaseIterable, Sendable {
     case docking
     case opacity
     case debug
+    case refreshTrace
 }
 
 enum OverlayControlBarItemGroup: Equatable, Sendable {
@@ -194,6 +195,7 @@ enum OverlayControlBarOverflowPresentation: Sendable {
     case dockingMenu
     case opacityPopover
     case debugAction
+    case refreshTraceAction
 }
 
 struct OverlayControlBarItemDefinition: Sendable {
@@ -296,7 +298,8 @@ enum OverlayControlBarCatalog {
         .init(id: .opacity, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .opacityPopover),
         .init(id: .debug, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
-              overflowPresentation: .debugAction, requiresDebugFeatures: true)
+              overflowPresentation: .debugAction, requiresDebugFeatures: true),
+        .init(id: .refreshTrace, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth, overflowPresentation: .refreshTraceAction, requiresDebugFeatures: true)
     ]
 
     static func availableItems(
@@ -356,7 +359,7 @@ func overlayControlBarShortcutSource(
     case .fitWindowToContent: .toolbar(.fitWindowToContent)
     case .followSelectionSize: .toolbar(.followSelectionSize)
     case .debug: .toolbar(.debugOverlay)
-    case .docking, .opacity: nil
+    case .docking, .opacity, .refreshTrace: nil
     }
 }
 
@@ -923,6 +926,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private let followSelectionSizeButton = OverlayControlBarButton()
     private let dockingButton = OverlayControlBarButton()
     private let opacityButton = OverlayControlBarButton()
+    private let traceButton = OverlayControlBarButton()
     private let debugButton = OverlayControlBarButton()
     private let overflowButton = OverlayControlBarButton()
     private let overflowControlHost = OverlayControlBarControlHost()
@@ -1241,6 +1245,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             opacityButton, symbol: opacityControlSymbolName, toolTip: L10n.text("불투명도 조절"),
             action: #selector(showOpacityControlsFromButton(_:))
         )
+        configureButton(traceButton, symbol: "record.circle", toolTip: "갱신 추적 시작", action: #selector(toggleRefreshTrace))
         configureButton(
             debugButton, symbol: "ladybug.fill", toolTip: toolbarShortcutToolTip(
                 L10n.text("OCR 디버그 오버레이"), action: .debugOverlay
@@ -1424,6 +1429,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         case .followSelectionSize: followSelectionSizeButton
         case .docking: dockingButton
         case .opacity: opacityButton
+        case .refreshTrace: traceButton
         case .debug: debugButton
         }
     }
@@ -2740,6 +2746,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 L10n.text("불투명도 조절…"), symbol: opacityControlSymbolName,
                 action: #selector(showOpacityControlsFromMenu)
             )
+        case .refreshTraceAction:
+            let item = actionMenuItem(traceButton.toolTip ?? "갱신 추적", symbol: "record.circle", action: #selector(toggleRefreshTrace))
+            item.isEnabled = traceButton.isEnabled
+            return item
         case .debugAction:
             let debugItem = actionMenuItem(
                 L10n.text("OCR 디버그 오버레이"), symbol: "ladybug",
@@ -2800,6 +2810,19 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onRefreshModeChange?(sender.tag == 0 ? .automatic : .manual)
     }
 
+    func setRefreshTraceState(recording: Bool, finishing: Bool) {
+        traceButton.image = symbol(recording ? "stop.circle.fill" : "record.circle", description: "갱신 추적")
+        traceButton.contentTintColor = recording ? .systemRed : .labelColor
+        traceButton.isEnabled = !finishing
+        let title = finishing ? "갱신 추적 저장 중…" : recording ? "갱신 추적 종료" : "갱신 추적 시작"
+        setTooltip(title, for: traceButton)
+        traceButton.setAccessibilityLabel(title)
+    }
+    @objc private func toggleRefreshTrace() {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        NotificationCenter.default.post(name: Notification.Name("RearviewToggleRefreshTrace"), object: nil)
+#endif
+    }
     @objc private func toggleOCRDebugOverlay() { onOCRDebugOverlayToggle?() }
 
     @objc private func showOpacityControlsFromMenu() {
@@ -3076,7 +3099,15 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             "overlay control bar: tooltip panel must not animate when ordered"
         )
 
-        let wideWidth: CGFloat = 900
+        // Fit every catalog item at its full text width, including developer controls.
+        let wideItems = OverlayControlBarCatalog.availableItems(
+            displayMode: .overlay, debugFeaturesEnabled: true
+        )
+        let wideWidth = OverlayControlBarMetrics.horizontalInset * 2
+            + OverlayControlBarMetrics.dragHandleWidth
+            + OverlayControlBarMetrics.closeWidth
+            + wideItems.reduce(CGFloat.zero) { $0 + $1.width }
+            + CGFloat(wideItems.count + 2) * OverlayControlBarMetrics.itemSpacing
         setDebugFeaturesEnabled(true)
         panel?.setFrame(
             CGRect(x: 0, y: 0, width: wideWidth, height: OverlayControlBarMetrics.height),
@@ -3161,6 +3192,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             )
         }
 
+        panel?.setFrame(
+            CGRect(x: 0, y: 0, width: wideWidth, height: OverlayControlBarMetrics.height),
+            display: false
+        )
         updateResponsivePresentation(for: wideWidth)
         container.layoutSubtreeIfNeeded()
         record(

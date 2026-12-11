@@ -3,6 +3,32 @@ import NotionAXCore
 import CoreText
 import ApplicationServices
 
+@MainActor private final class RefreshTraceOpenButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor private final class RefreshTraceNotice: NSStackView {
+    private let label = MirrorStatusCapsule()
+    let openButton = RefreshTraceOpenButton(title: "보고서 열기", target: nil, action: nil)
+    private var url: URL?
+    init() {
+        super.init(frame:.zero)
+        orientation = .horizontal; spacing = 6
+        openButton.title = "보고서 열기"
+        openButton.bezelStyle = .rounded
+        openButton.target = self; openButton.action = #selector(openReport)
+        addArrangedSubview(label); addArrangedSubview(openButton)
+        isHidden = true; openButton.isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func update(_ title: String, url: URL?) {
+        self.url = url; label.toolTip = title
+        label.show(title:title, symbol:url == nil ? "record.circle" : "checkmark.circle.fill", warning:title.contains("실패") || title.contains("제한"))
+        isHidden = title.isEmpty; openButton.isHidden = url == nil
+    }
+    @objc private func openReport() { if let url { NSWorkspace.shared.open(url.appendingPathComponent("index.html")) } }
+}
+
 enum OpacityPopoverMetrics {
     static let width: CGFloat = 344
     static let doubleRowHeight: CGFloat = 110
@@ -514,8 +540,9 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
         }
     }
 
-    func show(title: String, symbol: String) {
+    func show(title: String, symbol: String, warning: Bool = false) {
         show(title: title, isProcessing: false, symbol: symbol)
+        if warning { label.textColor = .systemOrange; resultIcon.contentTintColor = .systemOrange }
     }
 
     private func show(title: String, isProcessing: Bool, symbol: String? = nil, failure: SessionFailure? = nil) {
@@ -635,12 +662,14 @@ private final class MirrorSaveRevealButton: NSButton {
 
 @MainActor
 private final class OverlayPassThroughContentView: NSView {
+    weak var traceInteractiveView: NSView?
     weak var interactiveView: NSView?
     weak var statusCapsule: MirrorStatusCapsule?
     weak var backgroundInteractiveView: NSView?
     var allowsBackgroundInteraction = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let target = traceInteractiveView, !target.isHidden, target.bounds.contains(target.convert(point, from:self)) { return target }
         if let interactiveView, !interactiveView.isHidden {
             let pointInTarget = interactiveView.convert(point, from: self)
             if interactiveView.bounds.contains(pointInTarget) {
@@ -877,6 +906,7 @@ private final class OverlaySearchPanel: NSPanel {
 @MainActor
 final class TranslationOverlayPanel: NSPanel {
     let translationView = NativeTranslationMirrorView()
+    private let traceNotice = RefreshTraceNotice()
     private let statusCapsule = MirrorStatusCapsule()
     private let statusStack = NSStackView()
     private let saveRevealButton = MirrorSaveRevealButton()
@@ -929,12 +959,15 @@ final class TranslationOverlayPanel: NSPanel {
         translationView.translatesAutoresizingMaskIntoConstraints = false
         statusCapsule.translatesAutoresizingMaskIntoConstraints = false
         pauseBadge.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.orientation = .horizontal
-        statusStack.alignment = .centerY
+        statusStack.orientation = .vertical
+        statusStack.alignment = .centerX
         statusStack.spacing = 4
         statusStack.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.addArrangedSubview(statusCapsule)
-        statusStack.addArrangedSubview(saveRevealButton)
+        statusStack.addArrangedSubview(traceNotice)
+        let processingRow = NSStackView(views:[statusCapsule, saveRevealButton])
+        processingRow.orientation = .horizontal; processingRow.alignment = .centerY; processingRow.spacing = 4
+        statusStack.addArrangedSubview(processingRow)
+        container.traceInteractiveView = traceNotice.openButton
         container.interactiveView = saveRevealButton
         container.statusCapsule = statusCapsule
         container.backgroundInteractiveView = translationView
@@ -1129,6 +1162,7 @@ final class TranslationOverlayPanel: NSPanel {
         saveRevealButton.isHidden = !visible
         updateInteraction()
     }
+    func setTraceNotice(_ title: String, url: URL?) { traceNotice.update(title, url:url); updateInteraction() }
     func setPaused(_ paused: Bool) { pauseBadge.isHidden = !paused }
 
     func setWindowTrackingWaiting(_ waiting: Bool) { trackingBadge.isHidden = !waiting }
@@ -1156,7 +1190,7 @@ final class TranslationOverlayPanel: NSPanel {
         ))
         translationView.fullTextHoverEnabled = allowsTranslationInteraction
         container.allowsBackgroundInteraction = allowsTranslationInteraction
-        ignoresMouseEvents = !(saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
+        ignoresMouseEvents = !(!traceNotice.openButton.isHidden || saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
 
     }
 }
@@ -1400,6 +1434,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private let overlaySearchPanel: OverlaySearchPanel
     private let overlayControlBar: OverlayControlBarController
     private let mirrorControlBar: OverlayControlBarController
+    private let traceNotice = RefreshTraceNotice()
     private let statusCapsule = MirrorStatusCapsule()
     private let statusStack = NSStackView()
     private let saveRevealButton = MirrorSaveRevealButton()
@@ -1590,12 +1625,14 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         let contentContainer = NSView()
         mirrorView.translatesAutoresizingMaskIntoConstraints = false
         statusCapsule.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.orientation = .horizontal
-        statusStack.alignment = .centerY
+        statusStack.orientation = .vertical
+        statusStack.alignment = .centerX
         statusStack.spacing = 4
         statusStack.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.addArrangedSubview(statusCapsule)
-        statusStack.addArrangedSubview(saveRevealButton)
+        statusStack.addArrangedSubview(traceNotice)
+        let processingRow = NSStackView(views:[statusCapsule, saveRevealButton])
+        processingRow.orientation = .horizontal; processingRow.alignment = .centerY; processingRow.spacing = 4
+        statusStack.addArrangedSubview(processingRow)
         pauseBadge.translatesAutoresizingMaskIntoConstraints = false
         zoomBadge.translatesAutoresizingMaskIntoConstraints = false
         searchBar.translatesAutoresizingMaskIntoConstraints = false
@@ -2801,6 +2838,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         if changed, active, notifySelectionBegin {
             onTextSelectionBegin?()
         }
+    }
+
+    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool) {
+        traceNotice.update(title, url:url)
+        overlayPanel.setTraceNotice(title, url:url)
+        controlBars.forEach { $0.setRefreshTraceState(recording:recording, finishing:finishing) }
     }
 
     func setOCRDebugOverlay(_ enabled: Bool) {
