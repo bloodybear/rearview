@@ -1,0 +1,58 @@
+"""Drive an AX sequence collector for an already verified Notion replay."""
+import argparse
+import json
+import subprocess
+import time
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("replay", type=Path, help="Current scenario result.json")
+parser.add_argument("output", type=Path, help="New measurement directory")
+args = parser.parse_args()
+repo = Path(__file__).resolve().parents[2]
+data = json.loads(args.replay.read_text())
+if data["status"] not in ("verified","complete","partial") or not data.get("documentUnchanged"):
+    parser.error("Supply a completed replay with verified document integrity")
+out = args.output.resolve()
+out.mkdir(parents=True, exist_ok=False)
+control = out / "control"
+control.mkdir()
+(control / "phases.json").write_text('["initial","after-scroll"]')
+cmd = ["open","-n","-g","-W","-a",str(repo / "dist/Rearview-dev.app"),
+       "--stdout",str(out / "stdout.log"),"--stderr",str(out / "stderr.log"),"--args",
+       "--collect-ax-report","--root",str(repo / "notion-fixtures"),"--run-id",data["runId"],
+       "--ax-repeat","1","--ax-report-sequence-control",str(control),"--ax-measure-auto-scroll",
+       "--ax-measure-live-draw","--export-diagnostics","--refresh-trace-root",str(out / "traces"),
+       "--command-status-file",str(out / "status"),"--ax-coordinate-correction","yomi",
+       "-ax.partialUpdates.enabled","YES","-ax.scrollUpdates.enabled","YES",
+       "-axRefreshIntervalMilliseconds","250","-ax.partialMinimumIntervalMilliseconds","50",
+       "-axSettleMilliseconds","200","-translationDisplayMode","overlay"]
+proc = subprocess.Popen(cmd)
+try:
+    deadline = time.monotonic()+120
+    while not (control / "ready-0.json").exists():
+        if proc.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("initial phase failed")
+        time.sleep(.2)
+    frame = data["screenshot"]["frame"]
+    viewport = data["screenshot"].get("viewport") or frame
+    x = viewport["x"] + viewport["width"]*.65-frame["x"]
+    y = viewport["y"] + viewport["height"]*.55-frame["y"]
+    actions = []
+    for index,direction in enumerate(["down"]*3+["up"]*3+["down","up"]*3):
+        started = time.clock_gettime(time.CLOCK_UPTIME_RAW)
+        with (out / f"scroll-{index}.log").open("w") as log:
+            subprocess.run(["orca","computer","scroll","--app","notion.id","--x",str(x),"--y",str(y),
+                            "--direction",direction,"--pages",".9","--no-screenshot","--json"],
+                           stdout=log, stderr=subprocess.STDOUT, timeout=40, check=True)
+        actions.append(dict(direction=direction,start=started,end=time.clock_gettime(time.CLOCK_UPTIME_RAW)))
+    (out / "actions.json").write_text(json.dumps(actions,indent=2))
+    time.sleep(2)
+    (control / "continue-1.json").write_text("{}")
+    proc.wait(timeout=90)
+finally:
+    if proc.poll() is None:
+        (control / "abort.json").write_text("{}")
+        (control / "continue-1.json").write_text("{}")
+if proc.returncode or (out / "status").read_text().strip() != "0":
+    raise SystemExit("Collector reported an incomplete phase. Inspect the saved trace and status.")

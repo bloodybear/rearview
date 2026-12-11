@@ -51,7 +51,9 @@ with (root / "fixture.log").open("w") as log:
                         result = subprocess.run(cmd, stdout=stream, stderr=stream)
                     data = json.loads((cell / "live.json").read_text()) if (cell / "live.json").exists() else {}
                     row = dict(provider=provider, scenario=scenario, fps=fps, exit=result.returncode)
-                    if result.returncode == 0 and data.get("overlay") and data["runs"]:
+                    if (result.returncode == 0 and data.get("overlay") and data.get("runs")
+                            and data.get("captureFPS") == fps and len(data["rows"]) == 6
+                            and all(not r["timeout"] for r in data["rows"])):
                         times = sorted(r["drawLatencyMS"] for r in data["rows"] if not r["timeout"])
                         burst = data["runs"][0]
                         commands = burst["burstCommands"]
@@ -67,3 +69,5 @@ with (root / "fixture.log").open("w") as log:
     finally:
         proc.terminate()
         proc.wait()
+if not summary or any("medianMS" not in row for row in summary):
+    raise SystemExit("One or more measurements failed. See summary.json and cell logs.")
