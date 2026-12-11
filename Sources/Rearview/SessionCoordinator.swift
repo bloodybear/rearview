@@ -200,9 +200,6 @@ final class SessionCoordinator {
         let image: CGImage
         let frameID: UInt64
         let receivedAt: UInt64
-        var scrollAnchorRequestID: UUID? = nil
-        var scrollAlignmentReference = false
-        var appliesScrollCoordinateCorrection = false
     }
     struct AXTranslatedFrame: Sendable {
         let frame: AXFrameSnapshot
@@ -220,7 +217,6 @@ final class SessionCoordinator {
     private(set) var latestAXRenderedFrame: MirrorFrame?
     private(set) var latestAXTranslation: AXTranslatedFrame?
     #if !LST_EXCLUDE_DEBUG_FEATURES
-    var onAXScrollProbeFrames: ((CGImage, CGImage, CGRect, [String: String]) -> Void)?
     #endif
     var onAXTranslation: ((AXTranslatedFrame) -> Void)?
     var onAXPresentation: ((AXTranslatedFrame) -> Void)?
@@ -680,9 +676,7 @@ final class SessionCoordinator {
         return AXExtractionRequest(processID:app.processID,windowID:windowID,windowFrame:windowFrame,
             selectionRegion:screenCaptureRect(for:selection,screenFrame:screen.frame,displayBounds:CGDisplayBounds(displayID)),
             collectParentTextDiagnostics:CommandLine.arguments.contains("--ax-collect-parent-values"), visibleFirst: visibleFirstAXCollection,
-            pruneOffscreenBranches: pruneOffscreenAXBranches, prefetch: prefetchEnabled,
-            retainScrollAnchors: scrollCoordinateCorrectionEnabled,
-            readsScrollAnchorPositions: (scrollCoordinateCorrectionEnabled) && capturePolicy.axScrollMethod == .ax)
+            pruneOffscreenBranches: pruneOffscreenAXBranches, prefetch: prefetchEnabled)
     }
 
     private func axPresentation(_ value: AXTranslatedFrame, artwork: AXRenderArtwork) -> MirrorFrame {
@@ -701,106 +695,12 @@ final class SessionCoordinator {
         return frame
     }
 
-    private var scrollOptionsRevision = 0
-    private var scrollCorrectionTaskSequence: UInt64?
+    private var coordinateCorrectionRevision = 0
 
-    func scrollOptionsChanged() {
-        invalidateScrollWork(cancelCorrection: !scrollCoordinateCorrectionEnabled)
-    }
-
-    private func invalidateScrollWork(cancelCorrection: Bool) {
-        scrollOptionsRevision += 1
+    func coordinateCorrectionChanged() {
+        coordinateCorrectionRevision += 1
         yomiAlignment.clearRecognition()
-        if cancelCorrection, scrollCorrectionTaskSequence == ocrTaskSequence {
-            ocrTask?.cancel()
-        }
-    }
-
-    private var scrollCoordinateCorrectionEnabled: Bool {
-        #if !LST_EXCLUDE_DEBUG_FEATURES
-        if CommandLine.arguments.contains("--ax-show-scroll-coordinate-probe") { return true }
-        #endif
-        return AXCoordinateCorrection.load() == .scroll
-    }
-
-    private func prepareAXScrollCorrection(_ frame: FrameEnvelope, request: AXExtractionRequest,
-                                    diagnosticID: UUID?, origin: MirrorStatusOrigin,
-                                    onCoordinateProbe: ((UUID, CGFloat, Bool) -> Void)? = nil) async {
-        let preferenceRevision = scrollOptionsRevision
-        let method = capturePolicy.axScrollMethod
-        let canCorrect = onCoordinateProbe != nil && scrollCoordinateCorrectionEnabled
-        guard origin == .automatic, translatesAXParagraphs else { return }
-        guard request.retainScrollAnchors, canCorrect else { return }
-        guard let previous = latestAXTranslation, previous.retainedBody == nil,
-              let sourceID = previous.frame.scrollAnchorRequestID,
-              let rendered = latestAXRenderedFrame, rendered.frameID == previous.frame.frameID,
-              rendered.axArtwork != nil, frame.id > rendered.frameID,
-              frame.image.width == previous.frame.image.width, frame.image.height == previous.frame.image.height else {
-            return
-        }
-        let generation = generation, revision = contentRevision, sequence = ocrTaskSequence, epoch = stabilityEpoch
-        // Read these anchors before starting the regular collection on the same AX queue.
-        let observedMotion = await ax.scrollMotion(from: sourceID, to: request)
-        guard !Task.isCancelled, self.generation == generation, self.contentRevision == revision,
-              self.ocrTaskSequence == sequence, self.stabilityEpoch == epoch,
-              self.scrollOptionsRevision == preferenceRevision else {
-            return
-        }
-        guard let motion = observedMotion else {
-            return
-        }
-        let size = CGSize(width: frame.image.width, height: frame.image.height)
-        let currentRegion = AXScrollCorrectionRegion.Region(motion.current, selection: request.selectionRegion, size: size)
-        let displacement: CGFloat?
-        switch method {
-        case .ax:
-            displacement = motion.displacement
-        case .pixel:
-            let before = previous.frame.image, after = frame.image
-            let worker = Task.detached(priority: .userInitiated) {
-                AXScrollPixelProbe.estimate(previous: before, current: after,
-                    body: CGRect(x: currentRegion.viewport.minX, y: size.height - currentRegion.viewport.maxY,
-                                 width: currentRegion.viewport.width, height: currentRegion.viewport.height),
-                    exclusions: currentRegion.exclusions.map {
-                        CGRect(x: $0.minX, y: size.height - $0.maxY, width: $0.width, height: $0.height)
-                    })
-            }
-            let pixels = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
-            displacement = pixels.map { CGFloat($0) * request.selectionRegion.height / size.height }
-        }
-        guard !Task.isCancelled, self.generation == generation, self.contentRevision == revision,
-              self.ocrTaskSequence == sequence, self.stabilityEpoch == epoch,
-              self.scrollOptionsRevision == preferenceRevision,
-              self.capturePolicy.axScrollMethod == method else {
-            return
-        }
-        guard let displacement, displacement.isFinite, displacement != 0 else {
-            return
-        }
-        let stableReference = previous.frame.scrollAlignmentReference
-        if canCorrect, stableReference || previous.frame.appliesScrollCoordinateCorrection {
-            onCoordinateProbe?(sourceID, displacement, stableReference)
-            diagnostics.recordReference(frameID: previous.frame.frameID, to: diagnosticID)
-            diagnostics.event("ax.scroll_coordinate_alignment", frame: diagnosticID, [
-                "frameID": String(frame.id), "displacement": String(Double(displacement)),
-                "method": method.rawValue, "referenceFrameID": String(previous.frame.frameID),
-                "referenceStable": String(stableReference)
-            ])
-        }
-        #if !LST_EXCLUDE_DEBUG_FEATURES
-        if let onAXScrollProbeFrames {
-            let viewport = currentRegion.viewport
-            onAXScrollProbeFrames(previous.frame.image, frame.image,
-                CGRect(x: viewport.minX, y: size.height - viewport.maxY, width: viewport.width, height: viewport.height),
-                ["before": String(previous.frame.frameID), "current": String(frame.id),
-                 "method": method.rawValue, "displacement": String(Double(displacement))])
-        }
-        #endif
-        return
+        if usesAXExtraction { ocrTask?.cancel() }
     }
 
     private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
@@ -823,8 +723,8 @@ final class SessionCoordinator {
 #endif
             // Stable full collection uses native AX geometry; do not run Yomi OCR
             // or apply motion correction after the screen has settled.
-            let correction: AXCoordinateCorrection = settled ? .none : .load()
-            let correctionRevision = self.scrollOptionsRevision
+            let correction = !settled && AXCoordinateCorrection.load()
+            let correctionRevision = self.coordinateCorrectionRevision
             defer {
                 yomiPreparation?.cancel()
 #if !LST_EXCLUDE_DEBUG_FEATURES
@@ -834,7 +734,6 @@ final class SessionCoordinator {
 #endif
                 if self.generation == activeGeneration, self.ocrTaskSequence == sequence {
                     self.ocrTask = nil; self.ocrTaskRevision = nil
-                    self.scrollCorrectionTaskSequence = nil
                     if !self.processPendingAutomaticFrameIfPossible() { self.armAXSettle() }
                 }
             }
@@ -859,29 +758,12 @@ final class SessionCoordinator {
                 }
                 var collectionRequest = try self.axRequest()
                 diagnosticRequestID=collectionRequest.diagnosticRequestID
-                collectionRequest.trackScrollCoordinates = self.scrollCoordinateCorrectionEnabled
-                if !settled, self.scrollCoordinateCorrectionEnabled {
-                    let preferenceRevision = self.scrollOptionsRevision
-                    var coordinateProbe: (UUID, CGFloat, Bool)?
-                    await self.prepareAXScrollCorrection(frame, request: collectionRequest, diagnosticID: diagnosticID, origin: origin) { coordinateProbe = ($0, $1, $2) }
-                    if self.scrollOptionsRevision != preferenceRevision {
-                        collectionRequest = try self.axRequest()
-                        diagnosticRequestID = collectionRequest.diagnosticRequestID
-                        collectionRequest.trackScrollCoordinates = self.scrollCoordinateCorrectionEnabled
-                        coordinateProbe = nil
-                    }
-                    collectionRequest.scrollCoordinateReference = coordinateProbe?.0
-                    collectionRequest.scrollCoordinateDisplacement = coordinateProbe?.1
-                    if coordinateProbe != nil { self.scrollCorrectionTaskSequence = sequence }
-                    collectionRequest.scrollCoordinateReferenceIsStable = coordinateProbe?.2 ?? true
-                }
                 var comparison: FrameComparisonImage?
                 var scrollImage: FrameComparisonImage?
                 var yomiPlan: AXYomiRecognition.Plan?
                 if self.axPartialUpdatesEnabled {
                     let baseline=self.axPartialBaseline
-                    let compatible = origin == .automatic && !settled && baseline?.key == partialKey &&
-                        collectionRequest.scrollCoordinateDisplacement == nil
+                    let compatible = origin == .automatic && !settled && baseline?.key == partialKey
                     let eligible = compatible && baseline?.fullEpoch == fullEpoch
                     let difference=await self.comparisonWorker.compare(frame.image,frameID:frame.id,
                         reference:compatible ? baseline?.image : nil)
@@ -891,7 +773,7 @@ final class SessionCoordinator {
                     comparison=difference.current
                     var dirty=eligible ? difference.regions : nil
                     var yomiScroll: OCRScrollPlan?
-                    if AXScrollPreference.enabled(), collectionRequest.scrollCoordinateDisplacement == nil {
+                    if AXScrollPreference.enabled() {
                         let broad=(difference.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width*$1.height } > CGFloat(frame.image.width*frame.image.height)*0.25
                         let motion=await self.comparisonWorker.scroll(frame.image,frameID:frame.id,
                             reference:compatible ? baseline?.scrollImage : nil,
@@ -911,9 +793,6 @@ final class SessionCoordinator {
                             "accepted":String(motion.plan != nil),"deltaY":String(motion.plan?.geometry.deltaY ?? 0),
                             "seconds":String(motion.seconds),"referenceFrameID":String(baseline?.image.frameID ?? 0),
                             "reason":motion.plan != nil ? "validated" : (compatible && (!eligible || broad) ? "unresolved_motion":"no_motion_or_baseline")])
-                    } else if AXScrollPreference.enabled() {
-                        self.diagnostics.event("ax.scroll.comparison",frame:diagnosticID,[
-                            "accepted":"false","reason":"coordinate_correction"])
                     }
                     if compatible, let baseline { yomiPlan = .init(reference:baseline.image.frameID,dirty:dirty,scroll:yomiScroll) }
                     if compatible, let dirty, !dirty.isEmpty, let baseline {
@@ -939,7 +818,7 @@ final class SessionCoordinator {
                     RefreshTrace.shared.detail("ax.plan",id:diagnosticID,fields:["strategy":collectionRequest.partialReference == nil ? "full":"partial", "partialReference":collectionRequest.partialReference?.uuidString ?? "", "referenceFrameID":String(self.axPartialBaseline?.image.frameID ?? 0)],boxes:boxes)
                 }
 #endif
-                collectionRequest.trackGeometryObservations = correction == .yomi
+                collectionRequest.trackGeometryObservations = correction
                 let request = collectionRequest
                 if origin == .automatic && !settled && !bypassInterval {
                     let kind: OCRRefreshSchedule.Kind = request.partialReference == nil ? .full : .partial
@@ -963,7 +842,7 @@ final class SessionCoordinator {
                 self.axRefreshSchedule.started(request.partialReference == nil ? .full : .partial, at: .now)
                 let axStarted=DispatchTime.now().uptimeNanoseconds
                 self.diagnostics.event("ax.requested",frame:diagnosticID)
-                if correction == .yomi {
+                if correction {
                     let worker = self.yomiAlignment
                     yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion,captureScale:frame.captureScale,reuseKey:"\(activeGeneration):\(correctionRevision):\(partialKey)",frameID:frame.id,plan:yomiPlan) }
                 }
@@ -1003,11 +882,10 @@ final class SessionCoordinator {
 #endif
                     self.diagnostics.event("ax.yomi_alignment",frame:diagnosticID,yomiResult?.fields ?? [:])
                     guard !Task.isCancelled, self.generation == activeGeneration, self.contentRevision == activeRevision,
-                          self.ocrTaskSequence == sequence, self.scrollOptionsRevision == correctionRevision else { return }
+                          self.ocrTaskSequence == sequence, self.coordinateCorrectionRevision == correctionRevision else { return }
                     self.yomiAlignment.commitRecognition(prepared)
                 }
-                let usedScrollCorrection = request.scrollCoordinateDisplacement != nil
-                if request.partialReference == nil, !usedScrollCorrection, result.status == .complete, self.axSettleEpoch == collectionEpoch,
+                if request.partialReference == nil, result.status == .complete, self.axSettleEpoch == collectionEpoch,
                    self.stabilityEpoch == collectionEpoch, frame.receivedAt >= self.axSettleFrameTime {
                     self.clearAXSettle()
                 }
@@ -1016,11 +894,7 @@ final class SessionCoordinator {
                     window:request.windowFrame,selection:request.selectionRegion,pixels:CGSize(width:frame.image.width,height:frame.image.height),
                     direction:String(describing:self.translationDirection),protection:self.protectsNonSourceText)
                 let (retainedBody,reuseDiagnostic)=self.bodyRetention.resolve(snapshot:result,scope:bodyScope)
-                self.latestAXFrame = AXFrameSnapshot(snapshot:result,renderingSnapshot:yomiResult?.snapshot,coordinateCorrectionDiagnostics:yomiResult?.fields ?? [:],image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt,
-                    scrollAnchorRequestID: request.retainScrollAnchors ? request.diagnosticRequestID : nil,
-                    scrollAlignmentReference: !usedScrollCorrection && request.trackScrollCoordinates && result.status == .complete &&
-                        self.stabilityEpoch == collectionEpoch && self.axSettleEpoch == nil,
-                    appliesScrollCoordinateCorrection: usedScrollCorrection)
+                self.latestAXFrame = AXFrameSnapshot(snapshot:result,renderingSnapshot:yomiResult?.snapshot,coordinateCorrectionDiagnostics:yomiResult?.fields ?? [:],image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt)
                 // Match OCR: atomic updates retain the displayed result until rendering finishes.
                 if !self.translatesAXParagraphs || (self.mirrorUpdateStyle == .progressive && retainedBody == nil) {
                     self.display(MirrorFrame(image:frame.image,translatedItems:[],frameID:frame.id))
@@ -1143,9 +1017,7 @@ final class SessionCoordinator {
                     self.latestAXRenderedFrame = rendered
                     self.display(rendered)
                     self.onAXPresentation?(translated)
-                    if !usedScrollCorrection {
-                        self.bodyRetention.store(value:translated,artwork:artwork,scope:bodyScope)
-                    }
+                    self.bodyRetention.store(value:translated,artwork:artwork,scope:bodyScope)
                     self.recordAXTranslationDiagnostic(translated,id:diagnosticID)
                     self.latestAXTranslation = translated
                     let attempts = entries.filter { ["failed", "translated", "partial"].contains($0.status) }
@@ -1165,7 +1037,7 @@ final class SessionCoordinator {
                 } else {
                     self.showProcessingStatus(.axCompleted(translationFailures:0, imageFailures:0, extractionIncomplete:result.status != .complete),frameID:frame.id,origin:origin)
                 }
-                if result.status == .complete, retainedBody == nil, !usedScrollCorrection, let comparison,
+                if result.status == .complete, retainedBody == nil, let comparison,
                    !Task.isCancelled, self.generation == activeGeneration,
                    self.contentRevision == activeRevision, self.ocrTaskSequence == sequence {
                     await self.ax.commitCollection(requestID:request.diagnosticRequestID)
@@ -1911,7 +1783,6 @@ final class SessionCoordinator {
         cancelOCRWake()
         capturePolicy = policy
         _ = processPendingAutomaticFrameIfPossible()
-        if previous.axScrollMethod != policy.axScrollMethod { invalidateScrollWork(cancelCorrection: true) }
         if previous.axSettleInterval != policy.axSettleInterval ||
             previous.axRefreshIntervalMilliseconds != policy.axRefreshIntervalMilliseconds {
             axSettleTask?.cancel()
@@ -2114,7 +1985,7 @@ final class SessionCoordinator {
         fields["ocrScrollEnabled"] = String(OCRScrollPreference.enabled())
         fields["ocrProvider"] = OCRProvider.load().rawValue
         fields["ocrPartialInterval"] = String(OCRProviderSettings.partialInterval(provider:OCRProvider.load()))
-        fields["axCoordinateCorrection"] = AXCoordinateCorrection.load().rawValue
+        fields["axCoordinateCorrection"] = String(AXCoordinateCorrection.load())
         return fields
     }
 #endif
@@ -2143,7 +2014,7 @@ final class SessionCoordinator {
             "axPartialEnabled":String(AXPartialPreference.enabled()),
             "axScrollUpdatesEnabled":String(AXScrollPreference.enabled()),
             "axPartialIntervalMilliseconds":String(AXPartialPreference.interval()),
-            "axSettleMilliseconds":String(capturePolicy.axSettleMilliseconds),"axScrollMethod":capturePolicy.axScrollMethod.rawValue,
+            "axSettleMilliseconds":String(capturePolicy.axSettleMilliseconds),
             "refinement":String(describing:refinementOCRPolicy),"selection":String(describing:selection),
             "screenFrame":String(describing:selectedScreen?.frame),"screenScale":String(describing:selectedScreen?.backingScaleFactor),
             "overlaySettings":String(describing:overlaySettings),"tracking":String(targetApplicationTracking),
@@ -2236,12 +2107,6 @@ final class SessionCoordinator {
             for key in ["truncated","rangeLimitReached"] where (metadata[key] as? Bool) == true { reasons[key,default:0] += 1 }
             diagnostics.event("ax.work_counts",frame:id,counts)
             diagnostics.event("ax.incomplete_reasons", frame:id, reasons.mapValues(String.init))
-
-            if let records = metadata["scrollCoordinateProbe"] as? [[String: Any]] {
-                let grouped = Dictionary(grouping: records, by: { $0["source"] as? String ?? "unknown" })
-                diagnostics.event("ax.scroll_coordinate_probe", frame: id,
-                                  grouped.mapValues { String($0.count) })
-            }
         }
         diagnostics.mark("ax.extracted",id:id,["nodes":String(result.observations.count),"paragraphs":String(result.paragraphUnits.count),"status":result.status.rawValue])
     }
@@ -2891,7 +2756,7 @@ final class SessionCoordinator {
             RefreshTrace.shared.update(["mode":usesAXExtraction ? "ax":"ocr","provider":OCRProvider.load().rawValue,
                 "ocrPartial":String(OCRPartialPreference.enabled()),"ocrScroll":String(OCRScrollPreference.enabled()),
                 "axPartial":String(AXPartialPreference.enabled()),"axScroll":String(AXScrollPreference.enabled()),
-                "coordinateCorrection":AXCoordinateCorrection.load().rawValue,"axSettleMS":String(capturePolicy.axSettleMilliseconds),
+                "coordinateCorrection":String(AXCoordinateCorrection.load()),"axSettleMS":String(capturePolicy.axSettleMilliseconds),
                 "axFullMS":String(capturePolicy.axRefreshIntervalMilliseconds),"axPartialMS":String(capturePolicy.axPartialIntervalMilliseconds),
                 "ocrFullMS":String(capturePolicy.realtimeOCRIntervalMilliseconds),"ocrPartialMS":String(OCRProviderSettings.partialInterval(provider:OCRProvider.load()))])
         }

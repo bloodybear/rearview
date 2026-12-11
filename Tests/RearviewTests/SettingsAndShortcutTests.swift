@@ -503,15 +503,10 @@ struct SettingsAndShortcutTests {
             #expect(high.realtimeOCRIntervalMilliseconds == 2_000)
             #expect(high.axRefreshIntervalMilliseconds == 2_000)
             #expect(CapturePolicy.load(from: defaults).axSettleInterval == .milliseconds(200))
-            #expect(CapturePolicy.load(from: defaults).axScrollMethod == .pixel)
-            #expect(CapturePolicy().axScrollMethod == .pixel)
-            defaults.set("unknown", forKey: CapturePolicy.axScrollMethodKey)
-            #expect(CapturePolicy.load(from: defaults).axScrollMethod == .pixel)
             #expect(CapturePolicy(axSettleMilliseconds: -1).axSettleInterval == .zero)
             #expect(CapturePolicy(axSettleMilliseconds: 2_001).axSettleInterval == .milliseconds(2_000))
             let saved = CapturePolicy(targetFPS: 7, realtimeOCRIntervalMilliseconds: 850,
-                                      axRefreshIntervalMilliseconds: 350, axSettleMilliseconds: 325,
-                                      axScrollMethod: .ax)
+                                      axRefreshIntervalMilliseconds: 350, axSettleMilliseconds: 325)
             saved.save(to: defaults)
             #expect(CapturePolicy.load(from: defaults) == saved)
         }

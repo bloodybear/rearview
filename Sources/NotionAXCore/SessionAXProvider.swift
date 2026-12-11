@@ -12,13 +12,7 @@ public struct AXExtractionRequest: Sendable {
     /// Screen top-left points. Independent of preview and fresh-coordinate correction.
     public var scrollReuse: AXScrollReuse?
 
-    public var trackScrollCoordinates = false
-    public var scrollCoordinateReference: UUID?
-    public var scrollCoordinateReferenceIsStable = true
-    public var scrollCoordinateDisplacement: CGFloat?
     public let prefetch: Bool
-    public let retainScrollAnchors: Bool
-    public let readsScrollAnchorPositions: Bool
     public let visibleFirst: Bool
     public let pruneOffscreenBranches: Bool
     public let collectParentTextDiagnostics: Bool
@@ -26,10 +20,8 @@ public struct AXExtractionRequest: Sendable {
     public let windowID: CGWindowID
     public let windowFrame: CGRect
     public let selectionRegion: CGRect
-    public init(processID: pid_t, windowID: CGWindowID, windowFrame: CGRect, selectionRegion: CGRect, collectParentTextDiagnostics: Bool = false, visibleFirst: Bool = false, pruneOffscreenBranches: Bool = false, prefetch: Bool = false, retainScrollAnchors: Bool = false, readsScrollAnchorPositions: Bool = true) {
+    public init(processID: pid_t, windowID: CGWindowID, windowFrame: CGRect, selectionRegion: CGRect, collectParentTextDiagnostics: Bool = false, visibleFirst: Bool = false, pruneOffscreenBranches: Bool = false, prefetch: Bool = false) {
         self.prefetch = prefetch
-        self.retainScrollAnchors = retainScrollAnchors
-        self.readsScrollAnchorPositions = readsScrollAnchorPositions
         self.visibleFirst = visibleFirst
         self.pruneOffscreenBranches = pruneOffscreenBranches
         self.collectParentTextDiagnostics = collectParentTextDiagnostics
@@ -108,25 +100,6 @@ public struct AXExtractionSnapshot: Sendable {
         self.status = AXCollectionStatus(rawValue:metadata["status"] as? String ?? "failed") ?? .failed
     }
 }
-public struct AXScrollGeometry: Sendable {
-    public let viewport: CGRect
-    public let exclusions: [CGRect]
-}
-
-public struct AXScrollMotion: Sendable {
-    public let displacement: CGFloat?
-    public let previous: AXScrollGeometry
-    public let current: AXScrollGeometry
-    public let cpuNanoseconds: UInt64
-}
-
-struct AXScrollAnchors {
-    let elements: [(AXUIElement, CGPoint)]
-    let viewport: (AXUIElement, CGRect)
-    let exclusions: [(AXUIElement, CGRect)]
-    let branches: [(AXUIElement, [AXUIElement])]
-}
-
 public protocol SessionAXProvider: Sendable {
     func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot
     func commitCollection(requestID: UUID) async
@@ -136,7 +109,6 @@ public protocol SessionAXProvider: Sendable {
     func endSession() async
     func suspendCollection() async
     func nextPrefetchSource(requestID: UUID) async throws -> String?
-    func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion?
 }
 public extension SessionAXProvider {
     func commitCollection(requestID: UUID) async {}
@@ -148,7 +120,6 @@ public extension SessionAXProvider {
         return result
     }
     func nextPrefetchSource(requestID: UUID) async throws -> String? { nil }
-    func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion? { nil }
 }
 package final class AXCancellation: @unchecked Sendable {
     private let lock = NSLock()
@@ -206,68 +177,9 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
             continuation.resume()
         } }
     }
-    private var coordinateReference: (UUID, AXExtractionRequest, [AXScrollCoordinateProbe.Coordinate])?
-    private var scrollAnchors: (request: AXExtractionRequest, geometry: AXScrollAnchors)?
 
-    public func scrollMotion(from sourceID: UUID, to request: AXExtractionRequest) async -> AXScrollMotion? {
-        let cancellation = AXCancellation()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                queue.async {
-                    guard !cancellation.isCancelled, let anchors = self.scrollAnchors,
-                          anchors.request.diagnosticRequestID == sourceID,
-                          anchors.request.processID == request.processID,
-                          anchors.request.windowID == request.windowID,
-                          anchors.request.windowFrame == request.windowFrame,
-                          anchors.request.selectionRegion == request.selectionRegion,
-                          anchors.geometry.elements.count >= 2 else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                    let geometry = anchors.geometry
-                    for (parent, previous) in geometry.branches {
-                        guard !cancellation.isCancelled,
-                              let current = get(parent, "AXChildren") as? [AXUIElement],
-                              current.count == previous.count,
-                              zip(current, previous).allSatisfy({ CFEqual($0.0, $0.1) }) else {
-                            continuation.resume(returning: nil)
-                            return
-                        }
-                    }
-                    guard let viewport = frame(geometry.viewport.0), viewport == geometry.viewport.1 else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    let exclusions = geometry.exclusions.compactMap { element, _ in frame(element) }
-                    guard exclusions == geometry.exclusions.map({ $0.1 }) else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    let movements = !request.readsScrollAnchorPositions ? [] : geometry.elements.compactMap { element, before -> CGFloat? in
-                        guard !cancellation.isCancelled, let after = position(element),
-                              abs(after.x - before.x) <= 1 else { return nil }
-                        return after.y - before.y
-                    }
-                    guard !cancellation.isCancelled else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    let region = AXScrollGeometry(viewport: viewport, exclusions: exclusions)
-                    continuation.resume(returning: AXScrollMotion(displacement: Self.agreedScrollDisplacement(movements), previous: region, current: region,
-                        cpuNanoseconds: clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart))
-                }
-            }
-        } onCancel: { cancellation.cancel() }
-    }
 
-    static func agreedScrollDisplacement(_ movements: [CGFloat]) -> CGFloat? {
-        guard let first = movements.first(where: { candidate in
-            candidate.isFinite && abs(candidate) >= 3 &&
-                movements.filter { abs($0 - candidate) <= 1 }.count >= 2
-        }) else { return nil }
-        return first
-    }
+
 
     private var prefetchID: UUID?
     private var candidates: ArraySlice<AXUIElement> = []
@@ -330,8 +242,6 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
     private func clearCollectionState() {
         partialBaseline=nil; partialCandidate=nil
         candidates = []; prefetchID = nil
-        scrollAnchors = nil
-        coordinateReference = nil
     }
     private func clearSessionActivation() {
         clearCollectionState()
@@ -367,13 +277,6 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
     private func collect(_ request: AXExtractionRequest, _ cancellation: AXCancellation, prefetchWait: TimeInterval?, queueWait:Double) throws -> AXExtractionSnapshot {
         partialCandidate=nil
         candidates = []; prefetchID = nil
-        scrollAnchors = nil
-        let previousCoordinates = coordinateReference.flatMap { id, previous, coordinates in
-            request.scrollCoordinateReference == id && previous.processID == request.processID &&
-                previous.windowID == request.windowID && previous.selectionRegion == request.selectionRegion
-                ? coordinates : nil
-        }
-        coordinateReference = nil
         let started=Date()
         let queries=AXQueryDiagnostics()
         queries.onStage = { [progress] stage,started in progress.update(request:request.diagnosticRequestID,stage:stage,started:started) }
@@ -492,13 +395,6 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                 self.prefetchID = request.diagnosticRequestID
                 self.candidates = elements[...]
             } : nil
-            scrollAnchors = nil
-            let rememberScrollAnchors: ((AXScrollAnchors) -> Void)? = request.retainScrollAnchors ? { geometry in
-                self.scrollAnchors = (request, geometry)
-            } : nil
-            let trackCoordinates: (([AXScrollCoordinateProbe.Coordinate]) -> Void)? = request.trackScrollCoordinates ? { coordinates in
-                self.coordinateReference = (request.diagnosticRequestID, request, coordinates)
-            } : nil
             let baseline = partialBaseline.flatMap { baseline -> AXPartialReadStore? in
                 let old=baseline.request
                 return request.partialReference == baseline.id && !request.changedRegions.isEmpty &&
@@ -510,14 +406,12 @@ public final class NativeSessionAXProvider: SessionAXProvider, @unchecked Sendab
                     old.windowFrame == request.windowFrame && old.selectionRegion == request.selectionRegion &&
                     old.visibleFirst == request.visibleFirst && old.pruneOffscreenBranches == request.pruneOffscreenBranches &&
                     !request.collectParentTextDiagnostics && !old.collectParentTextDiagnostics &&
-                    request.scrollCoordinateDisplacement == nil &&
                     (request.scrollReuse.map { $0.isValid && request.selectionRegion.contains($0.body) } ?? true) ? baseline.store : nil
             }
             var reads=AXPartialReads(previous:baseline, scroll:request.scrollReuse, tracing:request.collectRefreshTrace)
             func runCollection() throws -> AXExtractionSnapshot {
                 try AXCollector.collect(request, window: window, cancellation: cancellation, partialReads:reads,
-                    prefetch: retain, scrollAnchors: rememberScrollAnchors, previousCoordinates: previousCoordinates,
-                    trackCoordinates: trackCoordinates)
+                    prefetch: retain)
             }
             var snapshot:AXExtractionSnapshot
             var collectionStarted = ProcessInfo.processInfo.systemUptime

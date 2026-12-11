@@ -107,7 +107,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onToolbarHotKeyRemove: ((ToolbarShortcutAction) -> Bool)?
     var onSelectionShortcutChange: ((SelectionShortcutAction, ToolbarHotKey) -> Bool)?
     var onSelectionShortcutRemove: ((SelectionShortcutAction) -> Bool)?
-    var onAXScrollOptionsChange: (() -> Void)?
+    var onAXCoordinateCorrectionChange: (() -> Void)?
     var onCapturePolicyChange: ((CapturePolicy) -> Void)?
     private let ocrProviderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     var onOCRProviderChange: ((OCRProvider) -> Void)?
@@ -223,8 +223,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var ocrIntervalDescriptionLabel: NSTextField?
     private let ocrIntervalField = NSTextField()
     private let ocrIntervalStepper = NSStepper()
-    private let axCoordinateCorrectionPopup = NSPopUpButton()
-    private let axScrollMethodPopup = NSPopUpButton()
+    private let axCoordinateCorrectionSwitch = NSSwitch()
     private let axSettleField = NSTextField()
     private let axSettleStepper = NSStepper()
     private let axIntervalField = NSTextField()
@@ -355,10 +354,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
         extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
         mirrorFollowSize.state = MirrorFollowsSelectionSize.load() ? .on : .off
-        axCoordinateCorrectionPopup.removeAllItems()
-        axCoordinateCorrectionPopup.addItems(withTitles: AXCoordinateCorrection.allCases.map(\.title))
-        axCoordinateCorrectionPopup.selectItem(at: AXCoordinateCorrection.allCases.firstIndex(of: .load()) ?? 0)
-        updateScrollMethodAvailability()
+        axCoordinateCorrectionSwitch.state = AXCoordinateCorrection.load() ? .on : .off
         targetApplicationTracking.state = TargetApplicationTracking.load() ? .on : .off
         let launchAtLoginEnabled = launchAtLoginStatusProvider.map {
             LaunchAtLogin.isEnabled($0())
@@ -594,8 +590,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let updateSection = makeSection(title: L10n.text("갱신"), rows: [
             makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("변경된 영역의 AX 정보를 다시 수집하고 나머지는 재사용합니다."), control: partialAXSwitch),
             makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 수집합니다."), control: scrollAXSwitch),
-            makePreferenceRow(title: L10n.text("AX 좌표 보정"), description: L10n.text("스크롤 이동량 또는 현재 화면의 Yomi OCR 결과로 AX 본문 좌표를 보정합니다."), control: axCoordinateCorrectionPopup),
-            makePreferenceRow(title: L10n.text("스크롤 이동량 계산"), description: L10n.text("스크롤 좌표 보정에 사용할 이동량 계산 방식을 선택합니다."), control: axScrollMethodPopup),
+            makePreferenceRow(title: L10n.text("AX 좌표 보정"), description: L10n.text("현재 화면의 텍스트 위치를 확인하여 AX 본문 좌표를 보정합니다."), control: axCoordinateCorrectionSwitch),
             makePreferenceRow(title: L10n.text("AX 안정 갱신 간격"), description: L10n.text("화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다. 설정 범위는 0–2000ms입니다."), control: makeNumberControl(field: axSettleField, stepper: axSettleStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("전체 AX 최소 간격"), description: L10n.text("전체 AX 갱신의 최소 시작 간격입니다. 부분 갱신을 끄면 모든 자동 AX 갱신에 적용합니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: axIntervalField, stepper: axIntervalStepper, unit: "ms")),
             makePreferenceRow(title: L10n.text("부분 AX 최소 간격"), description: L10n.text("부분 AX 갱신의 최소 시작 간격입니다. 0ms: 추가 대기 없음. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialAXIntervalField, stepper: partialAXIntervalStepper, unit: "ms")),
@@ -930,12 +925,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         mirrorFollowSize.target = self
         mirrorFollowSize.action = #selector(mirrorFollowSizeChanged)
-        axScrollMethodPopup.addItems(withTitles: AXScrollMethod.allCases.map(\.title))
-        axScrollMethodPopup.target = self
-        axScrollMethodPopup.action = #selector(capturePolicyChanged)
-        updateScrollMethodAvailability()
-        axCoordinateCorrectionPopup.target = self
-        axCoordinateCorrectionPopup.action = #selector(axScrollCoordinateCorrectionChanged)
+        axCoordinateCorrectionSwitch.target = self
+        axCoordinateCorrectionSwitch.action = #selector(axCoordinateCorrectionChanged)
         targetApplicationTracking.target = self
         targetApplicationTracking.action = #selector(targetApplicationTrackingChanged)
         launchAtLogin.target = self
@@ -1451,9 +1442,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             realtimeOCRIntervalMilliseconds: ocrIntervalField.integerValue,
             axRefreshIntervalMilliseconds: axIntervalField.integerValue,
             axPartialIntervalMilliseconds: AXPartialPreference.interval(),
-            axSettleMilliseconds: axSettleField.integerValue,
-            axScrollMethod: AXScrollMethod.allCases.indices.contains(axScrollMethodPopup.indexOfSelectedItem)
-                ? AXScrollMethod.allCases[axScrollMethodPopup.indexOfSelectedItem] : CapturePolicy.defaultAXScrollMethod
+            axSettleMilliseconds: axSettleField.integerValue
         )
         updateCapturePolicyControls(policy)
         policy.save(includesOCRInterval: sender as AnyObject === ocrIntervalField || sender as AnyObject === ocrIntervalStepper)
@@ -1469,7 +1458,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         axIntervalStepper.integerValue = policy.axRefreshIntervalMilliseconds
         axSettleField.integerValue = policy.axSettleMilliseconds
         axSettleStepper.integerValue = policy.axSettleMilliseconds
-        axScrollMethodPopup.selectItem(at: AXScrollMethod.allCases.firstIndex(of: policy.axScrollMethod) ?? 0)
     }
 
     @objc private func ocrFilterConfidenceChanged(_ sender: Any?) {
@@ -1660,16 +1648,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         onMirrorFollowSelectionSizeChange?(enabled)
     }
 
-    @objc private func axScrollCoordinateCorrectionChanged() {
-        let value = AXCoordinateCorrection.allCases[axCoordinateCorrectionPopup.indexOfSelectedItem]
-        UserDefaults.standard.set(value.rawValue, forKey: AXCoordinateCorrection.defaultsKey)
-        updateScrollMethodAvailability()
-        onAXScrollOptionsChange?()
+    @objc private func axCoordinateCorrectionChanged() {
+        AXCoordinateCorrection.save(axCoordinateCorrectionSwitch.state == .on)
+        onAXCoordinateCorrectionChange?()
     }
 
-    private func updateScrollMethodAvailability() {
-        axScrollMethodPopup.isEnabled = AXCoordinateCorrection.load() == .scroll
-    }
+
 
     @objc private func targetApplicationTrackingChanged() {
         let enabled = targetApplicationTracking.state == .on

@@ -290,15 +290,8 @@ Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올�
 최근 로그 포함	Include Recent Logs	最近のログを含める
 현재 화면만	Current Screen Only	現在の画面のみ
 최근 로그 포함은 최근 처리 기록과 보관된 프레임을 저장합니다. 현재 화면만은 표시 중인 화면을 만드는 데 쓰인 자료와 관련 프레임 로그를 저장합니다.	Include Recent Logs saves recent activity and retained frames. Current Screen Only saves the data used to produce the displayed screen and related frame logs.	「最近のログを含める」は最近の処理記録と保持されたフレームを保存します。「現在の画面のみ」は表示中の画面の生成に使われたデータと関連フレームのログを保存します。
-스크롤 이동량 계산	Scroll Distance Method	スクロール移動量の計算
-AX 좌표	AX Coordinates	AX座標
-픽셀 비교	Pixel Comparison	ピクセル比較
 AX 좌표 보정	AX Coordinate Correction	AX座標補正
-스크롤 이동량	Scroll Displacement	スクロール移動量
-스크롤 이동량 또는 현재 화면의 Yomi OCR 결과로 AX 본문 좌표를 보정합니다.	Aligns AX body coordinates using scroll displacement or Yomi OCR from the current capture.	スクロール移動量または現在の画面のYomi OCR結果でAX本文座標を補正します。
-스크롤 좌표 보정	Scroll Coordinate Correction	スクロール座標補正
-스크롤 중 지연된 AX 본문 좌표를 이동량으로 보정합니다.	Uses scroll displacement to align delayed AX body coordinates.	スクロール中に遅れて更新されるAX本文座標を移動量で補正します。
-스크롤 좌표 보정에 사용할 이동량 계산 방식을 선택합니다.	Selects how displacement is measured for scroll coordinate correction.	スクロール座標補正に使う移動量の計算方法を選びます。
+현재 화면의 텍스트 위치를 확인하여 AX 본문 좌표를 보정합니다.	Aligns AX body coordinates using text positions in the current capture.	現在の画面内のテキスト位置を確認してAX本文座標を補正します。
 AX 안정 갱신 간격	AX Settling Interval	AX安定待ち時間
 화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다. 설정 범위는 0–2000ms입니다.	Time to wait after screen changes stop before the final refresh. Range: 0–2000 ms.	画面の変化が止まってから最終更新まで待つ時間です。範囲は0～2000msです。
 전체 AX 갱신의 최소 시작 간격입니다. 부분 갱신을 끄면 모든 자동 AX 갱신에 적용합니다. 범위는 100–2000ms입니다.	Minimum interval for full AX updates. Applies to all automatic AX updates when partial updates are off. Range: 100–2000 ms.	AX全体更新の最小開始間隔です。部分更新がオフの場合はすべての自動AX更新に適用します。範囲は100～2000msです。

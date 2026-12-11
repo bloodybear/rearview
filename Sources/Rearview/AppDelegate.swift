@@ -1167,8 +1167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.onSelectionShortcutRemove = { [weak self] action in
                 self?.removeSelectionShortcut(action) ?? false
             }
-            controller.onAXScrollOptionsChange = { [weak self] in
-                self?.coordinator.scrollOptionsChanged()
+            controller.onAXCoordinateCorrectionChange = { [weak self] in
+                self?.coordinator.coordinateCorrectionChanged()
             }
             controller.onCapturePolicyChange = { [weak self] _ in
                 // Editing can end immediately before an engine switch. Read the

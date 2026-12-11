@@ -255,7 +255,7 @@ enum AppSettings {
         "toolbarShortcut.alwaysOnTop.label", "toolbarShortcut.alwaysOnTop.enabled",
         "toolbarShortcut.pause.keyCode", "toolbarShortcut.pause.modifiers",
         "toolbarShortcut.pause.label", "toolbarShortcut.pause.enabled",
-        AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.defaultsKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, CapturePolicy.axScrollMethodKey,
+        AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.legacyKey, AXCoordinateCorrection.enabledKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, "axScrollMethod",
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
@@ -1335,33 +1335,21 @@ enum TargetApplicationTracking {
     static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) { defaults.set(enabled, forKey: defaultsKey) }
 }
 
-enum AXCoordinateCorrection: String, CaseIterable, Sendable {
-    case none, scroll, yomi
-    static let defaultsKey = "axCoordinateCorrection"
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        if let raw = defaults.string(forKey:defaultsKey), let value = Self(rawValue:raw) { return value }
-        if defaults.object(forKey: AppDefaults.axScrollCoordinateCorrectionKey) != nil {
-            return defaults.bool(forKey: AppDefaults.axScrollCoordinateCorrectionKey) ? .scroll : .none
-        }
-        return .yomi
+enum AXCoordinateCorrection {
+    static let enabledKey = "axCoordinateCorrectionEnabled"
+    static let legacyKey = "axCoordinateCorrection"
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: enabledKey) != nil { return defaults.bool(forKey: enabledKey) }
+        let raw = defaults.string(forKey: legacyKey)
+        let enabled = raw == "yomi" || (raw == nil && defaults.object(forKey: AppDefaults.axScrollCoordinateCorrectionKey) == nil)
+        save(enabled, to: defaults)
+        return enabled
     }
-    var title: String {
-        switch self {
-        case .none: L10n.text("사용 안 함")
-        case .scroll: L10n.text("스크롤 이동량")
-        case .yomi: "Yomi OCR"
-        }
-    }
-}
-
-enum AXScrollMethod: String, CaseIterable, Sendable {
-    case ax, pixel
-
-    var title: String {
-        switch self {
-        case .ax: L10n.text("AX 좌표")
-        case .pixel: L10n.text("픽셀 비교")
-        }
+    static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: enabledKey)
+        defaults.removeObject(forKey: legacyKey)
+        defaults.removeObject(forKey: AppDefaults.axScrollCoordinateCorrectionKey)
+        defaults.removeObject(forKey: "axScrollMethod")
     }
 }
 
@@ -1431,8 +1419,6 @@ struct CapturePolicy: Equatable, Sendable {
     static let realtimeOCRIntervalMillisecondsKey = "realtimeOCRIntervalMilliseconds"
     static let axRefreshIntervalMillisecondsKey = "axRefreshIntervalMilliseconds"
     static let axSettleMillisecondsKey = "axSettleMilliseconds"
-    static let defaultAXScrollMethod: AXScrollMethod = .pixel
-    static let axScrollMethodKey = "axScrollMethod"
     static let defaultAXSettleMilliseconds = 200
     static let axSettleMillisecondsRange = 0...2_000
     static let defaultTargetFPS = AppDefaults.captureTargetFPS
@@ -1445,7 +1431,6 @@ struct CapturePolicy: Equatable, Sendable {
     let axRefreshIntervalMilliseconds: Int
     let axPartialIntervalMilliseconds: Int
     let axSettleMilliseconds: Int
-    let axScrollMethod: AXScrollMethod
 
     var axSettleInterval: Duration { .milliseconds(Int64(axSettleMilliseconds)) }
 
@@ -1454,15 +1439,13 @@ struct CapturePolicy: Equatable, Sendable {
         realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds,
         axRefreshIntervalMilliseconds: Int = AppDefaults.axRefreshIntervalMilliseconds,
         axPartialIntervalMilliseconds: Int = 50,
-        axSettleMilliseconds: Int = defaultAXSettleMilliseconds,
-        axScrollMethod: AXScrollMethod = Self.defaultAXScrollMethod
+        axSettleMilliseconds: Int = defaultAXSettleMilliseconds
     ) {
         self.targetFPS = Self.targetFPSRange.clamp(targetFPS)
         self.realtimeOCRIntervalMilliseconds =
             Self.refreshIntervalMillisecondsRange.clamp(realtimeOCRIntervalMilliseconds)
         self.axPartialIntervalMilliseconds = min(2000, max(0, axPartialIntervalMilliseconds))
         self.axSettleMilliseconds = Self.axSettleMillisecondsRange.clamp(axSettleMilliseconds)
-        self.axScrollMethod = axScrollMethod
         self.axRefreshIntervalMilliseconds = Self.refreshIntervalMillisecondsRange.clamp(axRefreshIntervalMilliseconds)
     }
 
@@ -1479,8 +1462,7 @@ struct CapturePolicy: Equatable, Sendable {
                 ? AppDefaults.axRefreshIntervalMilliseconds : defaults.integer(forKey: axRefreshIntervalMillisecondsKey),
             axPartialIntervalMilliseconds: AXPartialPreference.interval(in: defaults),
             axSettleMilliseconds: defaults.object(forKey: axSettleMillisecondsKey) == nil
-                ? defaultAXSettleMilliseconds : defaults.integer(forKey: axSettleMillisecondsKey),
-            axScrollMethod: defaults.string(forKey: axScrollMethodKey).flatMap(AXScrollMethod.init(rawValue:)) ?? defaultAXScrollMethod
+                ? defaultAXSettleMilliseconds : defaults.integer(forKey: axSettleMillisecondsKey)
         )
     }
 
@@ -1491,7 +1473,6 @@ struct CapturePolicy: Equatable, Sendable {
         defaults.set(axRefreshIntervalMilliseconds, forKey: Self.axRefreshIntervalMillisecondsKey)
         defaults.set(axPartialIntervalMilliseconds, forKey: AXPartialPreference.intervalKey)
         defaults.set(axSettleMilliseconds, forKey: Self.axSettleMillisecondsKey)
-        defaults.set(axScrollMethod.rawValue, forKey: Self.axScrollMethodKey)
     }
 }
 

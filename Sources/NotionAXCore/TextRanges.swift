@@ -65,7 +65,7 @@ package final class RangeInvestigator {
     let cancellation: AXCancellation
     init(deadline: Date, cancellation: AXCancellation = AXCancellation()) { self.deadline = deadline; self.cancellation = cancellation }
 
-    func inspect(_ element: AXUIElement, text: String, sourceNode: Int, viewport: CGRect, topFirstBounds: Bool = false) -> [String: Any] {
+    func inspect(_ element: AXUIElement, text: String, sourceNode: Int, viewport: CGRect) -> [String: Any] {
         let started = Date()
         defer { elapsed += Date().timeIntervalSince(started) }
         let trace: [[String: Any]] = []
@@ -95,12 +95,11 @@ package final class RangeInvestigator {
         // See notion-fixtures/AX_LINE_DIRECTION_COMPARISON.md.
         var result: [String: Any] = ["sourceNode": sourceNode, "lineMethod": "markers-local-reverse"]
         var lines: [[String: Any]] = []
-        var pending: [(CFRange, String, AXTextMarkerRange)] = []
         let scope=lineFailureRecorder?.beginScope() ?? 0
         var discovered=0
         let context=["path":lineContext["fallback"] == "true" ? "leaf_fallback" : "single",
                      "sourceNode":String(sourceNode),"totalUTF16Length":String((text as NSString).length),
-                     "boundsOrder":topFirstBounds ? "forward" : "reverse"]
+                     "boundsOrder":"reverse"]
         lineViewport=viewport
         var discoveryComplete=false
         defer { lineFailureRecorder?.finish(scope:scope,lines:lines.count,
@@ -126,7 +125,7 @@ package final class RangeInvestigator {
         if let whole = query("AXTextMarkerRangeForUIElement", element),
            CFGetTypeID(whole) == AXTextMarkerRangeGetTypeID() {
             var end = AXTextMarkerRangeCopyEndMarker(whole as! AXTextMarkerRange)
-            while offset > 0 && lines.count + pending.count < 128 && !limitReached {
+            while offset > 0 && lines.count < 128 && !limitReached {
                 guard let boundary = query("AXPreviousLineStartTextMarkerForTextMarker", end),
                       CFGetTypeID(boundary) == AXTextMarkerGetTypeID() else {
                     status = "marker_line_start_unavailable"; break
@@ -153,28 +152,17 @@ package final class RangeInvestigator {
                     status = "marker_string_mismatch"; break
                 }
                 discovered += 1
-                if topFirstBounds { pending.append((r, string, pair)) }
-                else if let failure = readBounds(r, string, pair) { status = failure; break }
+                if let failure = readBounds(r, string, pair) { status = failure; break }
                 offset = r.location
                 end = start
             }
         }
         discoveryComplete = offset == 0
-        if lines.count + pending.count == 128 && offset > 0 { status = "line_limit_reached" }
-        // Marker discovery remains reverse and retains the same UTF-16 checks.
-        // Only the experimental geometry pass changes direction.
-        var boundsFailure = false
-        for (range, string, pair) in pending.reversed() {
-            if let failure = readBounds(range, string, pair) {
-                status = failure
-                boundsFailure = true
-                break
-            }
-        }
+        if lines.count == 128 && offset > 0 { status = "line_limit_reached" }
         result["lineRanges"] = lines.sorted { ($0["rangeStart"] as! Int) < ($1["rangeStart"] as! Int) }
-        result["coveredUTF16Length"] = topFirstBounds ? lines.reduce(0) { $0 + ($1["rangeLength"] as! Int) } : total - offset
+        result["coveredUTF16Length"] = total - offset
         result["totalUTF16Length"] = total
-        result["lineRangeStatus"] = offset == 0 && !boundsFailure ? "complete_unverified" : (limitReached ? "query_limit_reached" : status)
+        result["lineRangeStatus"] = offset == 0 ? "complete_unverified" : (limitReached ? "query_limit_reached" : status)
         result["trace"] = trace
         return result
     }

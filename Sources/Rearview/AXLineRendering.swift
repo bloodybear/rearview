@@ -82,25 +82,11 @@ struct AXFullTextHover: Codable, Sendable {
     }
 }
 private struct AXRenderContext {
-    struct ProbeLine: Decodable {
-        let node: Int
-        let rangeStart, rangeLength: Int?
-        let dy: CGFloat
-        let corrected: AXBox
-    }
-    struct ProbeMetadata: Decodable {
-        let scrollCoordinateProbe: [ProbeLine]?
-        let scrollCoordinateViewport: AXBox?
-        let scrollCoordinateExclusions: [AXBox]?
-    }
     let observations: [Int:AXNode]
     let metadata: [String:Any]?
-    let probe: ProbeMetadata?
     init(_ frame: SessionCoordinator.AXFrameSnapshot) {
         observations = Dictionary(uniqueKeysWithValues:frame.renderSnapshot.observations.map { ($0.id,$0) })
         metadata = (try? JSONSerialization.jsonObject(with:frame.renderSnapshot.metadata)) as? [String:Any]
-        probe = frame.appliesScrollCoordinateCorrection
-            ? try? JSONDecoder().decode(ProbeMetadata.self,from:frame.renderSnapshot.metadata) : nil
     }
 }
 
@@ -111,19 +97,7 @@ enum AXLineRendering {
     }
 
     fileprivate static let queue = DispatchQueue(label: "Rearview.ax.layout", qos: .userInitiated)
-    static func scrollProbeClips(line: CGRect, regions: [CGRect], delta: CGFloat,
-                                 viewport: CGRect, exclusions: [CGRect]) -> [CGRect] {
-        regions.flatMap { region -> [CGRect] in
-            // A line correction changes Y. Preserve the original translation width
-            // while independently reapplying the body viewport and stationary masks.
-            let strip = CGRect(x: region.minX, y: line.minY, width: region.width, height: line.height)
-            let moved = strip.intersection(region).offsetBy(dx: 0, dy: delta).intersection(viewport)
-            guard !moved.isEmpty else { return [] }
-            return exclusions.reduce([moved]) { visible, panel in
-                visible.flatMap { PreviewOcclusion.visibleBoxes($0, behind: panel) }
-            }
-        }
-    }
+
 
     static func render(_ value: SessionCoordinator.AXTranslatedFrame) async -> AXRenderArtwork {
         let cancellation = AXLayoutCancellation()
@@ -136,13 +110,13 @@ enum AXLineRendering {
             }
         } onCancel: { cancellation.cancel() }
     }
-    static func build(_ value: SessionCoordinator.AXTranslatedFrame, appliesScrollProbe: Bool = true, isCancelled: () -> Bool = { false }) -> AXRenderArtwork {
-        compose([prepare(value, appliesScrollProbe: appliesScrollProbe, isCancelled: isCancelled)],
+    static func build(_ value: SessionCoordinator.AXTranslatedFrame, isCancelled: () -> Bool = { false }) -> AXRenderArtwork {
+        compose([prepare(value, isCancelled: isCancelled)],
                 image: value.frame.image)
     }
 
     private static func prepare(_ value: SessionCoordinator.AXTranslatedFrame,
-                                paragraphs: [AXParagraph]? = nil, context suppliedContext: AXRenderContext? = nil, appliesScrollProbe: Bool = true,
+                                paragraphs: [AXParagraph]? = nil, context suppliedContext: AXRenderContext? = nil,
                                 isCancelled: () -> Bool = { false }) -> AXPreparedArtwork {
         let start = CFAbsoluteTimeGetCurrent()
         let token = PerformanceProfiler.shared.begin(.axParagraphPreparation,frameID:value.frame.frameID,itemCount:paragraphs?.count ?? value.frame.renderSnapshot.paragraphUnits.count)
@@ -156,21 +130,6 @@ enum AXLineRendering {
         let context = suppliedContext ?? AXRenderContext(value.frame)
         let observations = context.observations
         let metadata = context.metadata
-        let probeLines: [Int: [AXRenderContext.ProbeLine]]
-        let probeViewport: CGRect?
-        let probeExclusions: [CGRect]
-        if appliesScrollProbe, value.frame.appliesScrollCoordinateCorrection,
-           let probe = context.probe {
-            probeLines = Dictionary(grouping: (probe.scrollCoordinateProbe ?? []).filter {
-                $0.rangeStart != nil && $0.dy != 0
-            }, by: \.node)
-            probeViewport = probe.scrollCoordinateViewport?.cgRect
-            probeExclusions = (probe.scrollCoordinateExclusions ?? []).map(\.cgRect)
-        } else {
-            probeLines = [:]
-            probeViewport = nil
-            probeExclusions = []
-        }
         let selection = metadata?["selectionRegion"] as? [String:Double] ?? [:]
         let region = CGRect(x:selection["x"] ?? 0,y:selection["y"] ?? 0,
             width:selection["width"] ?? Double(width),height:selection["height"] ?? Double(height))
@@ -189,24 +148,9 @@ enum AXLineRendering {
         var hover: [AXFullTextHover] = []
         var itemNodes: [UUID:Int] = [:]
         for paragraph in paragraphs ?? value.frame.renderSnapshot.paragraphUnits {
-            var sourceLines = paragraph.lineRanges
-            var displayRegions = paragraph.displayRegions.map(\.cgRect)
-            if let observations = probeLines[paragraph.node], let probeViewport,
-               paragraph.inlineContent == nil, !paragraph.isCodeBlock {
-                let originalRegions = displayRegions
-                displayRegions = []
-                sourceLines = sourceLines.map { line in
-                    let correction = observations.first { $0.rangeStart == line.rangeStart && $0.rangeLength == line.rangeLength }
-                    let originalBox = line.box.cgRect
-                    let dy = correction?.dy ?? 0
-                    let correctedBox = correction?.corrected ?? line.box
-                    displayRegions += scrollProbeClips(line: originalBox, regions: originalRegions,
-                        delta: dy, viewport: probeViewport, exclusions: probeExclusions)
-                    return AXLine(text: line.text, rangeStart: line.rangeStart, rangeLength: line.rangeLength,
-                                  box: correctedBox, line: line.line, segment: line.segment,
-                                  segmentRangeStart: line.segmentRangeStart)
-                }
-            }
+            let sourceLines = paragraph.lineRanges
+            let displayRegions = paragraph.displayRegions.map(\.cgRect)
+
             let firstItem=items.count
             let firstHover=hover.count
             defer {

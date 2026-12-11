@@ -50,14 +50,14 @@ static func slice(_ text:String,_ start:Int,_ length:Int)->String? {
  for i in [start,start+length] {if i>0 && i<utf.count && (0xD800...0xDBFF).contains(utf[i-1]) && (0xDC00...0xDFFF).contains(utf[i]){return nil}}
  return (text as NSString).substring(with:NSRange(location:start,length:length))
 }
-static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
+static func native(_ u:Unit,_ q:Queries)->Output {
  var out=Output()
  let recorder=q.investigator.lineFailureRecorder
  let scope=recorder?.beginScope() ?? 0
  var discovered=0, pendingBounds=0
  var discoveryComplete=false
  let context=["path":"multi","firstSourceNode":String(u.leaves.first?.id ?? -1),"lastSourceNode":String(u.leaves.last?.id ?? -1),"totalUTF16Length":String(u.text.utf16.count),"leafCount":String(u.leaves.count),
-              "boundsOrder":topFirstBounds ? "forward" : "reverse"]
+              "boundsOrder":"reverse"]
  defer { recorder?.finish(scope:scope,lines:out.lines.count,covered:out.lines.reduce(0){$0+$1.length},
                           discovered:discovered,pending:pendingBounds,discoveryComplete:discoveryComplete) }
 
@@ -91,14 +91,12 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  return position==local ? marker:nil
  }
 
- var pending:[(Int,String,AXTextMarkerRange)]=[]
  func append(_ start:Int,_ text:String)->Bool {
  let count=(text as NSString).length
  guard let a=endpoint(start,true),let b=endpoint(start+count,false) else{out.status="leaf_endpoint_unavailable";return false}
  let range=AXTextMarkerRangeCreate(nil,a,b)
  guard q.string(u.node,range)==text else{out.status="rebased_string_mismatch";return false}
  discovered += 1
- if topFirstBounds {pending.append((start,text,range));pendingBounds += 1;return true}
  guard let box=q.box(u.node,range,text:text,start:start,scope:scope,context:context) else{pendingBounds += 1;out.status="marker_empty_bounds";return false}
  out.lines.append(Line(start:start,length:count,text:text,box:box,observation:AXCoordinateTracking.current?.last));return true
  }
@@ -120,22 +118,17 @@ static func native(_ u:Unit,_ q:Queries,topFirstBounds:Bool = false)->Output {
  if !append(offset-count,text){break};offset-=count;marker=a
  }
  discoveryComplete = offset == 0
- for (start,text,range) in pending.reversed() {
- guard let box=q.box(u.node,range,text:text,start:start,scope:scope,context:context) else{out.status="marker_empty_bounds";break}
- pendingBounds -= 1
- out.lines.append(Line(start:start,length:(text as NSString).length,text:text,box:box,observation:AXCoordinateTracking.current?.last))
- }
  out.lines.sort{$0.start<$1.start};if offset>0 && out.status=="complete"{out.status="line_limit"};return out
 }
 
 }
 
 extension RangeInvestigator {
-    func inspectParagraph(_ element:AXUIElement, role:String, leaves:[(Int,AXUIElement,String)], viewport:CGRect, topFirstBounds:Bool = false) -> [String:Any] {
+    func inspectParagraph(_ element:AXUIElement, role:String, leaves:[(Int,AXUIElement,String)], viewport:CGRect) -> [String:Any] {
         lineViewport=viewport
         let source=leaves.map{$0.2}.joined()
         if leaves.count==1,let leaf=leaves.first {
-            var result=inspect(leaf.1,text:leaf.2,sourceNode:leaf.0,viewport:viewport,topFirstBounds:topFirstBounds)
+            var result=inspect(leaf.1,text:leaf.2,sourceNode:leaf.0,viewport:viewport)
             result["lineMethod"]="markers-local-reverse-single-node"
             result["lineSourceText"]=source
             return result
@@ -148,7 +141,7 @@ extension RangeInvestigator {
             return NativeParagraphLines.Leaf(id:leaf.0,node:leaf.1,text:leaf.2,base:base)
         }
         let unit=NativeParagraphLines.Unit(id:0,node:element,role:role,text:source,leaves:inputs)
-        let output=NativeParagraphLines.native(unit,NativeParagraphLines.Queries(self),topFirstBounds:topFirstBounds)
+        let output=NativeParagraphLines.native(unit,NativeParagraphLines.Queries(self))
         if output.status == "native_leaf_text_mismatch", !limitReached {
             // A parent span can contain non-leaf chip/hover text. Re-query each
             // leaf's own native range; never assign the foreign text a box or
@@ -157,7 +150,7 @@ extension RangeInvestigator {
             lineContext["fallback"]="true"
             defer { lineContext=previousContext }
             let probes = leaves.map { leaf -> [String:Any] in
-                var probe = inspect(leaf.1, text:leaf.2, sourceNode:leaf.0, viewport:viewport, topFirstBounds:topFirstBounds)
+                var probe = inspect(leaf.1, text:leaf.2, sourceNode:leaf.0, viewport:viewport)
                 probe["lineSourceText"] = leaf.2
                 return probe
             }

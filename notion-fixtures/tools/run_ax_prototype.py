@@ -164,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('scenarios', nargs='*', help='Scenario IDs; omitted means the active user-selected suite')
     parser.add_argument('--collector', choices=['evaluation', 'rearview'], default='evaluation')
-    parser.add_argument('--ax-coordinate-correction', choices=['none', 'scroll', 'yomi'], help='Process-only AX coordinate correction override')
+    parser.add_argument('--ax-coordinate-correction', choices=['none', 'yomi'], help='Process-only AX coordinate correction override')
     parser.add_argument('--ocr-provider', choices=['vision', 'yomi'], help='Process-only OCR choice for the Rearview collector; does not save preferences')
     parser.add_argument('--skip-translation', action='store_true')
     parser.add_argument('--refresh-trace', action='store_true', help='Record developer frame-by-frame refresh reports with the Rearview collector')
@@ -319,7 +319,7 @@ def main():
             if args.refresh_trace and args.collector == 'rearview':
                 collector_arguments += ['--refresh-trace-root', str(root / 'evaluations' / result['runId'] / 'refresh-traces')]
             if args.ax_coordinate_correction:
-                collector_arguments += ['-axCoordinateCorrection', args.ax_coordinate_correction]
+                collector_arguments += ['-axCoordinateCorrectionEnabled', 'YES' if args.ax_coordinate_correction == 'yomi' else 'NO']
             if args.ocr_provider:
                 collector_arguments += ['-ocr.provider', args.ocr_provider]
             if args.collector == 'rearview':

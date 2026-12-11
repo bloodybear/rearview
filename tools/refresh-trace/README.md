@@ -104,3 +104,7 @@ AX 좌표 보정용 Yomi는 동일 캡처 픽셀의 결과를 재사용한다. A
 좌표 보정 보기의 `actual`은 이번에 Yomi가 인식한 영역, `reused`는 재사용한 글줄 영역이다. `yomi` 이벤트의 `recognitionStrategy`, `recognitionFallback`, `recognitionCalls`, `reusedLines`, `newLines`, `recognitionArea`, `recognitionReferenceFrameID`와 기존 `wallMs`·`correctionMs`로 경로·비용을 확인한다. 보고서의 AX 처리 방식 분류는 유지한다.
 
 [보정용 Yomi 인식 재사용 검증](YOMI_REUSE_VALIDATION.md)
+
+## AX 좌표 보정 설정
+
+AX 좌표 보정은 켜기/끄기로 제공한다. 켜면 현재 캡처의 Yomi 텍스트 위치와 AX 수집 좌표를 대응하고, 안정 갱신에서는 기존대로 보정을 생략한다. 스크롤 이동량으로 새 AX 좌표를 보정하던 경로와 AX/픽셀 계산 방식 선택은 제거됐다. 스크롤 재사용의 이미지 비교 및 이동량 계산, Yomi 인식 결과 재사용은 별도 기능으로 유지된다. 과거 보고서에 저장된 보정 자료는 열람용으로 남으며 현재 렌더링에 적용하지 않는다.

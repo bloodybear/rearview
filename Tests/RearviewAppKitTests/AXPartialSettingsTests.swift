@@ -38,7 +38,7 @@ final class AXPartialSettingsTests: XCTestCase {
     }
     @MainActor func testAXSettingsControlsSaveAndDisablePartialInterval() throws {
         let defaults = UserDefaults.standard
-        let keys = [AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, OCRScrollPreference.key, OCRPartialPreference.key]
+        let keys = [AXCoordinateCorrection.enabledKey, AXCoordinateCorrection.legacyKey, AppDefaults.axScrollCoordinateCorrectionKey, "axScrollMethod", AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, OCRScrollPreference.key, OCRPartialPreference.key]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key,value) in zip(keys,saved) { if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) } } }
         defaults.removeObject(forKey: AXPartialPreference.key)
@@ -68,6 +68,18 @@ final class AXPartialSettingsTests: XCTestCase {
             let label = try XCTUnwrap(views(root).compactMap { $0 as? NSTextField }.first { $0.stringValue == L10n.text(title) })
             return try XCTUnwrap(label.superview?.superview)
         }
+        let correction = try XCTUnwrap(views(try row("AX 좌표 보정")).compactMap { $0 as? NSSwitch }.first)
+        var changes = 0
+        controller.onAXCoordinateCorrectionChange = { changes += 1 }
+        for enabled in [false, true] {
+            correction.state = enabled ? .on : .off
+            XCTAssertTrue(correction.sendAction(try XCTUnwrap(correction.action), to: correction.target))
+            XCTAssertEqual(AXCoordinateCorrection.load(), enabled)
+            controller.refresh()
+            XCTAssertEqual(correction.state, enabled ? .on : .off)
+        }
+        XCTAssertEqual(changes, 2)
+        XCTAssertFalse(views(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "스크롤 이동량 계산" })
         let partialRow = try row("부분 AX 최소 간격")
         let field = try XCTUnwrap(views(partialRow).compactMap { $0 as? NSTextField }.first { $0.isEditable })
         XCTAssertEqual(field.integerValue,50)
