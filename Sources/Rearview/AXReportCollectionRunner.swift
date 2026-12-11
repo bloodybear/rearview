@@ -172,7 +172,7 @@ import NotionAXReportSupport
                 ? input.request.windowFrame : input.request.selectionRegion
             let selection = appKitSelectionRect(for: selectionRegion, screenFrame: screen.frame,
                                                 displayBounds: CGDisplayBounds(display.uint32Value))
-            try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(target))
+            try await coordinator.start(screen:screen,selection:selection,mirrorUpdateStyle: MirrorUpdateStyle.load(),captureTarget:.application(target))
             if measureLiveDraw, CommandLine.arguments.contains("--ax-scroll-debug-overlay") {
                 coordinator.toggleOCRDebugOverlay()
             }

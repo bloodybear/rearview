@@ -8,6 +8,10 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("replay", type=Path, help="Current scenario result.json")
 parser.add_argument("output", type=Path, help="New measurement directory")
+parser.add_argument("--app", type=Path, help="Signed development app bundle")
+parser.add_argument("--style", choices=["atomic","progressive"], default="atomic")
+parser.add_argument("--short", action="store_true", help="Use six inputs to fit the event history")
+parser.add_argument("--light", action="store_true", help="Measure without frame-by-frame trace assets")
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[2]
 data = json.loads(args.replay.read_text())
@@ -18,15 +22,18 @@ out.mkdir(parents=True, exist_ok=False)
 control = out / "control"
 control.mkdir()
 (control / "phases.json").write_text('["initial","after-scroll"]')
-cmd = ["open","-n","-g","-W","-a",str(repo / "dist/Rearview-dev.app"),
+cmd = ["open","-n","-g","-W","-a",str(args.app.resolve() if args.app else repo / "dist/Rearview-dev.app"),
        "--stdout",str(out / "stdout.log"),"--stderr",str(out / "stderr.log"),"--args",
        "--collect-ax-report","--root",str(repo / "notion-fixtures"),"--run-id",data["runId"],
        "--ax-repeat","1","--ax-report-sequence-control",str(control),"--ax-measure-auto-scroll",
-       "--ax-measure-live-draw","--export-diagnostics","--refresh-trace-root",str(out / "traces"),
+       "--ax-measure-live-draw","--export-diagnostics",
        "--command-status-file",str(out / "status"),"--ax-coordinate-correction","yomi",
        "-ax.partialUpdates.enabled","YES","-ax.scrollUpdates.enabled","YES",
        "-axRefreshIntervalMilliseconds","250","-ax.partialMinimumIntervalMilliseconds","50",
        "-axSettleMilliseconds","200","-translationDisplayMode","overlay"]
+cmd.extend(["-mirrorUpdateStyle",args.style])
+if not args.light:
+    cmd.extend(["--refresh-trace-root",str(out / "traces")])
 proc = subprocess.Popen(cmd)
 try:
     deadline = time.monotonic()+120
@@ -39,7 +46,8 @@ try:
     x = viewport["x"] + viewport["width"]*.65-frame["x"]
     y = viewport["y"] + viewport["height"]*.55-frame["y"]
     actions = []
-    for index,direction in enumerate(["down"]*3+["up"]*3+["down","up"]*3):
+    directions = ["down","down","up","up","down","up"] if args.short else ["down"]*3+["up"]*3+["down","up"]*3
+    for index,direction in enumerate(directions):
         started = time.clock_gettime(time.CLOCK_UPTIME_RAW)
         with (out / f"scroll-{index}.log").open("w") as log:
             subprocess.run(["orca","computer","scroll","--app","notion.id","--x",str(x),"--y",str(y),
