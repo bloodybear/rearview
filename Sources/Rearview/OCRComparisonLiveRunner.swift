@@ -61,7 +61,9 @@ import Darwin
             guard let window=content.windows.filter({$0.owningApplication?.processID==pid}).max(by:{$0.frame.width*$0.frame.height<$1.frame.width*$1.frame.height}),
                   let display=(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return 1 }
             for mode in [OCRMode.realtime, .refinement] { OCRSettings.defaultProfile(for: mode).save(mode: mode) }
-            defaults.set(12,forKey:CapturePolicy.targetFPSKey)
+            let fps = min(CapturePolicy.targetFPSRange.upperBound, max(CapturePolicy.targetFPSRange.lowerBound, option("--capture-fps", 12)))
+            let overlay = args.contains("--overlay")
+            defaults.set(fps,forKey:CapturePolicy.targetFPSKey)
             defaults.set(interval,forKey:"realtimeOCRIntervalMilliseconds");defaults.set(interval,forKey:"ocr.yomi.minimumIntervalMilliseconds")
             defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue,forKey:RefinementOCRPolicy.automaticStrategyKey)
             if document { defaults.set(false,forKey:MirrorFollowsSelectionSize.defaultsKey) }
@@ -83,7 +85,7 @@ import Darwin
             }
             func write() throws {
                 try JSONSerialization.data(withJSONObject:["rows":rows,"runs":runs,"nativeTranslation":native,
-                    "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":12,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
+                    "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":fps,"overlay":overlay,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
                     "profile":"\(FrameComparisonProfile.divisor):\(FrameComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
             }
             for provider in OCRProvider.allCases where !args.contains("--yomi-only") || provider == .yomi {
@@ -111,9 +113,9 @@ import Darwin
                         initialTranslationDirection:.japaneseToKorean,initialTextExtractionMode:.ocr)
                     coordinator=c
                     NSApplication.shared.setActivationPolicy(.regular)
-                    try await c.start(screen:screen,selection:appKitSelectionRect(for:window.frame,screenFrame:screen.frame,displayBounds:CGDisplayBounds(display)),initialDockingState:document ? .undocked : nil, initialDisplayMode:document ? .mirror : nil, mirrorUpdateStyle:.atomic,
+                    try await c.start(screen:screen,selection:appKitSelectionRect(for:window.frame,screenFrame:screen.frame,displayBounds:CGDisplayBounds(display)),initialDockingState:document ? .undocked : nil, initialDisplayMode:overlay ? .overlay : (document ? .mirror : nil), mirrorUpdateStyle:.atomic,
                         captureTarget:.application(.init(processID:pid,bundleIdentifier:window.owningApplication?.bundleIdentifier ?? "fixture",name:"Comparison Fixture",anchorWindowID:window.windowID,anchorWindowFrame:window.frame)))
-                    if document {
+                    if document && !overlay {
                         c.setMirrorFollowsSelectionSize(false)
                         for case let window as TranslationMirrorWindow in NSApplication.shared.windows {
                             window.setFrame(NSRect(x:screen.visibleFrame.maxX-1120,y:screen.visibleFrame.maxY-700,width:1100,height:650),display:true)
