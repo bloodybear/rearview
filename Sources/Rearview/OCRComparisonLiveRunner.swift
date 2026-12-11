@@ -8,7 +8,8 @@ import Darwin
 @MainActor enum OCRComparisonLiveRunner {
     private final class Output: SessionOutputSink {
         var current: MirrorFrame?
-        func display(_ frame: MirrorFrame) { current = frame }
+        var observe: ((MirrorFrame) -> Void)?
+        func display(_ frame: MirrorFrame) { current = frame; observe?(frame) }
         func showProcessingStatus(_ status: MirrorProcessingStatus, frameID: UInt64) {}
         func cancelProcessingStatus() {}
     }
@@ -191,6 +192,17 @@ import Darwin
                     // inputs may be coalesced; retain all commands and visible events.
                     var burstCommands: [[String: Any]] = []
                     var burstDisplays:[[String:Any]] = [], eligibleFrames=Set<String>(), seenDraws=Set<String>()
+                    var targetStates: [String: Bool] = [:]
+                    output.observe = { frame in
+                        let words = frame.ocrDebugItems.filter { target.intersects($0.normalizedRect) }
+                            .compactMap { $0.rawText?.filter { !$0.isWhitespace } }
+                        let changed = words.contains { $0.contains("変更した") }
+                        let original = words.contains { $0.contains(document ? "設計" : "設定") }
+                        let hasTranslation = frame.translatedItems.contains {
+                            $0.presentation == .translated && !$0.translatedText.isEmpty && target.intersects($0.normalizedRect)
+                        }
+                        if hasTranslation && changed != original { targetStates[String(frame.frameID)] = changed }
+                    }
                     var lastSequence: UInt64 = 0
                     let burstCPU = cpu(), burstStart = DispatchTime.now().uptimeNanoseconds
                     func collectBurstDisplays() {
@@ -199,7 +211,9 @@ import Darwin
                             let fields = event.fields, id = fields["processingFrameID"] ?? ""
                             if event.name == "ocr.request" {eligibleFrames.insert(id)}
                             if event.name == "display.drawn", fields["hasComposite"] == "true", fields["windowVisible"] == "true", eligibleFrames.contains(id), seenDraws.insert(id).inserted {
-                                burstDisplays.append(["frameID":id,"uptime":event.uptime])
+                                var draw: [String: Any] = ["frameID":id,"uptime":event.uptime]
+                                draw["targetChanged"] = targetStates[id]
+                                burstDisplays.append(draw)
                             }
                             lastSequence = max(lastSequence,event.sequence)
                         }
@@ -251,6 +265,7 @@ import Darwin
                         }
                     }
                     collectBurstDisplays()
+                    output.observe = nil
                     let burstCPUPercent = (cpu()-burstCPU)/(Double(DispatchTime.now().uptimeNanoseconds-burstStart)/1e9)*100
                     let burstSettled = !args.contains("--burst") || (c.automaticOCRSettled && output.current?.ocrDebugItems.contains(where: {
                         target.intersects($0.normalizedRect) && ($0.rawText?.filter { !$0.isWhitespace }.contains(document ? "設計" : "設定") == true)

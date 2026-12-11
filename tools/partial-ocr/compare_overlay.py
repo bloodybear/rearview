@@ -9,6 +9,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", type=Path)
+parser.add_argument("--baseline-only", action="store_true")
 parser.add_argument("--compare-interval", action="store_true")
 parser.add_argument("--fresh-text", action="store_true")
 parser.add_argument("--provider", choices=["yomi","vision"])
@@ -38,7 +39,8 @@ with (root / "fixture.log").open("w") as log:
             for scenario in ([args.scenario] if args.scenario else ["sentence","scroll"]):
                 baseline = (12, interval)
                 candidate = (12, 200) if args.compare_interval else (24, interval)
-                for index, (fps, full) in enumerate([baseline, candidate, candidate, baseline]):
+                conditions = [baseline] if args.baseline_only else [baseline, candidate, candidate, baseline]
+                for index, (fps, full) in enumerate(conditions):
                     cell = root / f"{provider}-{scenario}-{index}"
                     cell.mkdir()
                     cmd = [str(app),"--verify-comparison-live",str(proc.pid),str(control),str(cell),
