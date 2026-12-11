@@ -257,6 +257,9 @@ public enum AXParagraphBuilder {
                unit["lineRangeStatus"] as? String != "control_title_not_covered" {
                 return leaves.compactMap { leaf in
                     guard let node = leaf["sourceNode"] as? Int else { return nil }
+                    // A selected native leaf owns its own paragraph, including
+                    // failed probes. Parent fallback must not emit it again.
+                    if node != id, units[node] != nil { return nil }
                     let native = box(byID[node]?["frame"])
                     let clip = native.intersection(f)
                     guard !clip.isNull, clip.width > 0, clip.height > 0 else { return nil }
