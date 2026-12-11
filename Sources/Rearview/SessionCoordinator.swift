@@ -944,7 +944,9 @@ final class SessionCoordinator {
                             } catch { continuation.finish(throwing:error) }
                         }
                         defer { producers.cancelAll() }
-                        var completed: [(Int, AXParagraphTranslation)] = []
+                        var orderedEntries = [AXParagraphTranslation?](repeating: nil, count: result.paragraphUnits.count)
+                        var completedCount = 0
+                        var hasVisibleParagraph = false
                         var images: [Int:AXImageOCRResult] = [:]
                         var lastPresentation = ContinuousClock.now
                         var finished = 0
@@ -961,7 +963,10 @@ final class SessionCoordinator {
                                 let prepared = AXTranslatedFrame(frame:capturedFrame,entries:[value])
                                 await rendering.prepare(prepared,node:value.node)
                                 try Task.checkCancellation()
-                                completed.append((index,value)); imageCompleted = false
+                                orderedEntries[index] = value
+                                completedCount += 1
+                                hasVisibleParagraph = hasVisibleParagraph || value.status == "translated" || value.status == "partial"
+                                imageCompleted = false
                             case let .images(value):
                                 images[value.index] = value.result
                                 let ordered = images.keys.sorted().compactMap { images[$0] }
@@ -969,13 +974,14 @@ final class SessionCoordinator {
                                 imageCompleted = true
                             }
                             if let captured = self.latestAXFrame {
-                                let allParagraphs = completed.count == result.paragraphUnits.count
+                                let allParagraphs = completedCount == result.paragraphUnits.count
+                                let entries = orderedEntries.compactMap { $0 }
                                 let visibleEntries = self.mirrorUpdateStyle == .progressive || allParagraphs
-                                    ? completed.sorted { $0.0 < $1.0 }.map { $0.1 } : []
-                                let progress = AXTranslatedFrame(frame:captured,entries:completed.sorted { $0.0 < $1.0 }.map { $0.1 },retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
+                                    ? entries : []
+                                let progress = AXTranslatedFrame(frame:captured,entries:entries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
                                 self.recordAXTranslationDiagnostic(progress,id:diagnosticID)
                                 self.onAXTranslationProgress?(progress)
-                                if imageCompleted || allParagraphs || (self.mirrorUpdateStyle == .progressive &&
+                                if imageCompleted || allParagraphs || (self.mirrorUpdateStyle == .progressive && hasVisibleParagraph &&
                                     (artwork == nil || ContinuousClock.now-lastPresentation >= .milliseconds(50))) {
                                     let visible = AXTranslatedFrame(frame:captured,entries:visibleEntries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
                                     if artwork == nil || renderedParagraphs != visibleEntries.count {
@@ -998,7 +1004,7 @@ final class SessionCoordinator {
                         }
                         try await producers.waitForAll()
                         completedArtwork = artwork
-                        return completed.sorted { $0.0 < $1.0 }.map { $0.1 }
+                        return orderedEntries.compactMap { $0 }
                     }
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence,

@@ -119,11 +119,12 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     var elements: [AXUIElement] = []
     var parkedDocumentCount = 0
     let investigator = RangeInvestigator(deadline: deadline, cancellation: cancellation)
-    var stack: [(node: AXUIElement, depth: Int, parent: Int?, insideWebArea: Bool, pruningScope: AXBranchPruning.Scope)] = [(window,0,nil,false,.body)], seen: [AXUIElement] = [], rows: [[String:Any]] = [], candidates: [[String:Any]] = []
+    var seen = Set<AXPartialReadStore.Object>()
+    var stack: [(node: AXUIElement, depth: Int, parent: Int?, insideWebArea: Bool, pruningScope: AXBranchPruning.Scope)] = [(window,0,nil,false,.body)], rows: [[String:Any]] = [], candidates: [[String:Any]] = []
     while let (node,depth,parent,insideWebArea,inheritedScope) = stack.popLast() {
         try cancellation.check()
         if rows.count >= 3500 || Date() > deadline { stack.append((node,depth,parent,insideWebArea,inheritedScope)); break }
-        if seen.contains(where:{CFEqual($0,node)}) { continue }; seen.append(node)
+        guard seen.insert(.init(value: node)).inserted else { continue }
         let n = rows.count
         let role = get(node,"AXRole") as? String ?? ""
         let isWebArea = role == "AXWebArea"
