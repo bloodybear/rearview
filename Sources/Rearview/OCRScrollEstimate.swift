@@ -142,21 +142,13 @@ enum OCRScrollMatcher {
         let body = CGRect(x: x0, y: y0, width: x1-x0, height: y1-y0)
         // Reject fixed textured islands inside the proposed moving body. This
         // also declines multi-pane layouts rather than applying one shift to all.
-        let fixed = points.filter { point in
-            guard body.contains(CGPoint(x: point.x, y: point.y)) else { return false }
+        var stationary = 0
+        for point in points where body.contains(CGPoint(x: point.x, y: point.y)) {
             let unchanged = max(abs(point.value - Int(current.pixels[point.y*w+point.x])),
                 abs(point.prior - Int(current.pixels[(point.y-1)*w+point.x]))) <= 6
-            return unchanged && !supporters.contains { $0.x == point.x && $0.y == point.y }
+            if unchanged && !supporters.contains(where: { $0.x == point.x && $0.y == point.y }) { stationary += 1 }
         }
-        var movingBody = body
-        if fixed.count > 2 {
-            // Keep only the supported vertical interior. The subsequent pixel
-            // comparison still marks exposed or changed areas outside it dirty.
-            guard let first = supporters.map(\.y).min(), let last = supporters.map(\.y).max() else { return nil }
-            guard fixed.allSatisfy({ $0.y < first || $0.y > last }) else { return nil }
-            movingBody = body.intersection(CGRect(x: x0, y: first, width: x1-x0, height: last-first))
-            guard !movingBody.isEmpty else { return nil }
-        }
-        return OCRScrollGeometry(deltaY: dy, body: movingBody, error: best, support: supporters.count)
+        guard stationary <= 2 else { return nil }
+        return OCRScrollGeometry(deltaY: dy, body: body, error: best, support: supporters.count)
     }
 }
