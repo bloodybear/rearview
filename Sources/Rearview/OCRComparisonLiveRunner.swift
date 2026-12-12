@@ -217,6 +217,12 @@ import Darwin
                     var revisionSubmissions: [[String: Any]] = []
                     output.observe = { frame in
                         let submittedAt = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+                        // A complete atomic frame may restore a verified screen without
+                        // issuing OCR. Count only a submitted translation that actually
+                        // reaches the visible window, never an OCR request by itself.
+                        if !progressive, frame.translatedItems.contains(where: { $0.isTranslated && !$0.translatedText.isEmpty }) {
+                            eligibleFrames.insert(String(frame.frameID))
+                        }
                         if verifyRevisions {
                             // Keep only numeric fixture revisions. A later translation
                             // of the same capture must not validate an earlier preview.
@@ -248,8 +254,7 @@ import Darwin
                     func collectBurstDisplays() {
                         for event in c.diagnosticEventsForMeasurement where event.sequence > lastSequence {
                             guard event.uptime >= Double(burstStart)/1e9 else {continue}
-                            let fields = event.fields, id = fields["processingFrameID"] ?? ""
-                            if event.name == "ocr.request" {eligibleFrames.insert(id)}
+                            let fields = event.fields
                             if progressive, event.name == "ocr.preview.drawn", let shown = fields["frameID"],
                                (Int(fields["painted"] ?? "") ?? 0) > 0, seenDraws.insert(shown).inserted {
                                 var draw: [String: Any] = ["frameID":shown,"uptime":event.uptime,"painted":fields["painted"] ?? "0",
@@ -257,7 +262,9 @@ import Darwin
                                 draw["targetChanged"] = targetStates[shown]
                                 burstDisplays.append(draw)
                             }
-                            if !progressive, event.name == "display.drawn", fields["hasComposite"] == "true", fields["windowVisible"] == "true", eligibleFrames.contains(id), seenDraws.insert(id).inserted {
+                            if !progressive, event.name == "display.drawn", fields["hasComposite"] == "true",
+                               fields["windowVisible"] == "true", let id = fields["shownCaptureID"] ?? fields["processingFrameID"],
+                               eligibleFrames.contains(id), seenDraws.insert(id).inserted {
                                 var draw: [String: Any] = ["frameID":id,"uptime":event.uptime]
                                 draw["targetChanged"] = targetStates[id]
                                 burstDisplays.append(draw)

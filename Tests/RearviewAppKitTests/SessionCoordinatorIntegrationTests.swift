@@ -2699,10 +2699,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 }
                 let image = pixels()
                 capture.emit(image, frameID: 1)
-                try await waitFor { output.frames.last?.translatedItems.count == 10 }
+                try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.translatedItems.count == 10 }
                 try await Task.sleep(for: .milliseconds(130))
                 capture.emit(pixels(180), frameID: 2)
-                try await waitFor { output.frames.last?.translatedItems.contains { $0.translatedText == "가격2" } == true }
+                try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.translatedItems.contains { $0.translatedText == "가격2" } == true }
                 XCTAssertEqual(output.frames.last?.translatedItems.count, 10)
                 XCTAssertEqual(output.frames.last?.ocrProvider, provider)
                 XCTAssertTrue(output.frames.last?.translatedItems.contains { $0.id == unchanged.id } == true)
@@ -2714,19 +2714,19 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 ocr.batchForROI = { roi in roi == nil ? deleted : empty }
                 try await Task.sleep(for: .milliseconds(130))
                 capture.emit(pixels(220), frameID: 3)
-                try await waitFor { output.frames.last?.frameID == 3 && output.frames.last?.translatedItems.count == 9 }
+                try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.frameID == 3 && output.frames.last?.translatedItems.count == 9 }
                 XCTAssertEqual(output.frames.last?.translatedItems.first?.id, unchanged.id)
                 XCTAssertNil(ocr.regions.last!, "Empty replacement must be verified by full OCR")
                 // An ROI failure must not commit a half-replacement; full fallback restores a coherent result.
                 ocr.batchForROI = { roi in if roi != nil { throw TestSessionError.captureStart }; return initial }
                 try await Task.sleep(for: .milliseconds(130))
                 capture.emit(pixels(255), frameID: 4)
-                try await waitFor { output.frames.last?.frameID == 4 && output.frames.last?.translatedItems.count == 10 }
+                try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.frameID == 4 && output.frames.last?.translatedItems.count == 10 }
                 XCTAssertNil(ocr.regions.last!)
                 // A scene-wide pixel change must use full recognition.
                 try await Task.sleep(for: .milliseconds(130))
                 capture.emit(pixels(background: 120), frameID: 5)
-                try await waitFor { output.frames.last?.frameID == 5 && output.frames.last?.translatedItems.count == 10 }
+                try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.frameID == 5 && output.frames.last?.translatedItems.count == 10 }
                 XCTAssertNil(ocr.regions.last!)
                 // Identical pixels must not create an OCR storm.
                 let before = ocr.regions.count
@@ -2734,9 +2734,13 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(150))
                 XCTAssertEqual(ocr.regions.count, before)
                 // A new narrow pixel change wakes OCR after idle; the configured ROI failure still falls back.
+                // The projected frame can arrive while the failed ROI is still in flight.
                 capture.emit(pixels(220, background: 120), frameID: 7)
-                try await waitFor { output.frames.last?.frameID == 7 }
+                try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.frameID == 7 }
+                XCTAssertEqual(ocr.regions.count, before + 2)
+                if ocr.regions.count > before { XCTAssertNotNil(ocr.regions[before]) }
                 XCTAssertNil(ocr.regions.last!)
+                XCTAssertEqual(output.frames.last?.translatedItems.count, 10)
                 await coordinator.stop()
             }
         }
