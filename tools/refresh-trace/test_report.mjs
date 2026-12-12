@@ -70,6 +70,13 @@ test('an explicit AX settle request belongs to its own task',()=>{
   row('task.ended',.4,{outcome:'completed'}),row('task.started',.6,{},'next')]);
  assert.equal(timelineMarkers(m,m.attempts[0]).settled,true);assert.equal(timelineMarkers(m,m.attempts[1]).settled,false);
 });
+test('an undrawable atomic result is attributed to its task without claiming a draw',()=>{
+ const m=summary([{...capture,fields:{mode:'ax',style:'atomic'}},row('task.started',.01),
+  row('ax.atomic.deferred',.02),row('task.ended',.03,{outcome:'completed'}),
+  row('task.started',.3,{},'next')]);
+ assert.equal(m.attempts[0].deferred,true);assert.equal(m.attempts[0].finalDraw,null);
+ assert.equal(m.attempts[1].deferred,false);assert.equal(m.preview.drawn,0);
+});
 test('a restored confirmed screen is drawn without claiming another recognition',()=>{
  const m=summary([{...capture,fields:{mode:'ocr',provider:'hybrid'}},row('processing.start',.01),
   row('ocr.restored',.02,{referenceFrameID:'3'}),row('display.submitted',.03),

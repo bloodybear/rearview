@@ -52,6 +52,7 @@ node tools/refresh-trace/test_inspector.mjs
 
 ## 감지와 표시 원인
 
+- `ax.atomic.deferred`는 AX 한 번에 표시에서 번역을 받았지만 캡처 안에 그릴 수 있는 영역이 남지 않아 이전 화면을 유지한 작업이다. 수집 완료와 화면 표시를 구분한다. 번역 대상이 없는 실제 빈 화면은 여기에 해당하지 않는다.
 - `change.analyzed`의 `referenceFrameID`는 감지 기준이다. 커서 후보를 보류하는 동안 직전 수신 화면과 달라질 수 있다. 32×24 화면에서 주황은 밝기 차이 18 이상인 칸, 청록은 원본 픽셀 변화 영역, 보라는 보류한 커서 후보다. 원본의 작은 변화만으로도 갱신할 수 있다.
 - 같은 캡처에서 `caret_candidate` 후 `persistent_bar`가 기록되면 보류했던 세로획을 재검사해 받아들인 것이다. 요약은 마지막 판정을 사용하며 이전 판정은 상세 이벤트에 남는다.
 - `refresh.request`는 사용자 요청·일반 자동·AX 안정·정밀 인식·하이브리드 확인과 표시 설정을 기록한다. 대기와 취소가 있을 수 있다. 실제 수집·인식은 `ax.actual`, `ocr.actual`, `ocr.partial.committed`에서 확인한다. `ocr.restored`는 동일한 확정 화면을 재사용한 경우다.
