@@ -165,6 +165,8 @@ def main():
     parser.add_argument('scenarios', nargs='*', help='Scenario IDs; omitted means the active user-selected suite')
     parser.add_argument('--collector', choices=['evaluation', 'rearview'], default='evaluation')
     parser.add_argument('--ax-coordinate-correction', choices=['none', 'yomi'], help='Process-only AX coordinate correction override')
+    parser.add_argument('--ax-update-style', choices=['atomic', 'progressive'],
+                        help='Process-only mirror update style for the Rearview collector')
     parser.add_argument('--ocr-provider', choices=['vision', 'yomi'], help='Process-only OCR choice for the Rearview collector; does not save preferences')
     parser.add_argument('--skip-translation', action='store_true')
     parser.add_argument('--refresh-trace', action='store_true', help='Record developer frame-by-frame refresh reports with the Rearview collector')
@@ -194,6 +196,8 @@ def main():
         parser.error('Translation direction override requires --collector rearview')
     if args.ocr_provider and args.collector != 'rearview':
         parser.error('--ocr-provider requires --collector rearview')
+    if args.ax_update_style and args.collector != 'rearview':
+        parser.error('--ax-update-style requires --collector rearview')
     cases = json.loads((root / 'ax-prototype-cases.json').read_text())
     active = json.loads((root / "ax-active-scenarios.json").read_text())["scenarios"]
     if args.all_defined or not args.group:
@@ -320,6 +324,9 @@ def main():
                 collector_arguments += ['--refresh-trace-root', str(root / 'evaluations' / result['runId'] / 'refresh-traces')]
             if args.ax_coordinate_correction:
                 collector_arguments += ['-axCoordinateCorrectionEnabled', 'YES' if args.ax_coordinate_correction == 'yomi' else 'NO']
+            if args.ax_update_style:
+                collector_arguments += ['-mirrorUpdateStyle', args.ax_update_style]
+                row['requestedUpdateStyle'] = args.ax_update_style
             if args.ocr_provider:
                 collector_arguments += ['-ocr.provider', args.ocr_provider]
             if args.collector == 'rearview':
