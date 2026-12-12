@@ -10,6 +10,8 @@ parser.add_argument("replay", type=Path, help="Current scenario result.json")
 parser.add_argument("output", type=Path, help="New measurement directory")
 parser.add_argument("--app", type=Path, help="Signed development app bundle")
 parser.add_argument("--style", choices=["atomic","progressive"], default="atomic")
+parser.add_argument("--horizontal", action="store_true", help="Move right/left in a wide table")
+parser.add_argument("--window-id", help="Target a specific verified Notion window")
 parser.add_argument("--short", action="store_true", help="Use six inputs to fit the event history")
 parser.add_argument("--light", action="store_true", help="Measure without frame-by-frame trace assets")
 parser.add_argument("--ax-interval-ms", type=int, default=250,
@@ -51,10 +53,13 @@ try:
     y = viewport["y"] + viewport["height"]*.55-frame["y"]
     actions = []
     directions = ["down","down","up","up","down","up"] if args.short else ["down"]*3+["up"]*3+["down","up"]*3
+    if args.horizontal:
+        directions = ["right" if d == "down" else "left" for d in directions]
+    window_args = ["--window-id", args.window_id] if args.window_id else []
     for index,direction in enumerate(directions):
         started = time.clock_gettime(time.CLOCK_UPTIME_RAW)
         with (out / f"scroll-{index}.log").open("w") as log:
-            subprocess.run(["orca","computer","scroll","--app","notion.id","--x",str(x),"--y",str(y),
+            subprocess.run(["orca","computer","scroll","--app","notion.id",*window_args,"--x",str(x),"--y",str(y),
                             "--direction",direction,"--pages",".9","--no-screenshot","--json"],
                            stdout=log, stderr=subprocess.STDOUT, timeout=40, check=True)
         actions.append(dict(direction=direction,start=started,end=time.clock_gettime(time.CLOCK_UPTIME_RAW)))

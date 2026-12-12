@@ -100,11 +100,17 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
+    parser.add_argument("--pair-builds", action="store_true",
+                        help="Compare each requested mode between builds with the same settings")
     parser.add_argument("--scenarios", nargs="+", choices=["sentence", "scroll", "broad"], default=["scroll", "sentence"])
     parser.add_argument("--passes", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--audit-final", action="store_true", help="Check final OCR geometry against a fresh full pass after timing.")
     args = parser.parse_args()
+    selected = [(name, *VARIANTS[name]) for name in args.variants]
+    if args.pair_builds:
+        selected = [(f"{build}-{name}", build, interval, flags)
+                    for name, _, interval, flags in selected for build in ("baseline", "candidate")]
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     fixture, control, pidfile = root / "fixture", root / "control.json", root / "pid"
@@ -121,8 +127,7 @@ def main():
                 raise RuntimeError("fixture did not start")
             for scenario in args.scenarios:
                 for turn in range(args.passes):
-                    for name in args.variants[::1 if turn % 2 == 0 else -1]:
-                        build, interval, args_for_mode = VARIANTS[name]
+                    for name, build, interval, args_for_mode in selected[::1 if turn % 2 == 0 else -1]:
                         app = getattr(args, build).resolve() / "Contents/MacOS/Rearview"
                         cell = root / f"{name}-{scenario}-{turn}"
                         cell.mkdir()

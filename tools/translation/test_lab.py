@@ -5,6 +5,7 @@ import unittest
 from analysis import collect, engine_stats, flags, p95
 from quality import audit, prepare, page
 from corpus import select
+from compare_product import pages
 
 
 class TranslationLabTest(unittest.TestCase):
@@ -60,6 +61,20 @@ class TranslationLabTest(unittest.TestCase):
         review['token'] = 'from a different comparison'
         with self.assertRaises(ValueError):
             audit(data, review)
+
+    def test_product_repeat_keeps_failures_visible(self):
+        row = dict(event='product', reading='initial', ids=['a','b'], status=['translated','failed'],
+                   errors=['','timeout'], out=['첫 문장',''], elapsed=[12,20], cpu=5, ms=21, peakMB=19)
+        self.records = [self.records[0], row, dict(row, reading='repeat', out=['바뀐 결과',''])]
+        self.write()
+        _, stats = pages(self.file, self.corpus)
+        self.assertEqual(stats['repeatDifferences'], ['a'])
+        self.assertEqual(stats['initial']['status']['failed'], 1)
+        self.assertEqual(stats['initial']['units']['n'], 1)
+        self.records.pop()
+        self.write()
+        with self.assertRaises(ValueError):
+            pages(self.file, self.corpus)
 
     def test_triage(self):
         self.assertIn('부정 확인', flags('保存しないでください','저장하세요'))
