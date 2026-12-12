@@ -34,6 +34,7 @@ struct DiagnosticPerformanceHistory {
         guard event.name == "refresh.request" || prefixes.contains(where:{event.name.hasPrefix($0)}), safeKey(event.name) else { return nil }
         let fields = event.fields.filter { key,value in
             guard safeKey(key),value.count <= 128 else { return false }
+            if event.name == "ax.settle.started", key == "input" { return value == "stream" || value == "still" }
             if event.name == "refresh.request" { return (key == "frameID" && UInt64(value) != nil) || refreshChoices[key]?.contains(value) == true }
             if event.name == "change.analyzed", key == "reason" { return detectorReasons.contains(value) }
             return (Double(value).map { $0.isFinite } ?? false) || UUID(uuidString:value) != nil || labels.contains(value) || key.hasSuffix(".api") && apiNames.contains(value)

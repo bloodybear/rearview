@@ -91,9 +91,18 @@ import Foundation
         show(frame, on: capture)
     }
 
-    func receive(_ capture: AXPreviewCapture) {
+    func receive(_ capture: AXPreviewCapture, project: Bool = true) {
         guard !invalidated, capture.id > live.id else { return }
         live = capture
+        guard project else {
+            // A settle-only screenshot is an input to the upcoming collection.
+            // It is not a detector-approved change and can differ in color
+            // format from a visually identical stream frame.
+            captureTask?.cancel()
+            captureTask = nil
+            pending = false
+            return
+        }
         guard latest != nil || work != nil else { return }
         pending = true
         startIfNeeded()
@@ -161,8 +170,8 @@ import Foundation
         let incoming = AXPreviewSource(frame: frame, task: task, final: final, complete: complete)
         guard final || incoming.hasPaint else { return false }
         // A mismatched layout can leave only a sliver at a viewport edge.
-        // Publishing it as a new source both flashes that sliver and triggers
-        // another AX request when the first non-identical capture drops it.
+        // Publishing it as a new source can flash that sliver and evict
+        // the source that actually supplied the visible translation.
         if lastCount > 0, excluded.isEmpty, !incoming.replacesAll, incoming.hasPaint,
            frame.axArtwork?.clipRects.contains(where: FramePixels.canSample) != true,
            !frame.imageOCRLayers.contains(where: \.hasTranslationPaint) { return false }

@@ -844,7 +844,7 @@ final class SessionCoordinator {
     /// Capture can advance many times during a single collection. Keep the
     /// display timeline independent of committed AX snapshots and caches.
     @discardableResult
-    private func preview(for frame: FrameEnvelope) -> AXProgressivePresenter? {
+    private func preview(for frame: FrameEnvelope, project: Bool) -> AXProgressivePresenter? {
         guard usesAXPreview else { return nil }
         let scope = previewScope(for: frame)
         let opacity = displayMode == .overlay ? 1 : MirrorBackgroundOpacity.load()
@@ -852,7 +852,7 @@ final class SessionCoordinator {
         if let presenter = axPreview, presenter.scope == scope {
             presenter.opacity = opacity
             presenter.allowScroll = scroll
-            presenter.receive(frame.previewCapture)
+            presenter.receive(frame.previewCapture, project: project)
             return presenter
         }
         resetAXPreview()
@@ -900,7 +900,11 @@ final class SessionCoordinator {
 
     private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
         cancelPrefetch()
-        let presenter = preview(for: frame)
+        let presenter = preview(for: frame, project: false)
+        // Only the common detector can authorize an immediate projection.
+        // A fallback screenshot is allowed to replace a verified composite
+        // when its own collection finishes, never while still unverified.
+        let allowProgress = presenter != nil && (!settled || admittedFrame?.id == frame.id)
         let activeGeneration = generation, activeRevision = contentRevision
         ocrTaskSequence &+= 1
         let sequence = ocrTaskSequence
@@ -1105,7 +1109,7 @@ final class SessionCoordinator {
                     self.display(MirrorFrame(image:frame.image,translatedItems:[],frameID:frame.id))
                 }
                 self.onAXExtraction?(result, frame.image, frame.id)
-                if presenter != nil, self.translatesAXParagraphs, retainedBody != nil, let captured=self.latestAXFrame {
+                if allowProgress, self.translatesAXParagraphs, retainedBody != nil, let captured=self.latestAXFrame {
                     let visible=AXTranslatedFrame(frame:captured,entries:[],retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic)
                     let artwork=await AXLineRendering.render(visible)
                     guard !Task.isCancelled, self.generation == activeGeneration,self.contentRevision == activeRevision,self.ocrTaskSequence == sequence else { return }
@@ -1206,7 +1210,7 @@ final class SessionCoordinator {
                                     self.onAXTranslationProgress?(progress)
                                     self.showProcessingStatus(.translating(completed:finished,total:total),frameID:frame.id,origin:origin)
                                 }
-                                guard presenter != nil, finished < total else { continue }
+                                guard allowProgress, finished < total else { continue }
                                 if painted, !imageCompleted, !allParagraphs,
                                    let deadline = lastPresentation?.advanced(by: .milliseconds(50)), deadline > .now {
                                     // A burst followed by a slow paragraph needs a trailing
@@ -3171,7 +3175,12 @@ final class SessionCoordinator {
                 return
             }
             var frame = self.admittedFrame
+            // At 12 fps the last identical input often precedes the settle
+            // deadline by a few milliseconds. Prefer a post-change stream
+            // confirmation within one capture period of the deadline.
+            let period = 1_000_000_000 / UInt64(self.capturePolicy.targetFPS)
             if let previous = frame, previous.receivedAt < self.axSettleFrameTime,
+               previous.receivedAt <= self.axSettleMotionTime || self.axSettleFrameTime - previous.receivedAt > period,
                self.changes.candidateDeadline == nil {
                 do {
                     if let (image, id, receivedAt, captureScale) = try await self.capture.captureStill() {
@@ -3183,8 +3192,8 @@ final class SessionCoordinator {
                   self.axSettleEpoch == epoch else { return }
             self.axSettleTask = nil
             guard self.ocrTask == nil else { return }
-            if let newer = self.admittedFrame, newer.receivedAt >= self.axSettleFrameTime,
-               frame.map({ newer.id > $0.id }) ?? true {
+            if let newer = self.admittedFrame, self.changes.candidateDeadline != nil ||
+                (newer.receivedAt >= self.axSettleFrameTime && (frame.map({ newer.id > $0.id }) ?? true)) {
                 frame = newer
             }
             self.axSettleEpoch = nil
@@ -3195,7 +3204,8 @@ final class SessionCoordinator {
             }
             if self.latestCapturedFrame.map({ $0.id < frame.id }) ?? true { self.latestCapturedFrame = frame }
             self.lastRealtimeOCR = .now
-            self.diagnostics.event("ax.settle.started", ["frameID": String(frame.id)])
+            self.diagnostics.event("ax.settle.started", ["frameID": String(frame.id),
+                "input": frame.id == self.admittedFrame?.id ? "stream" : "still"])
             self.scheduleAX(frame, origin: .automatic, settled: true)
         }
     }
@@ -3340,7 +3350,7 @@ final class SessionCoordinator {
         }
         let newScene = change.motion.kind == .sceneChange || scopeChanged
         if usesAXPreview, !newScene {
-            preview(for: frame)
+            preview(for: frame, project: true)
         }
         let needsAXSettle = usesAXExtraction && change.motion.kind != .initial
         if needsAXSettle {

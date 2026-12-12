@@ -936,6 +936,55 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.latestAXTranslation?.frame.frameID, 100)
     }
 
+    func testAXSettlePrefersRecentConfirmedStreamAndDoesNotPreviewAnUnverifiedStill() async throws {
+        typealias Page = PreviewTestPage
+        let defaults = UserDefaults.standard
+        let keys = [AXCoordinateCorrection.enabledKey, AXPartialPreference.key, RefreshMode.defaultsKey]
+        let old = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, old) { defaults.set(value, forKey: key) } }
+        defaults.set(false, forKey: AXCoordinateCorrection.enabledKey)
+        defaults.set(false, forKey: AXPartialPreference.key)
+        let (screen, selection) = try makeScreenAndSelection()
+        for continuous in [true, false] {
+            let capture = TestCaptureProvider(stillImage: makeImage(width: 320, height: 200, gray: 120))
+            let gate = TestGate(), output = TestOutputSink()
+            let ax = TestAXProvider(gate: gate, snapshot: try Page.snapshot(selection: selection), gatedCall: 3)
+            let broker = TestTranslationProvider(translations: Dictionary(uniqueKeysWithValues: zip(Page.sources, Page.translated)))
+            let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+                ocr: TestOCRProvider(batch: makeBatch(lines: [])), ax: ax, outputSink: output, createsOutputWindow: false,
+                initialTextExtractionMode: .ax)
+            coordinatorsUnderTest.append(coordinator)
+            try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .progressive,
+                captureTarget: .application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+                    bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
+            await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 4, axRefreshIntervalMilliseconds: 100, axSettleMilliseconds: 400))
+            coordinator.setRefreshMode(.automatic)
+            coordinator.setPaused(false)
+            capture.emit(Page.image(), frameID: 1, scale: 2)
+            try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 1 }
+            let changed = Page.image(edit: 1)
+            capture.emit(changed, frameID: 2, scale: 2)
+            try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 2 }
+            if continuous {
+                try await Task.sleep(for: .milliseconds(125))
+                capture.emit(changed, frameID: 3, scale: 2)
+            }
+            XCTAssertGreaterThan(output.frames.last?.axPaintCount ?? 0, 0)
+            let before = output.frames.count
+            try await waitFor { coordinator.diagnostics.events.contains { $0.name == "ax.settle.started" } }
+            let event = coordinator.diagnostics.events.last { $0.name == "ax.settle.started" }
+            XCTAssertEqual(event?.fields["input"], continuous ? "stream" : "still")
+            try await Task.sleep(for: .milliseconds(110))
+            XCTAssertEqual(output.frames.count, before, "A settle request cannot submit a source-only preview")
+            XCTAssertGreaterThan(output.frames.last?.axPaintCount ?? 0, 0)
+            await gate.release()
+            let expected: UInt64 = continuous ? 3 : 100
+            try await waitFor { coordinator.latestAXTranslation?.frame.frameID == expected }
+            XCTAssertTrue(output.frames.dropFirst(before).allSatisfy { $0.axPaintCount > 0 })
+            await coordinator.stop()
+        }
+    }
+
     func testAXSettlesUsingNewestStreamFrameWithoutDuplicateCollection() async throws {
         // A one-pixel edit now qualifies for a fast partial collection. Isolate
         // the full-only scheduler whose cooldown overlaps the settle deadline.
