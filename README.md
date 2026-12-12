@@ -177,18 +177,30 @@ python3 -m unittest discover -s Tests/ScriptTests -v
 
 ### OCR engine
 
-Settings → OCR → OCR Engine selects Vision
-(default) or Yomi. Yomi uses the original CJK model with four Go line workers for
-all input sizes; the choice also applies to AX image OCR. Vision-specific settings
-are retained and hidden while Yomi is selected. Runtime Yomi errors are reported
-without silently switching engines.
+Settings → OCR → OCR Engine offers three choices.
 
-Capture, OCR and AX have separate settings pages. Each OCR engine remembers its
-minimum automatic interval and confidence filter independently. Vision retains
-existing preferences; Yomi starts at 500 ms and 0.10 and runs a single pass for
-automatic and manual requests. Vision retains its realtime/refinement workflow.
-Capture FPS, translation and display preferences remain shared; AX refresh uses
-its own interval. Reset All Settings resets both engines and selects Vision.
+| Choice | Automatic OCR | Manual OCR and AX image OCR |
+| --- | --- | --- |
+| Vision (default) | Configured realtime and refinement workflow | Vision |
+| Yomi | Single pass with the bundled CJK model and four Go line workers | Yomi |
+| Hybrid (Yomi + Vision) | Progressive display with optional Yomi previews and Vision confirmation | Vision |
+
+Hybrid always displays automatic results progressively, even with the atomic
+display preference. It keeps translations whose source pixels still match,
+moves verified rows during vertical scrolling, and uses Yomi to fill gaps
+when useful. Vision starts immediately on the first screen and on isolated
+small edits. During movement it waits for the latest screen to settle. A Yomi
+preview failure leaves Vision available. Standalone Yomi reports its own
+errors. The AX text path is independent of this choice.
+
+Vision and Yomi remember their own intervals, confidence filters and font size
+corrections. Default full intervals are 500 ms for Vision and 250 ms for Yomi.
+Both default to 50 ms for partial updates. The Hybrid pane edits Vision
+settings. Select Yomi to adjust its settings, then switch back to Hybrid.
+Reset All Settings resets both engines and selects Vision.
+
+See the [hybrid OCR measurements and limitations](tools/partial-ocr/HYBRID_OCR.md)
+for the difference between a quick redraw and a newly translated line.
 
 Building Yomi requires Go 1.27+ (`GO=/path/to/go` is supported). The build also
 checks Homebrew, `/usr/local/go`, and `~/.local/share/rearview/toolchains/go`
