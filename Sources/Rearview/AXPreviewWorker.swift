@@ -16,7 +16,7 @@ struct AXPreviewRequest: Sendable {
 enum AXPreviewResult: Sendable {
     case unchanged
     case current
-    case composite(MirrorFrame, lostContent: Bool)
+    case composite(MirrorFrame)
 }
 
 /// One worker per presentation scope. Its small caches only reference source
@@ -95,8 +95,7 @@ actor AXPreviewWorker {
             return sample.data == current.data
         }
 
-        // A new capture ID alone does not warrant another draw. A small edit
-        // hidden by the coarse motion grid, however, must still be checked.
+        // Publishing and a concurrent presentation may refer to the same image.
         if !request.publishing, let shown = request.displayed, same(shown) {
             // A static stream keeps comparing against the last displayed
             // capture. Keep its bytes instead of copying both buffers again.
@@ -132,6 +131,6 @@ actor AXPreviewWorker {
         if request.publishing && !exact, request.excluded.isEmpty,
            let id = latest.frame.axArtwork?.identity, !builder.contributors.contains(id),
            let displayed = request.displayed, same(displayed) { return .unchanged }
-        return .composite(builder.make(opacity: request.opacity), lostContent: lostContent)
+        return .composite(builder.make(opacity: request.opacity))
     }
 }

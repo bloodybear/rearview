@@ -17,7 +17,6 @@ import Foundation
     var allowScroll: Bool
     private let worker = AXPreviewWorker()
     private let display: (MirrorFrame, AXPreviewCapture) -> Void
-    private let changed: (AXPreviewCapture, Bool) -> Void
     private var live: AXPreviewCapture
     private var displayed: CGImage?
     private var history: [AXPreviewSource] = []
@@ -35,18 +34,15 @@ import Foundation
     private var invalidated = false
     private var lastStart: ContinuousClock.Instant?
     private var expensive = false
-    private var gridChanged = false
     private var lastCount = 0
 
     init(scope: Scope, capture: AXPreviewCapture, opacity: CGFloat, allowScroll: Bool,
-         display: @escaping (MirrorFrame, AXPreviewCapture) -> Void,
-         changed: @escaping (AXPreviewCapture, Bool) -> Void) {
+         display: @escaping (MirrorFrame, AXPreviewCapture) -> Void) {
         self.scope = scope
         live = capture
         self.opacity = opacity
         self.allowScroll = allowScroll
         self.display = display
-        self.changed = changed
     }
 
     func invalidate() {
@@ -95,10 +91,9 @@ import Foundation
         show(frame, on: capture)
     }
 
-    func receive(_ capture: AXPreviewCapture, gridChanged: Bool) {
+    func receive(_ capture: AXPreviewCapture) {
         guard !invalidated, capture.id > live.id else { return }
         live = capture
-        self.gridChanged = self.gridChanged || gridChanged
         guard latest != nil || work != nil else { return }
         pending = true
         startIfNeeded()
@@ -129,37 +124,22 @@ import Foundation
                 self.lastStart = .now
                 self.pending = false
                 let capture = self.live
-                let observedChange = self.gridChanged
-                self.gridChanged = false
-                var lostContent = false, fewer = false
                 if let source = self.latest {
                     let result = await self.worker.render(self.request(source, publishing: false))
                     guard !Task.isCancelled, !self.invalidated else { return }
-                    guard capture.id == self.live.id else {
-                        self.gridChanged = self.gridChanged || observedChange
-                        continue
-                    }
-                    if case let .composite(frame, lost) = result {
-                        lostContent = lost && self.lastCount > 0
-                        fewer = frame.axPaintCount < self.lastCount
-                        self.show(frame, on: capture)
-                    }
+                    guard capture.id == self.live.id else { continue }
+                    if case let .composite(frame) = result { self.show(frame, on: capture) }
                 }
-                var withdrawn = false
                 if let work = self.work, capture.id > (self.checkedWorkFrame ?? 0) {
                     let removed = await self.worker.missing(work.reference, in: capture)
                     guard !Task.isCancelled, !self.invalidated else { return }
                     guard capture.id == self.live.id else { continue }
                     if work === self.work {
                         self.checkedWorkFrame = capture.id
-                        withdrawn = work.discard(removed) > 0
-                        lostContent = removed.count == work.reference.regions.count && self.lastCount == 0
+                        work.discard(removed)
                     }
                 }
                 if let start = self.lastStart { self.expensive = start.duration(to: .now) > .milliseconds(35) }
-                if lostContent || withdrawn || (!observedChange && fewer) {
-                    self.changed(capture, lostContent)
-                }
             }
             if !Task.isCancelled { self.captureTask = nil }
         }
@@ -203,7 +183,6 @@ import Foundation
         captureTask?.cancel()
         captureTask = nil
         pending = work != nil && (checkedWorkFrame ?? 0) < live.id
-        gridChanged = false
         publishing = true
         defer {
             publishing = false
@@ -225,7 +204,7 @@ import Foundation
         case .current:
             if incoming.replacesAll { history.removeAll() }
             show(frame, on: live)
-        case let .composite(preview, _):
+        case let .composite(preview):
             show(preview, on: live)
         case .unchanged:
             return false

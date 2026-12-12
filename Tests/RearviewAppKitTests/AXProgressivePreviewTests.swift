@@ -89,14 +89,12 @@ final class AXProgressivePreviewTests: XCTestCase {
 
     private final class Output {
         var frames: [MirrorFrame] = []
-        var changes: [(UInt64, Bool)] = []
     }
 
     private func make(_ frame: MirrorFrame, _ output: Output) -> AXProgressivePresenter {
         AXProgressivePresenter(scope: .init(stream: UUID(), selection: Page.bounds, scale: 1,
             size: Page.bounds.size, window: 4), capture: Page.capture(frame.frameID, frame.image),
-            opacity: 1, allowScroll: true, display: { frame, _ in output.frames.append(frame) },
-            changed: { capture, lost in output.changes.append((capture.id, lost)) })
+            opacity: 1, allowScroll: true, display: { frame, _ in output.frames.append(frame) })
     }
 
     private func waitFor(_ condition: () -> Bool) async throws {
@@ -123,7 +121,7 @@ final class AXProgressivePreviewTests: XCTestCase {
         for (i, dy) in [14, -23, 8].enumerated() {
             let id = UInt64(i + 2)
             let next = Page.image(dy: dy, edit: 2)
-            presenter.receive(Page.capture(id, next), gridChanged: true)
+            presenter.receive(Page.capture(id, next))
             try await waitFor { output.frames.last?.frameID == id }
             let preview = try XCTUnwrap(output.frames.last)
             XCTAssertTrue(preview.image === next)
@@ -159,19 +157,16 @@ final class AXProgressivePreviewTests: XCTestCase {
         }
     }
 
-    func testTinyEditWithoutGridChangeDoesNotRedrawIdenticalCapture() async throws {
+    func testAdmittedTinyEditDoesNotRedrawIdenticalCapture() async throws {
         let first = try Page.frame(1)
         let output = Output(), presenter = make(first, output)
         await presenter.submit(first, task: 1, final: true)
-        presenter.receive(Page.capture(2, Page.image(edit: 1)), gridChanged: false)
-        try await waitFor { !output.changes.isEmpty }
-        XCTAssertEqual(output.changes.first?.0, 2)
-        XCTAssertEqual(output.changes.first?.1, false)
+        presenter.receive(Page.capture(2, Page.image(edit: 1)))
+        try await waitFor { output.frames.last?.frameID == 2 }
         XCTAssertEqual(output.frames.last?.axPreview?.carried, 3)
-        presenter.receive(Page.capture(3, Page.image(edit: 1)), gridChanged: false)
+        presenter.receive(Page.capture(3, Page.image(edit: 1)))
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(output.frames.count, 2)
-        XCTAssertEqual(output.changes.count, 1)
     }
 
     func testPartialAndLateResultsStayOnLatestCaptureAndCannotRestoreAnEditedLine() async throws {
@@ -179,7 +174,7 @@ final class AXProgressivePreviewTests: XCTestCase {
         let output = Output(), presenter = make(first, output)
         await presenter.submit(first, task: 1, final: true)
         let next = Page.image(dy: 14)
-        presenter.receive(Page.capture(2, next), gridChanged: true)
+        presenter.receive(Page.capture(2, next))
         try await waitFor { output.frames.last?.frameID == 2 }
         let unpainted = try Page.frame(2, dy: 14, image: next, rows: [])
         await presenter.submit(unpainted, task: 2, final: false)
@@ -190,7 +185,7 @@ final class AXProgressivePreviewTests: XCTestCase {
         XCTAssertEqual(firstProgress.axPreview?.carried, 3)
         XCTAssertEqual(Set(firstProgress.translatedItems.map(\.translatedText)), ["검색", "설정!", "설명", "변경"])
         let newest = Page.image(dy: 33, edit: 2)
-        presenter.receive(Page.capture(3, newest), gridChanged: true)
+        presenter.receive(Page.capture(3, newest))
         let complete = try Page.frame(2, dy: 14, image: next, suffix: "!")
         await presenter.submit(complete, task: 2, final: true)
         let late = try XCTUnwrap(output.frames.last)
@@ -201,7 +196,7 @@ final class AXProgressivePreviewTests: XCTestCase {
         let count = output.frames.count
         await presenter.submit(partial, task: 2, final: false)
         await presenter.submit(first, task: 1, final: true)
-        presenter.receive(Page.capture(2, next), gridChanged: true)
+        presenter.receive(Page.capture(2, next))
         XCTAssertEqual(output.frames.count, count)
         let settled = try Page.frame(3, dy: 33, image: newest, suffix: "?")
         await presenter.submit(settled, task: 3, final: true)
@@ -219,12 +214,12 @@ final class AXProgressivePreviewTests: XCTestCase {
         let second = try Page.frame(2, dy: 10, rows: [1])
         let third = try Page.frame(3, dy: 20, rows: [2])
         let newest = Page.image(dy: 30)
-        presenter.receive(Page.capture(4, newest), gridChanged: true)
+        presenter.receive(Page.capture(4, newest))
         try await waitFor { output.frames.last?.frameID == 4 }
         await presenter.submit(second, task: 2, final: true)
         await presenter.submit(third, task: 3, final: false)
         XCTAssertEqual(output.frames.last?.axPaintCount, 4)
-        presenter.receive(Page.capture(5, Page.image(dy: 31)), gridChanged: true)
+        presenter.receive(Page.capture(5, Page.image(dy: 31)))
         try await waitFor { output.frames.last?.frameID == 5 }
         XCTAssertTrue(output.frames.allSatisfy { $0.axPaintCount == 4 })
     }
@@ -256,11 +251,11 @@ final class AXProgressivePreviewTests: XCTestCase {
         let output = Output(), presenter = make(first, output)
         await presenter.submit(first, task: 1, final: true)
         for tick in 2...42 {
-            presenter.receive(Page.capture(UInt64(tick), Page.image(dy: tick)), gridChanged: true)
+            presenter.receive(Page.capture(UInt64(tick), Page.image(dy: tick)))
         }
         try await waitFor { output.frames.last?.frameID == 42 }
         XCTAssertEqual(output.frames.map(\.frameID), [1, 42])
-        presenter.receive(Page.capture(43, Page.image(dy: 14)), gridChanged: true)
+        presenter.receive(Page.capture(43, Page.image(dy: 14)))
         presenter.invalidate()
         await presenter.submit(first, task: 2, final: true)
         try await Task.sleep(for: .milliseconds(180))
@@ -278,16 +273,15 @@ final class AXProgressivePreviewTests: XCTestCase {
             try await Task.sleep(for: .seconds(5))
             return "removed"
         }}
-        presenter.receive(Page.capture(2, Page.image(dy: 15, edit: 2)), gridChanged: false)
+        presenter.receive(Page.capture(2, Page.image(dy: 15, edit: 2)))
         try await waitFor { work.incomplete }
         let value = try await task.value
         XCTAssertNil(value)
         let kept = try await AXPreviewWork.run(work, key: .paragraph(1)) { "kept" }
         XCTAssertEqual(kept, "kept")
-        XCTAssertEqual(output.changes.first?.1, false)
         XCTAssertTrue(output.frames.isEmpty)
-        presenter.receive(Page.capture(3, Page.image(hide: [1, 2, 3])), gridChanged: true)
-        try await waitFor { output.changes.last?.1 == true }
+        presenter.receive(Page.capture(3, Page.image(hide: [1, 2, 3])))
+        try await waitFor { work.withdrawnCount == 2 }
         let image = try await AXPreviewWork.run(work, key: .image(0)) { "image" }
         XCTAssertNil(image)
         XCTAssertTrue(output.frames.isEmpty)
@@ -314,14 +308,12 @@ final class AXProgressivePreviewTests: XCTestCase {
         let published = await presenter.submit(misaligned, task: 2, final: true)
         XCTAssertFalse(published)
         XCTAssertEqual(output.frames.last?.axPaintCount, 4)
-        presenter.receive(Page.capture(2, Page.image(scrollbar: true)), gridChanged: false)
+        presenter.receive(Page.capture(2, Page.image(scrollbar: true)))
         try await waitFor { output.frames.last?.frameID == 2 }
         XCTAssertEqual(output.frames.last?.axPaintCount, 4)
-        XCTAssertTrue(output.changes.isEmpty)
-        presenter.receive(Page.capture(3, Page.image(edit: 2)), gridChanged: false)
+        presenter.receive(Page.capture(3, Page.image(edit: 2)))
         try await waitFor { output.frames.last?.frameID == 3 }
         XCTAssertEqual(output.frames.last?.axPaintCount, 3)
-        XCTAssertEqual(output.changes.first?.0, 3)
     }
 
     func testPartlyUsableFinalReplacesOnlyTheLinesItCanDraw() async throws {
@@ -339,10 +331,9 @@ final class AXProgressivePreviewTests: XCTestCase {
         let first = try Page.frame(1, image: Page.image(hide: [2]))
         let output = Output(), presenter = make(first, output)
         await presenter.submit(first, task: 1, final: true)
-        presenter.receive(Page.capture(2, Page.image(hide: [2], scrollbar: true)), gridChanged: false)
+        presenter.receive(Page.capture(2, Page.image(hide: [2], scrollbar: true)))
         try await waitFor { output.frames.last?.frameID == 2 }
         XCTAssertEqual(output.frames.last?.axPreview?.carried, 4)
-        XCTAssertTrue(output.changes.isEmpty)
     }
 
     func testImageCropAndItsDisplayMaskMoveTogetherAndAreDroppedOnEdit() async throws {
@@ -358,14 +349,14 @@ final class AXProgressivePreviewTests: XCTestCase {
                                      displayPixelBoxes: [clip])]
         let output = Output(), presenter = make(first, output)
         await presenter.submit(first, task: 1, final: true)
-        presenter.receive(Page.capture(2, Page.image(dy: 18)), gridChanged: true)
+        presenter.receive(Page.capture(2, Page.image(dy: 18)))
         try await waitFor { output.frames.last?.frameID == 2 }
         let moved = try XCTUnwrap(output.frames.last)
         XCTAssertEqual(moved.imageOCRLayers.first?.pixelBox, crop.offsetBy(dx: 0, dy: 18))
         XCTAssertEqual(moved.imageOCRLayers.first?.displayPixelBoxes, [clip.offsetBy(dx: 0, dy: 18)])
         XCTAssertTrue(moved.translatedItems.contains { $0.id == item.id })
         _ = try pixels(moved)
-        presenter.receive(Page.capture(3, Page.image(dy: 18, edit: 3)), gridChanged: false)
+        presenter.receive(Page.capture(3, Page.image(dy: 18, edit: 3)))
         try await waitFor { output.frames.last?.frameID == 3 }
         XCTAssertTrue(output.frames.last!.imageOCRLayers.isEmpty)
         XCTAssertFalse(output.frames.last!.translatedItems.contains { $0.id == item.id })

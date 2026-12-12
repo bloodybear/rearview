@@ -502,7 +502,6 @@ final class SessionCoordinator {
     private var hybridTarget: FrameEnvelope?
     private var ocrPreview: OCRProgressivePresenter?
     private var axPreview: AXProgressivePresenter?
-    private var axProcessingFrameID: UInt64?
     private var processingFrames = false
     private var latestFrame: FrameEnvelope?
     private var latestCapturedFrame: FrameEnvelope?
@@ -825,13 +824,12 @@ final class SessionCoordinator {
         if axPreview != nil { diagnostics.update(["axPreviewActive": "false"]) }
         axPreview?.invalidate()
         axPreview = nil
-        axProcessingFrameID = nil
     }
 
     /// Capture can advance many times during a single collection. Keep the
     /// display timeline independent of committed AX snapshots and caches.
     @discardableResult
-    private func preview(for frame: FrameEnvelope, gridChanged: Bool = false) -> AXProgressivePresenter? {
+    private func preview(for frame: FrameEnvelope) -> AXProgressivePresenter? {
         guard usesAXPreview else { return nil }
         let scope = previewScope(for: frame)
         let opacity = displayMode == .overlay ? 1 : MirrorBackgroundOpacity.load()
@@ -839,40 +837,16 @@ final class SessionCoordinator {
         if let presenter = axPreview, presenter.scope == scope {
             presenter.opacity = opacity
             presenter.allowScroll = scroll
-            presenter.receive(frame.previewCapture, gridChanged: gridChanged)
+            presenter.receive(frame.previewCapture)
             return presenter
         }
         resetAXPreview()
         let presenter = AXProgressivePresenter(scope: scope, capture: frame.previewCapture,
             opacity: opacity, allowScroll: scroll, display: { [weak self] frame, capture in
                 self?.display(frame, previewCapture: capture)
-            }, changed: { [weak self] capture, lost in
-                self?.previewContentChanged(capture, lost: lost)
             })
         axPreview = presenter
         return presenter
-    }
-
-    private func previewContentChanged(_ capture: AXPreviewCapture, lost: Bool) {
-        guard usesAXPreview, acceptingFrames, !captureSuspended, selectionSuspension == nil,
-              !modeTransitionInProgress, refreshMode == .automatic, !paused,
-              let frame = latestCapturedFrame, frame.id == capture.id,
-              axProcessingFrameID != frame.id, latestAXTranslation?.frame.frameID != frame.id else { return }
-        diagnostics.event("ax.preview.invalidated", ["frameID": String(frame.id), "all": String(lost)])
-        // Pixel changes can be smaller than the motion detector's grid.
-        if axSettleEpoch == nil {
-            stabilityEpoch &+= 1
-            lastMotion = .now
-            axSettleMotionTime = DispatchTime.now().uptimeNanoseconds
-            axSettleEpoch = stabilityEpoch
-        }
-        cancelPrefetch()
-        // Losing a single painted cell can also mean a local edit. Keep the
-        // user's minimum AX interval even when its old waiter is withdrawn.
-        if lost { cancelAXScene() }
-        storePendingAutomaticFrame(frame)
-        _ = processPendingAutomaticFrameIfPossible()
-        armAXSettle()
     }
 
     private func cancelAXScene() {
@@ -911,7 +885,6 @@ final class SessionCoordinator {
     private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
         cancelPrefetch()
         let presenter = preview(for: frame)
-        axProcessingFrameID = frame.id
         let activeGeneration = generation, activeRevision = contentRevision
         ocrTaskSequence &+= 1
         let sequence = ocrTaskSequence
@@ -941,7 +914,6 @@ final class SessionCoordinator {
                 RefreshTrace.shared.event("processing.finished",id:diagnosticID)
 #endif
                 if self.generation == activeGeneration, self.ocrTaskSequence == sequence {
-                    self.axProcessingFrameID = nil
                     self.ocrTask = nil; self.ocrTaskRevision = nil
                     if !self.processPendingAutomaticFrameIfPossible() { self.armAXSettle() }
                 }
@@ -980,7 +952,9 @@ final class SessionCoordinator {
                     RefreshTrace.shared.comparison(difference,reference:compatible ? baseline?.image : nil,frame:frame.id,id:diagnosticID)
 #endif
                     comparison=difference.current
-                    var dirty=eligible ? difference.regions : nil
+                    var dirty = eligible ? await self.comparisonWorker.planRegions(
+                        difference.regions, capture: frame.image, referenceID: baseline?.image.frameID,
+                        reference: self.recognitionReference, damage: frame.damage) : nil
                     var yomiScroll: OCRScrollPlan?
                     if AXScrollPreference.enabled() {
                         let broad=(difference.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width*$1.height } > CGFloat(frame.image.width*frame.image.height)*0.25
@@ -1002,6 +976,10 @@ final class SessionCoordinator {
                             "accepted":String(motion.plan != nil),"deltaY":String(motion.plan?.geometry.deltaY ?? 0),
                             "seconds":String(motion.seconds),"referenceFrameID":String(baseline?.image.frameID ?? 0),
                             "reason":motion.plan != nil ? "validated" : (compatible && (!eligible || broad) ? "unresolved_motion":"no_motion_or_baseline")])
+                    }
+                    if eligible, dirty?.isEmpty == true, yomiScroll == nil {
+                        self.diagnostics.event("capture.skipped", ["frameID": String(frame.id), "reason": "comparison_unchanged"])
+                        return
                     }
                     if compatible, let baseline { yomiPlan = .init(reference:baseline.image.frameID,dirty:dirty,scroll:yomiScroll) }
                     if compatible, let dirty, !dirty.isEmpty, let baseline {
@@ -1297,6 +1275,7 @@ final class SessionCoordinator {
                     await self.ax.commitCollection(requestID:request.diagnosticRequestID)
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
+                    self.recognitionReference = .init(id: frame.id, image: frame.image)
                     self.axPartialBaseline=(request.diagnosticRequestID,partialKey,comparison,scrollImage,fullEpoch)
                 } else { self.axPartialBaseline=nil }
                 if request.partialReference == nil, (result.status == .complete || self.axPartialBaseline?.requestID == request.diagnosticRequestID), self.axSettleEpoch == collectionEpoch,
@@ -3165,8 +3144,9 @@ final class SessionCoordinator {
                 self.axSettleTask = nil
                 return
             }
-            var frame = self.latestCapturedFrame
-            if let previous = frame, previous.receivedAt < self.axSettleFrameTime {
+            var frame = self.admittedFrame
+            if let previous = frame, previous.receivedAt < self.axSettleFrameTime,
+               self.changes.candidateDeadline == nil {
                 do {
                     if let (image, id, receivedAt, captureScale) = try await self.capture.captureStill() {
                         frame = FrameEnvelope(image: image, id: id, receivedAt: receivedAt, captureScale: captureScale)
@@ -3177,7 +3157,7 @@ final class SessionCoordinator {
                   self.axSettleEpoch == epoch else { return }
             self.axSettleTask = nil
             guard self.ocrTask == nil else { return }
-            if let newer = self.latestCapturedFrame, newer.receivedAt >= self.axSettleFrameTime,
+            if let newer = self.admittedFrame, newer.receivedAt >= self.axSettleFrameTime,
                frame.map({ newer.id > $0.id }) ?? true {
                 frame = newer
             }
@@ -3187,7 +3167,7 @@ final class SessionCoordinator {
                 self.diagnostics.event("ax.settle.capture_failed", [:])
                 return
             }
-            self.latestCapturedFrame = frame
+            if self.latestCapturedFrame.map({ $0.id < frame.id }) ?? true { self.latestCapturedFrame = frame }
             self.lastRealtimeOCR = .now
             self.diagnostics.event("ax.settle.started", ["frameID": String(frame.id)])
             self.scheduleAX(frame, origin: .automatic, settled: true)
@@ -3325,7 +3305,7 @@ final class SessionCoordinator {
         }
         let newScene = change.motion.kind == .sceneChange || scopeChanged
         if usesAXPreview, !newScene {
-            preview(for: frame, gridChanged: true)
+            preview(for: frame)
         }
         let needsAXSettle = usesAXExtraction && change.motion.kind != .initial
         if needsAXSettle {
@@ -3342,7 +3322,7 @@ final class SessionCoordinator {
             pendingAutomaticFrame.clear()
             delayedRefinementTask?.cancel()
             delayedRefinementTask = nil
-            if usesAXPreview {
+            if usesAXExtraction {
                 axPreview?.revealNewScene(frame.previewCapture)
                 if scopeChanged { bodyRetention.reset() }
                 cancelAXScene()

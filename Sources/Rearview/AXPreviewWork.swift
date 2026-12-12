@@ -64,15 +64,29 @@ import NotionAXCore
         try Task.checkCancellation()
         guard let work, work.reference.regions[key] != nil else { return try await operation() }
         guard !work.discarded.contains(key) else { return nil }
-        let child = Task { try await operation() }
-        work.cancellations[key] = { child.cancel() }
+        // Some providers finish a system request even after cancellation. Close
+        // this waiter immediately so the admitted successor needn't wait for it.
+        let (results, continuation) = AsyncThrowingStream<T, Error>.makeStream()
+        let child = Task {
+            do {
+                continuation.yield(try await operation())
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
+        }
+        work.cancellations[key] = {
+            continuation.finish()
+            child.cancel()
+        }
         defer {
+            child.cancel()
             work.cancellations[key] = nil
             work.finished.insert(key)
         }
-        let result = await withTaskCancellationHandler { await child.result } onCancel: { child.cancel() }
+        for try await value in results {
+            try Task.checkCancellation()
+            return work.discarded.contains(key) ? nil : value
+        }
         try Task.checkCancellation()
-        guard !work.discarded.contains(key) else { return nil }
-        return try result.get()
+        return nil
     }
 }

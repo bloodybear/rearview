@@ -841,6 +841,12 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 
     func testAXSettlesUsingNewestStreamFrameWithoutDuplicateCollection() async throws {
+        // A one-pixel edit now qualifies for a fast partial collection. Isolate
+        // the full-only scheduler whose cooldown overlaps the settle deadline.
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: AXPartialPreference.key)
+        defaults.set(false, forKey: AXPartialPreference.key)
+        defer { defaults.set(saved, forKey: AXPartialPreference.key) }
         let initial = makeImage(width: 32, height: 24, gray: 40)
         let changed = makeImage(width: 32, height: 24, gray: 40, changedPixel: (0, 0, 255))
         let capture = TestCaptureProvider(stillImage: changed)
@@ -1690,9 +1696,8 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
         await fulfillment(of: [firstFrameDisplayed], timeout: 2)
 
-        try? await Task.sleep(for: .milliseconds(120))
-        // An unchanged follow-up lets the coordinator re-check the pending
-        // frame after the realtime interval has elapsed.
+        // Send the replacement inside the cooldown. The wake-up must run
+        // without requiring more captures after the deadline.
         capture.emit(newestImage, frameID: 12)
         await fulfillment(of: [newestFrameDisplayed], timeout: 2)
         XCTAssertEqual(output.frames.last?.frameID, 12)
