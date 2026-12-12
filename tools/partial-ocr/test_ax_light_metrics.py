@@ -1,6 +1,6 @@
 import unittest
 
-from ax_light_metrics import draw_metrics, profile_cpu
+from ax_light_metrics import draw_metrics, pool, profile_cpu
 
 
 def capture(frame, seconds):
@@ -18,6 +18,27 @@ def draw(frame, seconds, visible="true", translated="true"):
 
 
 class LightMetricsTests(unittest.TestCase):
+    def test_pool_uses_all_latencies_and_correct_denominators(self):
+        settings = dict(updateStyle="progressive", axIntervalMilliseconds="250")
+        a = dict(run="a", phaseFailed=False, commandStatus="0", settings=settings, directions=["down"],
+                 profileCPU=40, profileSeconds=2, completeWindow=True, inputSeconds=1,
+                 ages=[10, 20, 30], changeCount=3, latestCount=2, untimedSettleCount=1,
+                 visibleMaxGapMS=500, lastInputChangeToDrawMS=20, firstPostInputMS=None, firstSettledDrawMS=250)
+        b = dict(a, run="b", profileCPU=60, profileSeconds=6, inputSeconds=3, ages=[50],
+                 latestCount=1, changeCount=1, untimedSettleCount=0, firstPostInputMS=350)
+        result = pool([a, b])
+        self.assertEqual(result["profileCPU"], 55)
+        self.assertEqual(result["firstMedianMS"], 25)
+        self.assertEqual(result["firstP95MS"], 50)
+        self.assertEqual(result["drawFPS"], 1)
+        self.assertEqual(result["visibleFPS"], 1.25)
+        self.assertEqual(result["latestFPS"], .75)
+        self.assertEqual(result["firstPostInputMS"], {"samples": 1, "median": 350})
+        for invalid in (a, dict(b, commandStatus="1"), dict(b, phaseFailed=True), dict(b, completeWindow=False),
+                        dict(b, settings={}), dict(b, directions=["up"]), dict(b, changeCount=0)):
+            with self.assertRaises(ValueError):
+                pool([a, invalid])
+
     def test_cpu_uses_elapsed_intervals_and_profiler_denominator(self):
         self.assertEqual(profile_cpu([
             dict(elapsedSeconds=1.0, cpuPercent=60),

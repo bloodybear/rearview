@@ -1,8 +1,8 @@
 """Summarize native overlay draws from AX runs collected without full refresh tracing."""
+import argparse
 import json
 import math
 import statistics
-import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -21,7 +21,7 @@ def profile_cpu(samples):
     return round(total / previous, 1) if previous else None
 
 
-def draw_metrics(events, start, end):
+def draw_metrics(events, start, end, *, include_samples=False):
     if end <= start:
         raise ValueError("Expected an input window with positive duration")
     captures, draws = {}, {}
@@ -79,7 +79,7 @@ def draw_metrics(events, start, end):
     last = max((t for t in changes if start <= t < end), default=None)
     covering = min((t for k, t in draws.items() if last is not None and captures[k] >= last), default=None)
     post = min((t for k, t in draws.items() if captures[k] >= end and t >= end), default=None)
-    return dict(
+    metrics = dict(
         completeWindow=complete,
         inputSeconds=end - start,
         changeCount=sum(start <= c < end for c in changes),
@@ -87,7 +87,7 @@ def draw_metrics(events, start, end):
         firstP95MS=round(ages[math.ceil(len(ages) * .95) - 1], 1) if ages else None,
         drawCount=len(active), drawFPS=round(len(active) / (end - start), 2),
         untimedSettleCount=len(untimed), visibleFPS=round((len(active) + len(untimed)) / (end - start), 2),
-        latestFPS=round(latest / (end - start), 2),
+        latestCount=latest, latestFPS=round(latest / (end - start), 2),
         maxGapMS=round(max(b - a for a, b in zip(times, times[1:])) * 1000),
         visibleMaxGapMS=round(max(b - a for a, b in zip(visible_times, visible_times[1:])) * 1000),
         firstPostInputMS=round((post - end) * 1000) if post is not None else None,
@@ -95,9 +95,12 @@ def draw_metrics(events, start, end):
         lastInputChangeDrawOffsetMS=round((covering - end) * 1000) if covering is not None and complete else None,
         firstSettledDrawMS=round((settled - end) * 1000) if settled is not None else None,
     )
+    if include_samples:
+        metrics["ages"] = ages
+    return metrics
 
 
-def summarize(root):
+def summarize(root, *, include_samples=False):
     moves = json.loads((root / "actions.json").read_text())
     info = json.loads((root / "control/ready-1.json").read_text())
     output = Path(info["output"])
@@ -112,12 +115,57 @@ def summarize(root):
         indexed.update((r["sequence"], r) for r in map(json.loads, bundle.read("events.jsonl").splitlines()))
         events = [indexed[n] for n in sorted(indexed)]
     samples = json.loads((output / "translation-profile.json").read_text())["systemSamples"]
-    return dict(run=str(root), phaseFailed=info["failed"], settings=settings,
-                **draw_metrics(events, moves[0]["start"], moves[-1]["end"]),
+    status = root / "status"
+    return dict(run=str(root.resolve()), phaseFailed=info["failed"], settings=settings,
+                commandStatus=status.read_text().strip() if status.exists() else None,
+                directions=[move["direction"] for move in moves],
+                **draw_metrics(events, moves[0]["start"], moves[-1]["end"], include_samples=include_samples),
+                profileSeconds=samples[-1]["elapsedSeconds"] if samples else 0,
                 profileCPU=profile_cpu(samples),
                 profileCPUSampleMean=round(statistics.mean(r["cpuPercent"] for r in samples), 1) if samples else None)
 
 
+def pool(runs):
+    """Pool like-for-like repetitions of one scenario. Each visible frame gets one vote."""
+    if not runs or len({r["run"] for r in runs}) != len(runs):
+        raise ValueError("Supply distinct measurement folders")
+    for run in runs:
+        if run["settings"] != runs[0]["settings"] or run["directions"] != runs[0]["directions"]:
+            raise ValueError("Cannot combine different overlay settings or input sequences")
+        if (run["phaseFailed"] or run["commandStatus"] != "0" or not run["completeWindow"]
+                or not run["changeCount"] or run["profileCPU"] is None):
+            raise ValueError(f"Failed, unchanged or incomplete measurement: {run['run']}")
+
+    ages = sorted(age for run in runs for age in run["ages"])
+    seconds = sum(r["inputSeconds"] for r in runs)
+    duration = sum(r["profileSeconds"] for r in runs)
+    stills = sum(r["untimedSettleCount"] for r in runs)
+    pooled = dict(
+        runs=len(runs), settings=runs[0]["settings"], inputSeconds=round(seconds, 3),
+        drawCount=len(ages), untimedSettleCount=stills,
+        firstMedianMS=round(statistics.median(ages), 1) if ages else None,
+        firstP95MS=round(ages[math.ceil(len(ages) * .95) - 1], 1) if ages else None,
+        drawFPS=round(len(ages) / seconds, 2), visibleFPS=round((len(ages) + stills) / seconds, 2),
+        latestFPS=round(sum(r["latestCount"] for r in runs) / seconds, 2),
+        changesPerSecond=round(sum(r["changeCount"] for r in runs) / seconds, 2),
+        profileCPU=round(sum(r["profileCPU"] * r["profileSeconds"] for r in runs) / duration, 1),
+    )
+    for key in ("visibleMaxGapMS", "lastInputChangeToDrawMS", "firstPostInputMS", "firstSettledDrawMS"):
+        values = [r[key] for r in runs if r[key] is not None]
+        pooled[key] = {"samples": len(values), "median": statistics.median(values) if values else None}
+    return pooled
+
+
 if __name__ == "__main__":
-    for root in map(Path, sys.argv[1:]):
-        print(json.dumps(summarize(root)))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pool", action="store_true", help="Pool repetitions of one build and scenario")
+    parser.add_argument("folders", type=Path, nargs="+")
+    args = parser.parse_args()
+    if args.pool:
+        try:
+            print(json.dumps(pool([summarize(root, include_samples=True) for root in args.folders])))
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        for root in args.folders:
+            print(json.dumps(summarize(root)))
