@@ -160,6 +160,7 @@ final class SessionCoordinator {
         let id: UInt64
         let receivedAt: UInt64
         let captureScale: Double
+        var damage: CaptureDamage? = nil
         var comparison: FrameComparisonImage? = nil
         var changedRegions: [CGRect]? = nil
         var scrollPlan: OCRScrollPlan? = nil
@@ -250,7 +251,11 @@ final class SessionCoordinator {
     var onAXExtractionError: ((Error) -> Void)?
     private let ocr: any SessionOCRProvider
     private let changes = ChangeDetector()
-    private var lastAnalyzedFrameID: UInt64?
+    private var detectorScope: AXProgressivePresenter.Scope?
+    private var admittedFrame: FrameEnvelope?
+    private var recognitionReference: RecognitionReference?
+    private var caretExpiry: Task<Void, Never>?
+    private var caretDeadline: UInt64?
     private let outputSink: (any SessionOutputSink)?
     private let createsOutputWindow: Bool
     private var mirror: TranslationMirrorWindow?
@@ -451,7 +456,7 @@ final class SessionCoordinator {
         return min(remaining, max(.zero, ContinuousClock.now.duration(to: deadline)))
     }
     private var automaticRefreshInterval: Duration {
-        if usesAXExtraction && axPartialUpdatesEnabled {
+        if usesAXExtraction || usesPartialRefreshSchedule {
             return .zero // The selected full/partial path enforces its own deadline.
         }
         return capturePolicy.refreshInterval(usesAX: usesAXExtraction)
@@ -479,7 +484,7 @@ final class SessionCoordinator {
 #if !LST_EXCLUDE_DEBUG_FEATURES
         if CommandLine.arguments.contains("--legacy-ocr-schedule") { return false }
 #endif
-        return !usesAXExtraction && (OCRPartialPreference.enabled() || usesAutomaticHybrid)
+        return !usesAXExtraction
     }
     var automaticOCRSettled: Bool {
         ocrTask == nil && comparisonTask == nil && ocrWakeTask == nil && pendingAutomaticFrame.value == nil
@@ -492,8 +497,6 @@ final class SessionCoordinator {
             resetOCRPreview()
         }
     }
-    private var ocrPreviewDamage: OCRPreviewDamage?
-    private var lastSkippedComparison: UInt64?
     private var hybridOCR: HybridOCRSession?
     private var hybridInput: (frame: FrameEnvelope, scene: Bool)?
     private var hybridTarget: FrameEnvelope?
@@ -745,8 +748,6 @@ final class SessionCoordinator {
     }
 
     private func resetOCRPreview() {
-        ocrPreviewDamage = nil
-        lastSkippedComparison = nil
         hybridOCR?.invalidate()
         hybridOCR = nil
         hybridInput = nil
@@ -798,18 +799,7 @@ final class SessionCoordinator {
     private func observeOCRPreview(_ result: OCRPreviewResult) {
         guard result.changed, acceptingFrames, !paused, refreshMode == .automatic,
               !captureSuspended, selectionSuspension == nil, !modeTransitionInProgress else { return }
-        ocrPreviewDamage = result.damage
-        if !usesAutomaticHybrid {
-            // The grid and pixel verification run independently. If the grid
-            // already skipped this input, recheck using the revoked boxes.
-            guard let damage = result.damage, let current = latestCapturedFrame,
-                  current.id == result.frame.frameID, damage.reference == partialSnapshot?.frameID,
-                  lastSkippedComparison == current.id, ocrTask == nil, comparisonTask == nil,
-                  ocrWakeTask == nil else { return }
-            lastSkippedComparison = nil
-            scheduleImageComparison(current)
-            return
-        }
+        guard usesAutomaticHybrid else { return }
         guard let input = hybridInput, input.frame.id == result.frame.frameID, let hybridOCR else { return }
         // Use the first ID for a distinct capture. Repeated identical frames
         // must neither postpone settling nor cause a late result to be lost.
@@ -967,7 +957,7 @@ final class SessionCoordinator {
                         partialMilliseconds: self.capturePolicy.axPartialIntervalMilliseconds, now: .now)
                     self.axIntervalWaiting = true
                     defer { if self.ocrTaskSequence == sequence { self.axIntervalWaiting = false } }
-                    self.storePendingAutomaticFrame(self.latestCapturedFrame ?? frame)
+                    self.storePendingAutomaticFrame(self.admittedFrame ?? frame)
                     #if !LST_EXCLUDE_DEBUG_FEATURES
                     let traceWait = RefreshTrace.shared.beginWait(frame:frame.id,task:diagnosticID,reason:"refresh_interval")
                     defer { RefreshTrace.shared.endWait(traceWait) }
@@ -1047,7 +1037,7 @@ final class SessionCoordinator {
                     if wait > .zero {
                         self.axIntervalWaiting = true
                         defer { if self.ocrTaskSequence == sequence { self.axIntervalWaiting = false } }
-                        self.storePendingAutomaticFrame(self.latestCapturedFrame ?? frame)
+                        self.storePendingAutomaticFrame(self.admittedFrame ?? frame)
                         self.diagnostics.event("ax.interval.wait", ["kind":String(describing:kind),"remaining":String(describing:wait)])
                         #if !LST_EXCLUDE_DEBUG_FEATURES
                         let traceWait = RefreshTrace.shared.beginWait(frame:frame.id,task:diagnosticID,reason:"refresh_interval")
@@ -1468,8 +1458,7 @@ final class SessionCoordinator {
         delayedRefinementTask?.cancel()
         delayedRefinementTask = nil
         clearAXSettle()
-        changes.reset()
-        lastAnalyzedFrameID = nil
+        resetDetection()
         lastRealtimeLines = []
         lastRealtimeObservationCount = 0
         stabilityEpoch = 0
@@ -1540,10 +1529,10 @@ final class SessionCoordinator {
             target: captureTarget, policy: capturePolicy, preparation: preparation
         ) { [weak self, capture] image, frameID, receivedAt, captureScale in
             let stamp = capture.frameGeneration(for: frameID)
-            if OCRPartialPreference.enabled(), capture is ScreenCaptureEngine, stamp == nil { return }
+            if capture is ScreenCaptureEngine, stamp == nil { return }
             Task { @MainActor [weak self] in
                 guard let self, self.captureEpoch == epoch, self.captureStreamID == streamID else { return }
-                if OCRPartialPreference.enabled() || self.usesAXPreview, capture is ScreenCaptureEngine,
+                if capture is ScreenCaptureEngine,
                    stamp == nil || capture.frameGeneration(for: frameID) != stamp { return }
                 self.receive(image, frameID: frameID, receivedAt: receivedAt, captureScale: captureScale, stamp: stamp)
             }
@@ -1762,8 +1751,7 @@ final class SessionCoordinator {
         latestCapturedFrame = nil
         lastRealtimeLines = []
         lastRealtimeObservationCount = 0
-        lastAnalyzedFrameID = nil
-        changes.reset()
+        resetDetection()
         selectionInteractionActive = false
         pendingAutomaticFrame.clear()
         processingFrames = false
@@ -2177,7 +2165,9 @@ final class SessionCoordinator {
         comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
         latestFrame = nil
         pendingAutomaticFrame.clear()
-        _ = prepareFrame(frame)
+        resetDetection()
+        var explicit = frame
+        _ = prepareFrame(&explicit)
         PresentationTrace.shared.record("manual.request", [
             "frame": frame.id, "epoch": stabilityEpoch
         ])
@@ -2489,6 +2479,7 @@ final class SessionCoordinator {
     }
 
     private func suspendAutomaticProcessing() {
+        resetDetection()
         cancelOCRWake()
         comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
         clearAXSettle()
@@ -3043,8 +3034,7 @@ final class SessionCoordinator {
         latestCapturedFrame = nil
         pendingAutomaticFrame.clear()
         clearAXSettle()
-        changes.reset()
-        lastAnalyzedFrameID = nil
+        resetDetection()
         cancelProcessingStatus()
     }
 
@@ -3078,9 +3068,8 @@ final class SessionCoordinator {
             comparisonReference = nil; scrollReference = nil; partialSnapshot = nil; comparisonDisabledKey = nil
             fullComparisonAfterFrame = nil
         }
-        if ((OCRPartialPreference.enabled() && !usesAXExtraction) || usesAXPreview || usesOCRPreview)
-            && (lastReceivedCaptureFrameID.map { frameID <= $0 } == true ||
-                (usesAXPreview && latestCapturedFrame.map { frameID < $0.id } == true)) {
+        if lastReceivedCaptureFrameID.map({ frameID <= $0 }) == true ||
+            latestCapturedFrame.map({ frameID < $0.id }) == true {
 #if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped", fields:["frameID":String(frameID),"reason":"out_of_order"])
 #endif
@@ -3205,24 +3194,65 @@ final class SessionCoordinator {
         }
     }
 
-    private func prepareFrame(_ frame: FrameEnvelope) -> FrameChange {
+    private func resetDetection() {
+        changes.reset()
+        detectorScope = nil
+        admittedFrame = nil
+        recognitionReference = nil
+        caretExpiry?.cancel()
+        caretExpiry = nil
+        caretDeadline = nil
+    }
+
+    /// A single outstanding candidate may turn out to be a typed vertical
+    /// stroke. Re-evaluate it even when the capture stream goes quiet.
+    private func updateCaretExpiry() {
+        let deadline = changes.candidateDeadline
+        guard caretDeadline != deadline else { return }
+        caretDeadline = deadline
+        caretExpiry?.cancel()
+        caretExpiry = nil
+        guard let deadline else { return }
+        caretExpiry = Task { [weak self] in
+            let now = DispatchTime.now().uptimeNanoseconds
+            if deadline > now {
+                do { try await Task.sleep(nanoseconds: deadline - now) } catch { return }
+            }
+            guard !Task.isCancelled, let self, self.caretDeadline == deadline,
+                  self.acceptingFrames, !self.captureSuspended, self.selectionSuspension == nil,
+                  !self.modeTransitionInProgress, self.refreshMode == .automatic, !self.paused,
+                  let latest = self.latestCapturedFrame else { return }
+            self.processMirrorFrame(latest)
+        }
+    }
+
+    private func prepareFrame(_ frame: inout FrameEnvelope) -> FrameChange {
+        let scope = previewScope(for: frame)
+        let scopeChanged = detectorScope.map { $0 != scope } ?? false
+        if scopeChanged { resetDetection() }
+        detectorScope = scope
+        let id = frame.id
 #if !LST_EXCLUDE_DEBUG_FEATURES
         let trace = RefreshTrace.shared
-        let change = changes.analyze(frame.image, observation:trace.isRecording ? { current, previous in
-            trace.detail("grid",frame:frame.id,fields:["threshold":"18","columns":"32","rows":"24"],
+        let change = changes.analyze(frame.image, scale: frame.captureScale, observation: trace.isRecording ? { current, previous in
+            trace.detail("grid",frame:id,fields:["threshold":"18","columns":"32","rows":"24"],
                 values:["current":current.map(Double.init),"previous":(previous ?? []).map(Double.init)])
         } : nil)
 #else
-        let change = changes.analyze(frame.image)
+        let change = changes.analyze(frame.image, scale: frame.captureScale)
 #endif
-        var fields = ["frameID":String(frame.id),"ratio":String(change.changedRatio),"kind":String(describing:change.motion.kind)]
-        if change.motion.kind != .initial, let lastAnalyzedFrameID {
-            fields["referenceFrameID"] = String(lastAnalyzedFrameID)
+        updateCaretExpiry()
+        var fields = ["frameID": String(id), "ratio": String(change.changedRatio),
+                      "kind": String(describing: change.motion.kind), "reason": change.reason,
+                      "detailRegions": String(change.damage.count)]
+        if let previous = admittedFrame {
+            fields["referenceFrameID"] = String(previous.id)
+            if !change.damage.isEmpty { frame.damage = CaptureDamage(referenceID: previous.id, boxes: change.damage) }
         }
+        if changes.candidateDeadline == nil { admittedFrame = frame }
         fields["shiftX"] = String(change.motion.shift.x)
         fields["shiftY"] = String(change.motion.shift.y)
         fields["residual"] = String(change.motion.residual)
-        lastAnalyzedFrameID = frame.id
         diagnostics.event("change.analyzed", fields)
         PerformanceProfiler.shared.increment("change.tilesPercent", by: Int(change.changedRatio * 100))
         if change.changedRatio > 0 {
@@ -3238,18 +3268,32 @@ final class SessionCoordinator {
         return change
     }
 
-    private func processMirrorFrame(_ frame: FrameEnvelope) {
-        let change = prepareFrame(frame)
+    private func processMirrorFrame(_ input: FrameEnvelope) {
+        var frame = input
+        let scopeChanged = detectorScope.map { $0 != previewScope(for: frame) } ?? false
+        let change = prepareFrame(&frame)
+        guard change.changedRatio > 0 else {
+            diagnostics.event("capture.skipped", ["frameID": String(frame.id), "reason": "unchanged",
+                                                  "decision": change.reason])
+            // Unchanged input may let existing work finish. It cannot submit
+            // a new preview, withdraw a translation, or start a comparison.
+            if pendingAutomaticFrame.value != nil {
+                if !usesAutomaticHybrid, changes.candidateDeadline == nil { storePendingAutomaticFrame(frame) }
+                _ = processPendingAutomaticFrameIfPossible()
+            } else if !usesAXExtraction, comparisonTask == nil, ocrWakeTask == nil, let admittedFrame {
+                scheduleIdleOCRRefinement(admittedFrame)
+            }
+            return
+        }
         if usesAXExtraction, change.motion.kind == .scroll || change.motion.kind == .sceneChange {
             axFullCollectionEpoch &+= 1
         }
-        if usesOCRPreview {
-            let changedScope = ocrPreview.map { $0.scope != previewScope(for: frame) } ?? false
-            if changedScope || change.motion.kind == .sceneChange {
+        if !usesAXExtraction {
+            if scopeChanged || change.motion.kind == .sceneChange {
                 // A superseded OCR job must not publish its old background or
                 // consume the translation queue after a scene replacement.
                 cancelSupersededOCR()
-                if changedScope {
+                if scopeChanged {
                     contentRevision += 1
                     comparisonReference = nil
                     scrollReference = nil
@@ -3259,7 +3303,7 @@ final class SessionCoordinator {
             }
             receiveOCRPreview(frame)
             if usesAutomaticHybrid {
-                hybridInput = (frame, changedScope || change.motion.kind == .sceneChange)
+                hybridInput = (frame, scopeChanged || change.motion.kind == .sceneChange)
                 return
             }
         }
@@ -3279,13 +3323,11 @@ final class SessionCoordinator {
             }
             return
         }
-        let scopeChanged = usesAXPreview && axPreview.map { $0.scope != previewScope(for: frame) } == true
         let newScene = change.motion.kind == .sceneChange || scopeChanged
-        let hasVisualChange = change.changedRatio > 0 || scopeChanged
         if usesAXPreview, !newScene {
-            preview(for: frame, gridChanged: hasVisualChange)
+            preview(for: frame, gridChanged: true)
         }
-        let needsAXSettle = usesAXExtraction && hasVisualChange && change.motion.kind != .initial
+        let needsAXSettle = usesAXExtraction && change.motion.kind != .initial
         if needsAXSettle {
             clearAXSettle()
             axSettleEpoch = stabilityEpoch
@@ -3295,75 +3337,43 @@ final class SessionCoordinator {
             if needsAXSettle { armAXSettle() }
         }
         let now = ContinuousClock.now
-        if hasVisualChange {
-            cancelPrefetch()
-            if newScene {
-                pendingAutomaticFrame.clear()
-                delayedRefinementTask?.cancel()
-                delayedRefinementTask = nil
-                if usesAXPreview {
-                    axPreview?.revealNewScene(frame.previewCapture)
-                    if scopeChanged { bodyRetention.reset() }
-                    cancelAXScene()
-                } else if ocrTask != nil {
-                    cancelPrefetch()
-                    contentRevision += 1
-                    ocrTask?.cancel()
-                    ocrTask = nil
-                    ocrTaskRevision = nil
-                    cancelProcessingStatus()
-                }
-                lastRealtimeOCR = now
-                scheduleOCR(
-                    frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil, bypassInterval:true
-                )
-                return
-            }
-            guard lastRealtimeOCR.duration(to: now) >= automaticRefreshInterval else {
-                diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":"refresh_interval"])
-                storePendingAutomaticFrame(frame)
-                return
-            }
-            guard ocrTask == nil else {
-                diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":"refresh_in_progress"])
-                storePendingAutomaticFrame(frame)
-                PerformanceProfiler.shared.increment("ocr.realtimeSkippedInFlight")
-                return
-            }
+        cancelPrefetch()
+        if newScene {
             pendingAutomaticFrame.clear()
-            lastRealtimeOCR = now
-            scheduleOCR(frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil)
-            return
-        }
-
-        if pendingAutomaticFrame.value != nil {
-            diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":
-                ocrTask != nil ? "refresh_in_progress" : "pending_changed_frame"])
-            // The visual change is already the detector baseline. Keep the newest
-            // equivalent frame until the OCR interval and in-flight task allow it.
-            storePendingAutomaticFrame(frame)
-            _ = processPendingAutomaticFrameIfPossible()
-            return
-        }
-
-        diagnostics.event("capture.skipped", ["frameID":String(frame.id),"reason":"unchanged"])
-        guard !usesAXExtraction, refinementOCRPolicy.automaticStrategy == .realtimeThenRefinement,
-              lastMotion.duration(to: now) >= refinementOCRPolicy.delay,
-              lastRefinementEpoch != stabilityEpoch else { return }
-        switch decideRefinementOCR(
-            observationCount: lastRealtimeObservationCount, japaneseLines: lastRealtimeLines, policy: refinementOCRPolicy
-        ) {
-        case .skipHighConfidence:
-            lastRefinementEpoch = stabilityEpoch
-            PerformanceProfiler.shared.increment("ocr.refinementSkippedHighConfidence")
-        case .fullFrameFallback, .lowConfidenceROI:
-            guard ocrTask == nil else {
-                PerformanceProfiler.shared.increment("ocr.refinementSkippedInFlight")
-                return
+            delayedRefinementTask?.cancel()
+            delayedRefinementTask = nil
+            if usesAXPreview {
+                axPreview?.revealNewScene(frame.previewCapture)
+                if scopeChanged { bodyRetention.reset() }
+                cancelAXScene()
+            } else if ocrTask != nil {
+                cancelPrefetch()
+                contentRevision += 1
+                ocrTask?.cancel()
+                ocrTask = nil
+                ocrTaskRevision = nil
+                cancelProcessingStatus()
             }
-            lastRefinementEpoch = stabilityEpoch
-            scheduleOCR(frame, mode: .refinement, roi: nil, allowPartial: false, bypassInterval: true)
+            lastRealtimeOCR = now
+            scheduleOCR(
+                frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil
+            )
+            return
         }
+        guard lastRealtimeOCR.duration(to: now) >= automaticRefreshInterval else {
+            diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":"refresh_interval"])
+            storePendingAutomaticFrame(frame)
+            return
+        }
+        guard ocrTask == nil, ocrWakeTask == nil else {
+            diagnostics.event("frame.queued", ["frameID":String(frame.id),"reason":"refresh_in_progress"])
+            storePendingAutomaticFrame(frame)
+            PerformanceProfiler.shared.increment("ocr.realtimeSkippedInFlight")
+            return
+        }
+        pendingAutomaticFrame.clear()
+        lastRealtimeOCR = now
+        scheduleOCR(frame, mode: initialOCRMode(for: refinementOCRPolicy.automaticStrategy), roi: nil)
     }
 
     private func scheduleOCR(
@@ -3592,7 +3602,7 @@ final class SessionCoordinator {
             fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
             partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now)
         guard remaining > .zero else { return false }
-        storePendingAutomaticFrame(usesAutomaticHybrid ? frame : (latestCapturedFrame ?? frame))
+        storePendingAutomaticFrame(usesAutomaticHybrid ? frame : (admittedFrame ?? frame))
         cancelOCRWake()
         ocrWakeKind = kind
         let sequence = ocrWakeSequence, activeGeneration = generation, revision = contentRevision
@@ -3642,6 +3652,9 @@ final class SessionCoordinator {
             let scroll = OCRScrollPreference.enabled() && (needsScroll || result.regions?.isEmpty != true) ? await self.comparisonWorker.scroll(frame.image,
                 frameID: frame.id, reference: rawReference?.frameID == snapshotFrame ? rawReference : nil,
                 coarseReference: reference, coarseCurrent: result.current, attempt: needsScroll || broadChange) : nil
+            let regions = scroll?.plan == nil ? await self.comparisonWorker.planRegions(
+                result.regions, capture: frame.image, referenceID: snapshotFrame,
+                reference: self.recognitionReference, damage: frame.damage) : result.regions
             guard self.comparisonSequence == sequence else { return }
             self.comparisonTask = nil
             guard !Task.isCancelled, self.comparisonKey(frame) == key,
@@ -3659,20 +3672,12 @@ final class SessionCoordinator {
                 return
             }
             let needsConfirmation = self.hybridOCR?.needsConfirmationForEmptyComparison == true
-            var regions = result.regions
-            if let damage = self.ocrPreviewDamage, damage.reference == snapshotFrame, damage.input <= frame.id,
-               scroll?.plan == nil, !needsScroll {
-                regions?.append(contentsOf: damage.regions)
-            }
             if regions?.isEmpty == true && !needsConfirmation &&
                !(self.usesPartialRefreshSchedule && self.fullComparisonAfterFrame != nil) {
-                self.lastSkippedComparison = frame.id
                 self.diagnostics.event("capture.skipped", ["frameID":String(frame.id),"reason":"comparison_unchanged"])
                 if !self.processPendingAutomaticFrameIfPossible() { self.scheduleIdleOCRRefinement(frame) }
                 return
             }
-            self.lastMotion = .now
-            self.stabilityEpoch &+= 1
             var candidate = frame
             candidate.comparison = current
             // Exact source pixels may have revoked a translation that the
@@ -3957,6 +3962,7 @@ final class SessionCoordinator {
             partialSnapshot = OCRPartialSnapshot(batch: batch, key: key, frameID: frame.id,
                 size: CGSize(width: frame.image.width, height: frame.image.height), scale: frame.captureScale,
                 translations: translated, previous: frame.scrollPlan == nil ? partialSnapshot : nil)
+            recognitionReference = .init(id: frame.id, image: frame.image)
             if let candidateComparison {
                 if let appliedRegions, var reference = comparisonReference, reference.key == referenceKey {
                     reference.image = frame.scrollPlan?.comparison ?? reference.image
