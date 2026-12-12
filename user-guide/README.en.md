@@ -190,11 +190,15 @@ You can adjust the mirror and overlay display modes, the mirror window's always-
 | Track Target App Window | Keeps the selection at the same distance from each edge as the target window moves or resizes. |
 | Image Save Folder | The default folder for saved PNG files. |
 | Image Filename Pattern | The filename format used for saved images. |
-| Minimum OCR Interval | The minimum time before starting the next OCR after the screen changes. Range: 100–2000 ms. |
-| Mirror Update Style | Displays translations all at once or progressively as lines complete. |
+| OCR Engine | Choose Vision, Yomi or Hybrid (Yomi + Vision). Hybrid uses Vision for manual refreshes. |
+| Minimum Full OCR Interval | Sets the minimum time between full recognition starts (100–2000 ms). Applies to all automatic OCR when partial updates are off. |
+| Minimum Partial OCR Interval | Sets the minimum time between partial recognition starts (0–2000 ms). Set it to 0 ms for no extra delay. |
+| Mirror Update Style | **All at Once** keeps the previous screen until the next result is ready. **Progressive** shows translations whose positions are verified and adds newly translated lines as they finish. |
 | OCR Execution Mode | Selects the OCR flow used in automatic and manual modes. |
 | Recognition Language | Selects the order of Japanese, Korean, and English passed to OCR. |
 | Low-Confidence Line Filter | The threshold for excluding OCR lines with low confidence. |
+
+Hybrid follows the selected update style in both the mirror and overlay. Small edits are detected in either style. A single vertical stroke can take up to 800 ms to distinguish from a blinking caret.
 
 Change advanced OCR settings only when adjusting recognition results or processing time. In general use, keeping the defaults is recommended.
 

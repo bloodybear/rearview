@@ -183,15 +183,24 @@ Settings → OCR → OCR Engine offers three choices.
 | --- | --- | --- |
 | Vision (default) | Configured realtime and refinement workflow | Vision |
 | Yomi | Single pass with the bundled CJK model and four Go line workers | Yomi |
-| Hybrid (Yomi + Vision) | Progressive display with optional Yomi previews and Vision confirmation | Vision |
+| Hybrid (Yomi + Vision) | Vision confirmation with optional Yomi assistance | Vision |
 
-Hybrid always displays automatic results progressively, even with the atomic
-display preference. It keeps translations whose source pixels still match,
-moves verified rows during vertical scrolling, and uses Yomi to fill gaps
-when useful. Vision starts immediately on the first screen and on isolated
-small edits. During movement it waits for the latest screen to settle. A Yomi
-preview failure leaves Vision available. Standalone Yomi reports its own
-errors. The AX text path is independent of this choice.
+AX and all three OCR choices use the same 32×24 change detector. It checks
+small pixel changes within cells even with progressive display and partial
+updates turned off. It holds an isolated caret-shaped change for up to
+800 ms so a blinking insertion point can return to its original state
+without triggering another recognition pass.
+
+Hybrid follows the mirror and overlay update style. Progressive display
+keeps translations whose source pixels still match, moves verified rows
+during vertical scrolling and can show early Yomi translations. Atomic
+display keeps the previous result until the next complete screen is ready.
+It can still use Yomi recognition from the same capture to supplement Vision.
+Both styles can restore a previously confirmed screen on an exact pixel match.
+Vision starts immediately on the first screen. After edits or movement, its
+timing depends on the configured intervals and whether changes continue.
+A Yomi failure in Hybrid leaves Vision available. Standalone Yomi reports
+its own errors. The AX text path is independent of the OCR engine choice.
 
 Vision and Yomi remember their own intervals, confidence filters and font size
 corrections. Default full intervals are 500 ms for Vision and 250 ms for Yomi.
@@ -199,8 +208,9 @@ Both default to 50 ms for partial updates. The Hybrid pane edits Vision
 settings. Select Yomi to adjust its settings, then switch back to Hybrid.
 Reset All Settings resets both engines and selects Vision.
 
-See the [hybrid OCR measurements and limitations](tools/partial-ocr/HYBRID_OCR.md)
-for the difference between a quick redraw and a newly translated line.
+See the [automatic refresh measurements](tools/partial-ocr/REFRESH_ARCHITECTURE.md)
+and [hybrid OCR limitations](tools/partial-ocr/HYBRID_OCR.md) for the difference
+between a quick redraw and a newly translated line.
 
 The translation queue wakes when work arrives and sends short batches to
 Apple Translation. This helps a new screen get its first result sooner when
