@@ -30,10 +30,15 @@ final class AXPerformanceDiagnosticsTests:XCTestCase {
                 else {
                     result = try AXExtractionSnapshot(nodes:[], selected:JSONSerialization.jsonObject(with:source.selected) as! [[String:Any]], paragraphs:[],metadata:["status":"failed"])
                 }
-                XCTAssertEqual(result.selected,source.selected)
                 if index >= 4 {
                     let elapsed = ProcessInfo.processInfo.systemUptime-start
                     if fast { updated.append(elapsed) } else { old.append(elapsed) }
+                }
+                if fast {
+                    XCTAssertEqual(result.selected, source.selected)
+                } else {
+                    // Independently encoded JSON objects need not share key order.
+                    XCTAssertEqual(try JSONSerialization.jsonObject(with: result.selected) as? NSArray, rows as NSArray)
                 }
             }
         }

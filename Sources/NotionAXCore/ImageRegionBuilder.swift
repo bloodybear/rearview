@@ -2,8 +2,8 @@ import Foundation
 
 package enum ImageRegionBuilder {
     static func build(rows: [[String:Any]], selection: CGRect,
-                      viewport: (Int) -> CGRect, visible: (Int) -> Bool,
-                      occlusions: (Int) -> [CGRect]) -> [[String:Any]] {
+                      viewport: (Int) -> CGRect, visible: (Int) throws -> Bool,
+                      occlusions: (Int) -> [CGRect]) rethrows -> [[String:Any]] {
         func classes(_ id:Int) -> [String] { rows[id]["domClasses"] as? [String] ?? [] }
         func box(_ id:Int) -> CGRect? {
             guard let b = rows[id]["frame"] as? [String:Double],
@@ -20,13 +20,13 @@ package enum ImageRegionBuilder {
                 cursor = rows[parent]["parent"] as? Int
             }
         }
-        return rows.indices.filter { classes($0).contains("notion-image-block") }.map { block in
+        return try rows.indices.filter { classes($0).contains("notion-image-block") }.map { block in
             var item: [String:Any] = ["node":block,"status":"image_geometry_ambiguous"]
             guard let choices = pictures[block], choices.count == 1, let picture=choices.first else { return item }
             item["imageNode"] = picture
             guard let original = box(picture) else { item["status"]="image_geometry_unavailable"; return item }
             item["box"] = encoded(original)
-            guard visible(picture) else { item["status"]="excluded_by_ax_visible_only"; return item }
+            guard try visible(picture) else { item["status"]="excluded_by_ax_visible_only"; return item }
             var effective = viewport(picture).intersection(selection)
             var parent = rows[picture]["parent"] as? Int
             while let id = parent {

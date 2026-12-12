@@ -78,7 +78,6 @@ package final class RangeInvestigator {
                 lastQueryError = nil; return nil
             }
             blocked = nil
-            recordAXQuery()
             calls += 1
             var output: CFTypeRef?
             let error: AXError

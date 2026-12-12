@@ -9,7 +9,6 @@ package class AXTextAccess {
 
     func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         if (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled == true { return nil }
-        recordAXQuery()
         queryCount += 1
         var value: CFTypeRef?
         let result=timedAXAttribute(e, name as CFString, &value)
@@ -20,7 +19,6 @@ package class AXTextAccess {
     func param(_ e: AXUIElement, _ name: String, _ input: CFTypeRef) -> CFTypeRef? {
         lastParameterizedResult = nil
         if (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled == true { return nil }
-        recordAXQuery()
         queryCount += 1
         var value: CFTypeRef?
         let result = timedAXParameter(e, name as CFString, input, &value)
@@ -47,7 +45,6 @@ package class AXTextAccess {
 
     func many(_ element: AXUIElement, _ names: [String]) -> Entry {
         if (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled == true { return [:] }
-        recordAXQuery()
         queryCount += 1
         var raw: CFArray?
         let result=timedAXMultiple(element, names as CFArray, [], &raw)

@@ -1,13 +1,8 @@
 import AppKit
 import ApplicationServices
 
-package func recordAXQuery() {
-    let key = "rearview.ax.queryCount"
-    Thread.current.threadDictionary[key] = (Thread.current.threadDictionary[key] as? Int ?? 0) + 1
-}
 package func get(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
     if (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled == true { return nil }
-    recordAXQuery()
     var value: CFTypeRef?
     let result=timedAXAttribute(e, key as CFString, &value)
     recordAXResult(key,result)
@@ -22,29 +17,6 @@ package func frame(_ e: AXUIElement) -> CGRect? {
     guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
     return CGRect(origin: point, size: size)
 }
-// Only initial traversal geometry is batched; temporal probes use frame(_:).
-package func traversalFrame(_ element: AXUIElement) -> CGRect? {
-    guard (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.isCancelled != true else { return nil }
-    recordAXQuery()
-    var raw: CFArray?
-    let result = timedAXMultiple(element, ["AXPosition", "AXSize"] as CFArray, [], &raw)
-    recordAXResult("AXPosition+AXSize", result)
-    let observation = AXCoordinateTracking.current?.last
-    let values = result == .success ? raw as? [Any] : nil
-    func valid(_ index: Int, _ type: AXValueType) -> AXValue? {
-        guard let values, values.indices.contains(index), CFGetTypeID(values[index] as CFTypeRef) == AXValueGetTypeID() else { return nil }
-        let value = values[index] as! AXValue
-        return AXValueGetType(value) == type ? value : nil
-    }
-    let position = valid(0, .cgPoint) ?? (get(element, "AXPosition").flatMap { CFGetTypeID($0) == AXValueGetTypeID() ? ($0 as! AXValue) : nil })
-    let positionObservation = valid(0, .cgPoint) == nil ? AXCoordinateTracking.current?.last : observation
-    let size = valid(1, .cgSize) ?? (get(element, "AXSize").flatMap { CFGetTypeID($0) == AXValueGetTypeID() ? ($0 as! AXValue) : nil })
-    AXCoordinateTracking.current?.last = positionObservation
-    var point = CGPoint.zero, extent = CGSize.zero
-    guard let position, let size, AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) else { return nil }
-    return CGRect(origin: point, size: extent)
-}
-
 package func position(_ e: AXUIElement) -> CGPoint? {
     guard let value = get(e, "AXPosition"), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     var point = CGPoint.zero
@@ -76,7 +48,7 @@ package func isParkedNotionDocument(_ frame: CGRect, window: CGRect) -> Bool {
 package func rect(_ r: CGRect) -> [String: Double] { ["x":r.minX,"y":r.minY,"width":r.width,"height":r.height] }
 
 package enum AXCollector {
-static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancellation: AXCancellation, partialReads: AXPartialReads? = nil, prefetch: (([AXUIElement]) -> Void)? = nil) throws -> AXExtractionSnapshot {
+static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancellation: AXCancellation, partialReads: AXPartialReads, prefetch: (([AXUIElement]) -> Void)? = nil) throws -> AXExtractionSnapshot {
  let before = request.windowFrame
     func selectionViewport(_ row: [String:Any]) -> CGRect {
         let surface = (row["surfaceViewport"] as? [String:Double]).map {
@@ -85,14 +57,10 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         return SelectionViewport.region(surface:surface,content:request.selectionRegion,window:before).intersection(request.selectionRegion)
     }
     let started = Date(), deadline = started.addingTimeInterval(15)
-    Thread.current.threadDictionary["rearview.ax.queryCount"] = 0
-    defer { Thread.current.threadDictionary.removeObject(forKey:"rearview.ax.queryCount") }
     Thread.current.threadDictionary["rearview.ax.cancellation"] = cancellation
     defer { Thread.current.threadDictionary.removeObject(forKey:"rearview.ax.cancellation") }
-    if let partialReads {
-        try partialReads.prepare(dirty:request.changedRegions)
-        Thread.current.threadDictionary[AXPartialReads.threadKey]=partialReads
-    }
+    try partialReads.prepare(dirty:request.changedRegions)
+    Thread.current.threadDictionary[AXPartialReads.threadKey]=partialReads
     defer { Thread.current.threadDictionary.removeObject(forKey:AXPartialReads.threadKey) }
     var sidebarBoundsQueries = 0
     let pruningEnabled = request.pruneOffscreenBranches && !request.collectParentTextDiagnostics
@@ -104,7 +72,6 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         var range = CFRange(location:0,length:(value as NSString).length)
         var bounds: CFTypeRef?
         try cancellation.check()
-        recordAXQuery()
         let error = timedAXParameter(node,"AXBoundsForRange" as CFString,AXValueCreate(.cfRange,&range)!,&bounds)
         recordAXResult("AXBoundsForRange",error)
         row["boundsForFullRangeError"] = error.rawValue
@@ -119,18 +86,23 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     var elements: [AXUIElement] = []
     var parkedDocumentCount = 0
     let investigator = RangeInvestigator(deadline: deadline, cancellation: cancellation)
-    var stack: [(node: AXUIElement, depth: Int, parent: Int?, insideWebArea: Bool, pruningScope: AXBranchPruning.Scope)] = [(window,0,nil,false,.body)], seen: [AXUIElement] = [], rows: [[String:Any]] = [], candidates: [[String:Any]] = []
+    var stack: [(node: AXUIElement, depth: Int, parent: Int?, insideWebArea: Bool, pruningScope: AXBranchPruning.Scope)] = [(window,0,nil,false,.body)]
+    var seen = Set<AXPartialReadStore.Object>()
+    var rows: [[String:Any]] = [], candidates: [[String:Any]] = []
     while let (node,depth,parent,insideWebArea,inheritedScope) = stack.popLast() {
         try cancellation.check()
         if rows.count >= 3500 || Date() > deadline { stack.append((node,depth,parent,insideWebArea,inheritedScope)); break }
-        if seen.contains(where:{CFEqual($0,node)}) { continue }; seen.append(node)
+        guard seen.insert(.init(value: node)).inserted else { continue }
         let n = rows.count
-        let role = get(node,"AXRole") as? String ?? ""
+        let identity = try AXTraversalIdentity(node)
+        let role = identity.role
         let isWebArea = role == "AXWebArea"
         let needsTitle = !omitUnusedAttributes || isWebArea || controlRoles.contains(role)
-        var title = needsTitle ? get(node,"AXTitle") as? String ?? "" : ""
+        // WebArea titles distinguish document roots before traversal. Other
+        // control titles can travel with the geometry of the same element.
+        var title = isWebArea ? get(node,"AXTitle") as? String ?? "" : ""
         let isRootDocument = isWebArea && !insideWebArea && title != "Tab Bar"
-        let rootDocumentFrame = isRootDocument ? traversalFrame(node) : nil
+        let rootDocumentFrame = isRootDocument ? try AXTraversalRead(node, layout: .geometry).frame : nil
         if let rootDocumentFrame, isParkedNotionDocument(rootDocumentFrame, window: before) {
             parkedDocumentCount += 1
             continue
@@ -142,26 +114,9 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         if role == "AXWebArea", title != "Tab Bar", let url = get(node,"AXURL") as? URL {
             row["documentURL"] = url.absoluteString
         }
-        // Semantic layout classes are needed only on container groups. Preserve
-        // them for auditing the timeline-only rule; never infer z-order generally.
         if role == "AXGroup" {
-            // One metadata request replaces the old class-only request. Cache
-            // the real subrole; an advertised attribute name is not its value.
-            enterAXStage("tree_metadata")
-    var metadata: CFArray?
-            try cancellation.check()
-            recordAXQuery()
-            let metadataResult=timedAXMultiple(node, ["AXDOMClassList", "AXSubrole"] as CFArray, [], &metadata)
-            recordAXResult("AXDOMClassList+AXSubrole",metadataResult)
-            if metadataResult == .success,
-               let values = metadata as? [Any], values.count == 2 {
-                row["domClasses"] = values[0] as? [String] ?? []
-                if let subrole = values[1] as? String { row["subrole"] = subrole }
-            } else {
-                row["domClasses"] = get(node,"AXDOMClassList") as? [String] ?? []
-                row["subrole"] = get(node,"AXSubrole") as? String
-            }
-            enterAXStage("tree")
+            row["domClasses"] = identity.classes
+            row["subrole"] = identity.subrole
         }
         let inheritedMath = parent.flatMap { rows[$0]["mathOwner"] as? Int }
         if let inheritedMath { row["mathOwner"] = inheritedMath }
@@ -173,18 +128,21 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         // geometry is unused: no frame, full-range bounds or line API requests.
         // See AX_MATH_POLICY.md before changing this exclusion or migrating it.
         let excludedMath = row["mathOwner"] != nil
-        let nodeFrame = excludedMath ? nil : (isRootDocument ? rootDocumentFrame : traversalFrame(node))
+        let nodeClasses = identity.classes
+        let read = excludedMath || isRootDocument ? nil : try AXTraversalRead(node, layout: .select(
+            role: role, classes: nodeClasses, visibleFirst: request.visibleFirst,
+            diagnostic: request.collectParentTextDiagnostics))
+        let nodeFrame = isRootDocument ? rootDocumentFrame : read?.frame
         if !isRootDocument, nodeFrame != nil, let observation=AXCoordinateTracking.current?.last { row["frameObservation"]=observation.json }
         let tinyFrame = nodeFrame.map(isTinyTextFrame) == true
+        let collapsed = tinyFrame && role == "AXGroup" ? try AXTraversalRead.collapsedGroupText(node) : nil
         // Some control titles are used to group their visible text children.
         // Retain math observations and the original tiny-text classification.
-        if !needsTitle {
-            if excludedMath || tinyFrame {
-                title = get(node,"AXTitle") as? String ?? ""
-                row["title"] = title
-            } else {
-                row["titleCollection"] = "omitted_unused_attribute"
-            }
+        if !isWebArea && (needsTitle || excludedMath || tinyFrame) {
+            title = read?.title ?? collapsed?.title ?? get(node,"AXTitle") as? String ?? ""
+            row["title"] = title
+        } else if !needsTitle {
+            row["titleCollection"] = "omitted_unused_attribute"
         }
         // Visible UI surfaces have independent viewports. Reuse the observed
         // AX classes/frames: no new queries and no global window-wide selection.
@@ -194,7 +152,6 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             row["surfaceViewport"] = surface
             row["surfaceKind"] = rows[parent]["surfaceKind"]
         }
-        let nodeClasses = row["domClasses"] as? [String] ?? []
         // Observed Notion UI roots: tab titles live in a separate WebArea;
         // breadcrumbs live in notion-topbar. Their own frames define selection,
         // so enabling them does not widen the document content viewport.
@@ -219,7 +176,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             (role == "AXGroup" || role == "AXWindow" || role == "AXWebArea")
         if omitValue { row["valueCollection"] = "omitted_unused_attribute" }
         let value = omitValue || deferValue || (role == "AXTextArea" && !request.collectParentTextDiagnostics)
-            ? "" : get(node, "AXValue") as? String ?? ""
+            ? "" : read?.value ?? collapsed?.value ?? get(node, "AXValue") as? String ?? ""
         row["value"] = value
         if deferValue {
             deferredValues.append(n)
@@ -263,7 +220,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
                 continue
             }
         }
-        let children = get(node,"AXChildren") as? [AXUIElement] ?? []
+        let children = read?.children ?? get(node,"AXChildren") as? [AXUIElement] ?? []
         if depth < 40 { stack.append(contentsOf:children.reversed().map{($0,depth+1,n,insideWebArea || isWebArea,pruningScope)}) }
         else if !children.isEmpty { row["depthLimitReached"] = true; rows[n] = row }
     }
@@ -333,33 +290,36 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     // Retain the existing 1pt guard: onscreen control slivers still exist.
     enterAXStage("visibility")
     let visibleSearchStarted = Date()
+    var visibleSearchElapsed = 0.0
     var visibleSearches: [[String:Any]] = []
-    var visibleRoots: [Int:(all:AXElementMembership, visible:AXElementMembership)] = [:]
-    for rootID in rows.indices where rows[rootID]["role"] as? String == "AXWebArea" {
-        var lists: [Bool:[AXUIElement]] = [:]
-        for visibleOnly in [false,true] {
-            let predicate: [String:Any] = ["AXSearchKey":"AXAnyTypeSearchKey","AXResultsLimit":10000,
-                "AXVisibleOnly":visibleOnly,"AXDirection":"AXDirectionNext","AXImmediateDescendantsOnly":false]
-            var found: CFTypeRef?
-            let start = Date()
-            try cancellation.check()
-            recordAXQuery()
-            let error = timedAXParameter(elements[rootID],"AXUIElementsForSearchPredicate" as CFString,predicate as CFDictionary,&found)
-            recordAXResult("AXUIElementsForSearchPredicate",error)
-            guard error == .success, let matches = found as? [AXUIElement], matches.count < 10000 else {
-                // An incomplete search must not masquerade as successful filtering.
-                if error == .cannotComplete || error == .noValue || (error == .success && found == nil) {
-                    throw AXReadinessError.visibilitySearchUnavailable(error.rawValue)
-                }
-                throw NSError(domain:"AX visibility search unavailable or truncated at WebArea \(rootID), visibleOnly=\(visibleOnly), error=\(error.rawValue)",code:1)
+    var visibleRoots: [Int:AXVisibilityIndex] = [:]
+    func search(_ rootID: Int, visibleOnly: Bool) throws -> [AXUIElement] {
+        let predicate: [String:Any] = ["AXSearchKey":"AXAnyTypeSearchKey","AXResultsLimit":10000,
+            "AXVisibleOnly":visibleOnly,"AXDirection":"AXDirectionNext","AXImmediateDescendantsOnly":false]
+        var found: CFTypeRef?
+        let start = Date()
+        try cancellation.check()
+        let error = timedAXParameter(elements[rootID],"AXUIElementsForSearchPredicate" as CFString,predicate as CFDictionary,&found)
+        recordAXResult("AXUIElementsForSearchPredicate",error)
+        guard error == .success, let matches = found as? [AXUIElement], matches.count < 10000 else {
+            // An incomplete search must not masquerade as successful filtering.
+            if error == .cannotComplete || error == .noValue || (error == .success && found == nil) {
+                throw AXReadinessError.visibilitySearchUnavailable(error.rawValue)
             }
-            lists[visibleOnly] = matches
-            visibleSearches.append(["root":rootID,"visibleOnly":visibleOnly,"count":matches.count,
-                "error":error.rawValue,"elapsedMs":Date().timeIntervalSince(start)*1000])
+            throw NSError(domain:"AX visibility search unavailable or truncated at WebArea \(rootID), visibleOnly=\(visibleOnly), error=\(error.rawValue)",code:1)
         }
-        visibleRoots[rootID] = (AXElementMembership(lists[false]!), AXElementMembership(lists[true]!))
+        let elapsed = Date().timeIntervalSince(start)
+        visibleSearchElapsed += elapsed
+        visibleSearches.append(["root":rootID,"visibleOnly":visibleOnly,"count":matches.count,
+            "error":error.rawValue,"elapsedMs":elapsed * 1000])
+        return matches
     }
-    candidates.removeAll { candidate in
+    for rootID in rows.indices where rows[rootID]["role"] as? String == "AXWebArea" {
+        // Keep both observations in the explicit broad diagnostics mode.
+        let all = request.collectParentTextDiagnostics ? try search(rootID, visibleOnly: false) : nil
+        visibleRoots[rootID] = try AXVisibilityIndex(visible: search(rootID, visibleOnly: true), all: all)
+    }
+    try candidates.removeAll { candidate in
         let id = candidate["node"] as! Int
         var rootID: Int? = id
         while let current = rootID, rows[current]["role"] as? String != "AXWebArea" { rootID = rows[current]["parent"] as? Int }
@@ -367,9 +327,12 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             rows[id]["onscreenSelection"] = "not_in_webarea"
             return false
         }
-        let all = membership.all.contains(elements[id]), visible = membership.visible.contains(elements[id])
-        rows[id]["onscreenSelection"] = ["root":rootID,"all":all,"visibleOnly":visible]
-        if AXVisibleSelection.excludes(discovered:all,visible:visible) {
+        let match = try membership.match(elements[id]) { try search(rootID, visibleOnly: false) }
+        var observation: [String:Any] = ["root":rootID, "visibleOnly":match.visible]
+        if let discovered = match.discovered { observation["all"] = discovered }
+        else { observation["allQueried"] = false }
+        rows[id]["onscreenSelection"] = observation
+        if match.excluded {
             rows[id]["decision"] = "excluded"
             rows[id]["decisionReason"] = "excluded_by_ax_visible_only"
             rows[id]["exclusionReason"] = "excluded_by_ax_visible_only"
@@ -377,7 +340,9 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         }
         return false
     }
-    let visibleSearchElapsed = Date().timeIntervalSince(visibleSearchStarted)
+    // Keep the original first-pass timing, including membership filtering.
+    // Later popup or image misses add only the duration of their own search.
+    visibleSearchElapsed = Date().timeIntervalSince(visibleSearchStarted)
     let controlTextResolution = ControlTextResolver().apply(rows: &rows, elements: &elements, candidates: &candidates, deadline: deadline, filterTiny: true)
     let selectionRegion = Optional(request.selectionRegion)
     for index in candidates.indices {
@@ -423,13 +388,14 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         return CGRect(x:f["x"]!, y:f["y"]!, width:f["width"]!, height:f["height"]!)
     }
     var panels: [Int:Set<Int>] = [:]
-    for id in rows.indices where classes(id).contains("notion-collection-item") {
+    let hasTimeline = rows.indices.contains { classes($0).contains("notion-timeline-view") }
+    for id in rows.indices where hasTimeline && classes(id).contains("notion-collection-item") {
         let ancestors = ancestorIDs(id)
         guard let timeline = ancestors.first(where:{ classes($0).contains("notion-timeline-view") }),
               let panel = ancestors.prefix(while:{$0 != timeline}).first(where:{classes($0).contains("notion-collection_view-block")}) else { continue }
         panels[timeline, default:[]].insert(panel)
     }
-    for index in candidates.indices {
+    for index in candidates.indices where !panels.isEmpty {
         let id = candidates[index]["node"] as! Int
         let ancestors = ancestorIDs(id)
         guard let timeline = ancestors.first(where:{classes($0).contains("notion-timeline-view")}),
@@ -512,7 +478,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         }
         if matches.count == 1 { stickyHeaders[table] = (matches.first!, "table", rowFrame(matches.first!)!) }
     }
-    for index in candidates.indices {
+    for index in candidates.indices where !stickyHeaders.isEmpty {
         guard candidates[index]["geometricVisibility"] as? String != "outside" else { continue }
         let id = candidates[index]["node"] as! Int
         let ancestors = [id] + ancestorIDs(id)
@@ -754,7 +720,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     // Cached/hidden dialogs must not punch holes in an unrelated later frame.
     for id in rows.indices where rows[id]["subrole"] as? String == "AXApplicationDialog" || classes(id).contains("notion-sidebar") {
         if let root=([id]+ancestorIDs(id)).first(where:{ rows[$0]["role"] as? String == "AXWebArea" }),let membership=visibleRoots[root] {
-            rows[id]["popupVisibleOnly"] = !AXVisibleSelection.excludes(discovered:membership.all.contains(elements[id]),visible:membership.visible.contains(elements[id]))
+            rows[id]["popupVisibleOnly"] = try !membership.match(elements[id]) { try search(root, visibleOnly: false) }.excluded
         }
     }
     enterAXStage("occlusion")
@@ -774,7 +740,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         func colorQuery(_ key: String, _ argument: CFTypeRef) -> CFTypeRef? {
             if cancellation.isCancelled || Date() > deadline { return nil }
             var result: CFTypeRef?
-            colorCalls += 1; recordAXQuery()
+            colorCalls += 1
             let error=timedAXParameter(elements[n],key as CFString,argument,&result)
             recordAXResult(key,error)
             return error == .success ? result : nil
@@ -782,11 +748,18 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         // Chromium's integer-range string can have no style attributes. Its
         // original element marker range carries style; validate native text
         // before consuming it. No marker bytes or formula geometry are queried.
+        func styledText(_ marker: CFTypeRef?) -> NSAttributedString? {
+            guard let marker, CFGetTypeID(marker) == AXTextMarkerRangeGetTypeID(),
+                  let native = colorQuery("AXAttributedStringForTextMarkerRange", marker) as? NSAttributedString,
+                  native.string.utf16.elementsEqual(value.utf16) else { return nil }
+            return native
+        }
+        // Line discovery already asks for this exact element's range. Only
+        // consult the current traversal, and retry normally on stale text.
+        let rangeKey = "AXTextMarkerRangeForUIElement"
+        let rangeRead = partialReads.output.value(elements[n], rangeKey, argument: elements[n])
         var attributed: NSAttributedString?
-        if let marker = colorQuery("AXTextMarkerRangeForUIElement",elements[n]),
-           CFGetTypeID(marker) == AXTextMarkerRangeGetTypeID(),
-           let native = colorQuery("AXAttributedStringForTextMarkerRange",marker) as? NSAttributedString,
-           native.string.utf16.elementsEqual(value.utf16) {
+        if let native = styledText(rangeRead) ?? styledText(colorQuery(rangeKey, elements[n])) {
             attributed = native
             rows[n]["colorSource"] = "native_text_marker_range"
         } else {
@@ -821,7 +794,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     let readinessReasons = AXActivationReadiness.reasons(paragraphs:paragraphs,truncated:truncated) + (missingDocumentTree ? ["document_webarea_unavailable"] : [])
     let partial = missingDocumentTree || codePartial || truncated || paragraphs.contains { AXActivationReadiness.hasIncompleteText($0) }
     enterAXStage("image_regions")
-    let imageRegions = imageViewer.map { [$0.region(in: captureViewport)] } ?? ImageRegionBuilder.build(rows:rows,selection:request.selectionRegion,
+    let imageRegions = try imageViewer.map { [$0.region(in: captureViewport)] } ?? ImageRegionBuilder.build(rows:rows,selection:request.selectionRegion,
         viewport:{ id in
             var viewport = selectionViewport(rows[id])
             let ancestors = [id]+ancestorIDs(id)
@@ -841,7 +814,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         }, visible:{ id in
             guard let root = ([id]+ancestorIDs(id)).first(where:{ rows[$0]["role"] as? String == "AXWebArea" }),
                   let membership = visibleRoots[root] else { return false }
-            return !AXVisibleSelection.excludes(discovered:membership.all.contains(elements[id]),visible:membership.visible.contains(elements[id]))
+            return try !membership.match(elements[id]) { try search(root, visibleOnly: false) }.excluded
         }, occlusions:{ id in
             let chain = [id]+ancestorIDs(id)
             let sidebarMasks = popupOcclusion.masks(for:id)
@@ -860,7 +833,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         "targetAndFrameMatch":valid,"coordinateSystem":"screen-top-left-points", "elapsed":Date().timeIntervalSince(started), "colorQueries":colorCalls, "colorQuerySeconds":Date().timeIntervalSince(colorStarted),
         "codeRangeQueries":investigator.calls-codeCallsBefore,"codeRangeSeconds":codeSeconds,
         "parentValueQueries":request.collectParentTextDiagnostics ? rows.filter { $0["role"] as? String == "AXTextArea" }.count : 0,
-        "totalAXCalls":Thread.current.threadDictionary["rearview.ax.queryCount"] as? Int ?? 0,"rangeCalls":investigator.calls,"rangeElapsed":investigator.elapsed,"rangeLimitReached":investigator.limitReached,
+        "totalAXCalls":partialReads.nativeReads,"rangeCalls":investigator.calls,"rangeElapsed":investigator.elapsed,"rangeLimitReached":investigator.limitReached,
         "collectionStopReasons":["node_limit":rows.count >= 3500 && !stack.isEmpty ? 1 : 0,
             "depth_limit":rows.filter { $0["depthLimitReached"] as? Bool == true }.count,
             "query_limit":investigator.calls >= investigator.maxCalls ? 1 : 0,
@@ -873,15 +846,13 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         "outsideStaticTextValueQueries":outsideValueQueries+restoredValues,"omittedOutsideValues":deferredValues.count-restoredValues,"controlTextResolution":controlTextResolution,
         "selectionPolicy":"ax-visible-only-plus-timeline-pinned-list-v1", "limits":["nodes":3500,"depth":40,"seconds":15],
         "collectedAt":ISO8601DateFormatter().string(from:started), "windowFrame":rect(before), "selectionRegion":rect(request.selectionRegion)]
-    if let partialReads {
-        partialReads.reusedParagraphs=paragraphs.filter { paragraph in
-            let ids=(paragraph["members"] as? [Int] ?? []) + [paragraph["node"] as! Int]
-            return ids.allSatisfy { elements.indices.contains($0) && partialReads.reusable.contains(.init(value:elements[$0])) }
-        }.count
-        partialReads.refreshedParagraphs=paragraphs.count-partialReads.reusedParagraphs
-        partialReads.observeNodes(rows:rows,elements:elements)
-        metadata["partialCollection"]=partialReads.diagnostics
-    }
+    partialReads.reusedParagraphs=paragraphs.filter { paragraph in
+        let ids=(paragraph["members"] as? [Int] ?? []) + [paragraph["node"] as! Int]
+        return ids.allSatisfy { elements.indices.contains($0) && partialReads.reusable.contains(.init(value:elements[$0])) }
+    }.count
+    partialReads.refreshedParagraphs=paragraphs.count-partialReads.reusedParagraphs
+    partialReads.observeNodes(rows:rows,elements:elements)
+    metadata["partialCollection"]=partialReads.diagnostics
     guard valid else { throw AXExtractionError.windowChanged }
     if let prefetch, imageViewer == nil, metadata["status"] as? String == "complete" {
         let roots = rows.filter { $0["documentURL"] != nil && $0["surfaceKind"] == nil }
@@ -910,7 +881,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     }
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.lineFailures.resolveParagraphBoxes(paragraphs)
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.resolveSlowNodes(elements)
-    partialReads?.output.finish(rows:rows,elements:elements,paragraphs:paragraphs)
+    partialReads.output.finish(rows:rows,elements:elements,paragraphs:paragraphs)
     enterAXStage("serialization")
     return try AXExtractionSnapshot(nodes: rows, selected: candidates, paragraphs: paragraphs, metadata: metadata)
 }

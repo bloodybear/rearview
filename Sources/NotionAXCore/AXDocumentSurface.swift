@@ -36,6 +36,11 @@ package enum AXDocumentSurfaceBuilder {
             var body: [Int] = [], dialogs: [[String: Double]] = []
             for row in rows {
                 guard let node = row["id"] as? Int else { continue }
+                // Only these two kinds can contribute to a document surface.
+                // Check the entire ancestry for them, including wrapper nodes.
+                let selectable = classes(node).contains("notion-selectable")
+                let dialog = row["subrole"] as? String == "AXApplicationDialog"
+                guard selectable || dialog else { continue }
                 let ancestry = chain(node)
                 guard ancestry.first(where: { byID[$0]?["role"] as? String == "AXWebArea" }) == id else { continue }
                 let excluded = ancestry.contains { ancestor in
@@ -44,8 +49,8 @@ package enum AXDocumentSurfaceBuilder {
                         c.contains("notion-topbar") || c.contains("notion-overlay-container") ||
                         byID[ancestor]?["subrole"] as? String == "AXApplicationDialog"
                 }
-                if !excluded && classes(node).contains("notion-selectable") { body.append(node) }
-                guard row["subrole"] as? String == "AXApplicationDialog",
+                if !excluded && selectable { body.append(node) }
+                guard dialog,
                       row["popupVisibleOnly"] as? Bool != false,
                       !ancestry.contains(where: { classes($0).contains("notion-peek-renderer") }),
                       let frame = row["frame"] as? [String: Double],

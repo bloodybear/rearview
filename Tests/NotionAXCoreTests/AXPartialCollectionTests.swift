@@ -18,6 +18,24 @@ final class AXPartialCollectionTests: XCTestCase {
         XCTAssertEqual(reads.hits,0)
     }
 
+    func testStyleRangeLookupRequiresCurrentReadOfSameElementAndArgument() throws {
+        let key = "AXTextMarkerRangeForUIElement"
+        let initial = AXPartialReads(previous:nil)
+        _ = initial.read(a, name:key, argument:a) { (.success, "old" as CFString) }
+        let current = AXPartialReads(previous:initial.output)
+        try current.prepare(dirty:[])
+        XCTAssertNil(current.output.value(a, key, argument:a))
+        _ = current.read(a, name:key, argument:a) { (.cannotComplete, nil) }
+        XCTAssertNil(current.output.value(a, key, argument:a))
+        _ = current.read(a, name:key, argument:a) { (.success, "new" as CFString) }
+        XCTAssertEqual(current.output.value(a, key, argument:a) as? String, "new")
+        XCTAssertNil(current.output.value(a, key))
+        XCTAssertNil(current.output.value(a, key, argument:b))
+        XCTAssertNil(current.output.value(b, key, argument:a))
+        XCTAssertEqual(current.nativeReads, 2)
+        XCTAssertEqual(current.hits, 0)
+    }
+
     private func store() -> AXPartialReadStore {
         let store=AXPartialReadStore()
         store.reads[.init(element:.init(value:a),name:"AXValue",argument:nil)]="原文" as CFString
@@ -308,6 +326,56 @@ final class AXPartialCollectionTests: XCTestCase {
         XCTAssertEqual(result[0] as? String,"AXTextArea")
         AXValueGetValue(result[1] as! AXValue,.cgPoint,&point)
         XCTAssertEqual(point.y,box.minY+10)
+    }
+    func testScrollProjectsBatchedControlPositionButKeepsChildrenSizeAndText() throws {
+        let baseline = store()
+        baseline.boundaries[0].movesWithBody = true
+        var point = box.origin, size = box.size
+        let names = AXTraversalRead.Layout.control.names as CFArray
+        let key = AXPartialReadStore.Key(element:.init(value:a),name:"multiple:0",argument:.init(value:names))
+        let fields: [Any] = [AXValueCreate(.cgPoint,&point)!, AXValueCreate(.cgSize,&size)!,
+                             [b], "value", "control"]
+        baseline.reads[key] = fields as CFArray
+        let moved = AXPartialReads(previous:baseline,scroll:.init(deltaY:10,body:CGRect(x:0,y:0,width:400,height:400)))
+        try moved.prepare(dirty:[])
+        let result = moved.read(a,name:key.name,argument:names) { XCTFail("Expected reuse"); return (.failure,nil) }
+        let read = AXTraversalRead(layout:.control,values:result.1 as? [Any],observation:nil) { _ in
+            XCTFail("Expected a complete control batch"); return nil
+        }
+        XCTAssertEqual(read.frame,box.offsetBy(dx:0,dy:10))
+        XCTAssertTrue(CFEqual(try XCTUnwrap(read.children?.first),b))
+        XCTAssertEqual(read.value,"value")
+        XCTAssertEqual(read.title,"control")
+        let dirty = AXPartialReads(previous:baseline,scroll:moved.scroll)
+        try dirty.prepare(dirty:[box.offsetBy(dx:0,dy:10)])
+        let fresh = dirty.read(a,name:key.name,argument:names) { (.noValue,nil) }
+        XCTAssertEqual(fresh.0,.noValue)
+        XCTAssertEqual(dirty.hits,0)
+    }
+    func testScrollRejectsIncompleteBatchAndDoesNotPromotePreparedValues() throws {
+        let baseline = store()
+        baseline.boundaries[0].movesWithBody = true
+        var point = box.origin
+        let position = try XCTUnwrap(AXValueCreate(.cgPoint, &point))
+        let names = ["AXPosition", "AXSize"] as CFArray
+        let key = AXPartialReadStore.Key(element:.init(value:b), name:"multiple:0", argument:.init(value:names))
+        baseline.reads[key] = [position] as CFArray
+        let scroll = AXScrollReuse(deltaY:10, body:CGRect(x:0,y:0,width:400,height:400))
+        let invalid = AXPartialReads(previous:baseline, scroll:scroll, tracing:true)
+        try invalid.prepare(dirty:[])
+        XCTAssertTrue(invalid.reusable.isEmpty)
+        XCTAssertEqual(invalid.diagnostics["reuseDecisions"] as? [String:Int], ["unknown_coordinate":1])
+        let fresh = invalid.read(a, name:"AXValue", argument:nil) { (.success, "updated" as CFString) }
+        XCTAssertEqual(fresh.1 as? String, "updated")
+        var size = box.size
+        baseline.reads[key] = [position, try XCTUnwrap(AXValueCreate(.cgSize, &size))] as CFArray
+        let valid = AXPartialReads(previous:baseline, scroll:scroll)
+        try valid.prepare(dirty:[])
+        XCTAssertEqual(valid.movedContainers, 1)
+        XCTAssertTrue(valid.output.reads.isEmpty)
+        _ = valid.read(a, name:"AXValue", argument:nil) { XCTFail(); return (.failure, nil) }
+        XCTAssertNil(valid.output.reads[key])
+        XCTAssertEqual(valid.output.reads.count, 1)
     }
     func testClampedDescendantsAreNeverMovedFromCachedPositions() {
         let store=store()

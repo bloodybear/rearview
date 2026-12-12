@@ -20,3 +20,32 @@ package enum AXVisibleSelection {
         discovered && !visible
     }
 }
+
+/// One WebArea in one traversal. A visible match can never be excluded.
+/// Only a miss needs the unfiltered search, which can span the whole document.
+final class AXVisibilityIndex {
+    struct Match {
+        let visible: Bool
+        let discovered: Bool?
+
+        var excluded: Bool {
+            AXVisibleSelection.excludes(discovered: discovered == true, visible: visible)
+        }
+    }
+
+    private let visible: AXElementMembership
+    private var all: AXElementMembership?
+
+    init(visible: [AXUIElement], all: [AXUIElement]? = nil) {
+        self.visible = AXElementMembership(visible)
+        self.all = all.map(AXElementMembership.init)
+    }
+
+    func match(_ element: AXUIElement, searchAll: () throws -> [AXUIElement]) rethrows -> Match {
+        let onscreen = visible.contains(element)
+        if !onscreen, all == nil {
+            all = AXElementMembership(try searchAll())
+        }
+        return Match(visible: onscreen, discovered: all?.contains(element))
+    }
+}

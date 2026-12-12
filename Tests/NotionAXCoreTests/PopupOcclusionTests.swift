@@ -1,6 +1,24 @@
 import XCTest
 @testable import NotionAXCore
 final class PopupOcclusionTests: XCTestCase {
+    func testNestedOverlayBranchesKeepNearestOwnersRegardlessOfRowOrder() {
+        let rows: [[String: Any]] = [
+            ["id": 0, "role": "AXWebArea"],
+            ["id": 1, "parent": 0, "domClasses": ["notion-overlay-container"]],
+            ["id": 2, "parent": 1],
+            ["id": 3, "parent": 2, "domClasses": ["notion-text-action-menu"]],
+            ["id": 4, "parent": 2, "domClasses": ["notion-overlay-container"]],
+            ["id": 5, "parent": 4],
+            ["id": 6, "controlTextOwner": 5, "frame": rect(CGRect(x: 1, y: 1, width: 40, height: 30))],
+            ["id": 7, "parent": 0, "frame": rect(CGRect(x: 1, y: 1, width: 60, height: 50))],
+        ]
+        for input in [rows, Array(rows.reversed())] {
+            let result = PopupOcclusion(rows: input)
+            XCTAssertEqual(result.diagnostics.compactMap { $0["node"] as? Int }, [5])
+            XCTAssertTrue(result.masks(for: 7).isEmpty)
+        }
+    }
+
     func testSemanticPanelAndCollapsedHost() {
         func rows(_ width:Double)->[[String:Any]] {
             [["id":0,"role":"AXWebArea"],

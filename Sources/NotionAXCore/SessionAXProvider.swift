@@ -47,6 +47,7 @@ public enum AXExtractionError: String, Error, Sendable {
 // JSON is the versioned report wire format. Only value data crosses the queue;
 // handles and Chromium text markers remain private to a single traversal.
 public struct AXExtractionSnapshot: Sendable {
+    private struct Units: Decodable { let units: [AXParagraph] }
     public var imageRegions: [AXImageRegion] {
         struct Metadata: Decodable { let imageRegions: [AXImageRegion]? }
         return (try? JSONDecoder().decode(Metadata.self, from: metadata).imageRegions) ?? []
@@ -61,7 +62,6 @@ public struct AXExtractionSnapshot: Sendable {
     public let paragraphs: Data
     public let metadata: Data
     package init(nodes: Data, selected: Data, paragraphs: Data, metadata: Data) throws {
-        struct Units: Decodable { let units: [AXParagraph] }
         self.nodes = nodes; self.selected = selected; self.paragraphs = paragraphs; self.metadata = metadata
         let decoder = JSONDecoder()
         observations = try decoder.decode([AXNode].self,from:nodes)
@@ -77,7 +77,7 @@ public struct AXExtractionSnapshot: Sendable {
         paragraphs = source.paragraphs
         observations = source.observations
         paragraphUnits = source.paragraphUnits
-        metadata = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .prettyPrinted])
+        metadata = try JSONSerialization.data(withJSONObject: fields)
         imageViewerActive = fields["imageViewerActive"] as? Bool ?? false
         prefetchCandidateCount = fields["prefetchCandidateCount"] as? Int ?? 0
         status = AXCollectionStatus(rawValue: fields["status"] as? String ?? "failed") ?? .failed
@@ -88,13 +88,15 @@ public struct AXExtractionSnapshot: Sendable {
     }
 
     init(nodes: [[String: Any]], selected: [[String: Any]], paragraphs: [[String: Any]], metadata: [String: Any]) throws {
-        let options: JSONSerialization.WritingOptions = [.sortedKeys, .prettyPrinted]
-        self.nodes = try JSONSerialization.data(withJSONObject: nodes, options: options)
-        self.selected = try JSONSerialization.data(withJSONObject: selected, options: options)
-        self.paragraphs = try JSONSerialization.data(withJSONObject: ["schemaVersion":1,"units":paragraphs,"unresolved":[]], options: options)
-        self.metadata = try JSONSerialization.data(withJSONObject: metadata, options: options)
-        self.observations = try JSONDecoder().decode([AXNode].self, from:self.nodes)
-        self.paragraphUnits = try JSONDecoder().decode([AXParagraph].self, from:JSONSerialization.data(withJSONObject:paragraphs))
+        // The same compact, versioned bytes serve diagnostics and typed models.
+        // Avoid sorting keys on every frame and encoding every paragraph twice.
+        self.nodes = try JSONSerialization.data(withJSONObject: nodes)
+        self.selected = try JSONSerialization.data(withJSONObject: selected)
+        self.paragraphs = try JSONSerialization.data(withJSONObject: ["schemaVersion":1,"units":paragraphs,"unresolved":[]])
+        self.metadata = try JSONSerialization.data(withJSONObject: metadata)
+        let decoder = JSONDecoder()
+        self.observations = try decoder.decode([AXNode].self, from:self.nodes)
+        self.paragraphUnits = try decoder.decode(Units.self, from:self.paragraphs).units
         self.imageViewerActive = metadata["imageViewerActive"] as? Bool ?? false
         self.prefetchCandidateCount = metadata["prefetchCandidateCount"] as? Int ?? 0
         self.status = AXCollectionStatus(rawValue:metadata["status"] as? String ?? "failed") ?? .failed

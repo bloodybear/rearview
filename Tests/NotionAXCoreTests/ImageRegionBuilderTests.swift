@@ -2,6 +2,14 @@ import XCTest
 @testable import NotionAXCore
 
 final class ImageRegionBuilderTests: XCTestCase {
+    func testVisibilityFailureDoesNotBecomeAnInvisibleImage() {
+        XCTAssertThrowsError(try ImageRegionBuilder.build(rows:fixture(),
+            selection:CGRect(x:0,y:0,width:400,height:400),
+            viewport:{ _ in .zero },
+            visible:{ _ in throw AXReadinessError.visibilitySearchUnavailable(-25204) },
+            occlusions:{ _ in [] }))
+    }
+
     func testImageUsesInnerFrameAndExcludesCaption() throws {
         let rows = fixture()
         let result = ImageRegionBuilder.build(rows:rows,selection:CGRect(x:0,y:0,width:400,height:400),

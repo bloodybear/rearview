@@ -154,8 +154,9 @@ package func timedAXParameter(_ element: AXUIElement, _ name: CFString, _ argume
     output.pointee=result.1; return result.0
     }
 }
-package func timedAXMultiple(_ element: AXUIElement, _ names: CFArray, _ options: AXCopyMultipleAttributeOptions, _ output: UnsafeMutablePointer<CFArray?>) -> AXError {
-    return AXCoordinateTracking.read(element,name:"multiple:\(options.rawValue)",argument:names) {
+package func timedAXMultiple(_ element: AXUIElement, _ names: CFArray, _ options: AXCopyMultipleAttributeOptions, _ output: UnsafeMutablePointer<CFArray?>,
+                             tracksGeometry: Bool = true) -> AXError {
+    return AXCoordinateTracking.read(element,name:"multiple:\(options.rawValue)",argument:names,tracksGeometry:tracksGeometry) {
     guard let cache=AXPartialReads.current else { return nativeAXMultiple(element,names,options,output) }
     let result=cache.read(element,name:"multiple:\(options.rawValue)",argument:names) {
         var value:CFArray?; let error=nativeAXMultiple(element,names,options,&value); return (error,value)

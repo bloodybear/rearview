@@ -18,7 +18,7 @@ package final class Queries {
  init(_ investigator:RangeInvestigator){self.investigator=investigator}
  func get(_ e:AXUIElement,_ k:String,_ input:CFTypeRef?=nil)->CFTypeRef? {
  guard !investigator.cancellation.isCancelled, Date()<investigator.deadline,investigator.calls<investigator.maxCalls else{investigator.limitReached=true;return nil}
- recordAXQuery();investigator.calls+=1;var value:CFTypeRef?
+ investigator.calls+=1;var value:CFTypeRef?
  let err=input.map{timedAXParameter(e,k as CFString,$0,&value)} ?? timedAXAttribute(e,k as CFString,&value)
  recordAXResult(k,err)
  return err == .success ? value:nil
@@ -35,7 +35,7 @@ package final class Queries {
  blocked=investigator.cancellation.isCancelled ? "cancelled" : Date()>=investigator.deadline ? "deadline" : "query_limit"
  lastError=nil
  } else {
- blocked=nil;recordAXQuery();investigator.calls+=1
+ blocked=nil;investigator.calls+=1
  lastError=timedAXParameter(e,"AXBoundsForTextMarkerRange" as CFString,r,&value)
  recordAXResult("AXBoundsForTextMarkerRange",lastError!)
  }

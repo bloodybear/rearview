@@ -44,7 +44,10 @@ package final class ControlTextResolver: AXTextAccess {
         guard data["AXRole"] as? String == "AXStaticText" else { return nil }
         // Marker anchors can be inlineTextBox wrappers. Their StaticText parent
         // provides the full native string across its visual lines.
-        if !internalOwnership, let parent = asElement(data["AXParent"] as CFTypeRef?) {
+        // A direct match is the control we just queried, not another text
+        // wrapper. Ownership is still verified below with the same AX handle.
+        if !internalOwnership, let parent = asElement(data["AXParent"] as CFTypeRef?),
+           !CFEqual(parent, owner) {
             let parentData = observation(parent)
             if parentData["AXRole"] as? String == "AXStaticText" {
                 element = parent

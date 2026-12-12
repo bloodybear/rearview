@@ -66,10 +66,21 @@ package struct PopupOcclusion {
         // publish a guessed rectangle for these candidates.
         var contentBranches=Set<Int>(), knownBranches=Set<Int>()
         let acceptedIDs=Set(accepted.map(\.id))
+        // Parents normally precede children. Remember even a nil result
+        // (outside every overlay) and still handle unordered report rows.
+        var branches: [Int: Int?] = [:]
         for row in rows {
             guard let id=row["id"] as? Int else { continue }
-            let ancestors=chain(id)
-            guard let branch=ancestors.first(where:{ parentIndex[$0].map { overlays.contains($0) } ?? false }) else { continue }
+            let branch: Int?
+            if let parent = parentIndex[id] {
+                if overlays.contains(parent) { branch = id }
+                else if let cached = branches[parent] { branch = cached }
+                else { branch = chain(parent).first { parentIndex[$0].map(overlays.contains) == true } }
+            } else {
+                branch = nil
+            }
+            branches.updateValue(branch, forKey: id)
+            guard let branch else { continue }
             if let f=frame(row),f.width>1 { contentBranches.insert(branch) }
             let classes=row["domClasses"] as? [String] ?? []
             if acceptedIDs.contains(id) || classes.contains("notion-text-action-menu") || classes.contains("notion-peek-renderer") { knownBranches.insert(branch) }
@@ -83,6 +94,7 @@ package struct PopupOcclusion {
                       "panelFrame":rect($0.box), "rule":sidebarIDs.contains($0.id) ? "collapsed-semantic-host-v1" : "semantic-dialog-in-overlay-v1"] } + unresolved
     }
     func masks(for node:Int)->[CGRect] {
+        guard !panels.isEmpty else { return [] }
         var chain=Set<Int>(),cursor:Int?=node
         while let id=cursor,chain.insert(id).inserted { cursor=parents[id] }
         guard chain.isDisjoint(with:overlayIDs) else { return [] }

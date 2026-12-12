@@ -20,13 +20,22 @@ package enum AXBranchPruning {
         "notion-overlay-container", "notion-default-overlay-container", "notion-text-action-menu",
         "notion-timeline-view", "sticky-portal-target", "notion-table-view-header-row",
     ]
-    private static let blockClasses: Set<String> = [
+    // These semantic boundaries need a separate AXChildren read so the
+    // partial store can validate their children. Every one is also prunable.
+    static let reusableBlockClasses: Set<String> = [
         "notion-text-block", "notion-header-block", "notion-sub_header-block", "notion-sub_sub_header-block",
-        "notion-bulleted_list-block", "notion-numbered_list-block", "notion-to_do-block", "notion-toggle-block",
-        "notion-callout-block", "notion-code-block", "notion-tab-block",
-        "notion-column_list-block", "notion-column-block", "notion-table-block", "notion-table-tbody-selectable",
-        "notion-collection-item", "notion-table-view-cell",
+        "notion-bulleted_list-block", "notion-numbered_list-block", "notion-to_do-block",
+        "notion-callout-block", "notion-code-block", "notion-table-view-cell",
     ]
+    private static let blockClasses = reusableBlockClasses.union([
+        "notion-toggle-block", "notion-tab-block",
+        "notion-column_list-block", "notion-column-block", "notion-table-block", "notion-table-tbody-selectable",
+        "notion-collection-item",
+    ])
+
+    static func isBlock(_ classes: [String]) -> Bool {
+        classes.contains(where: blockClasses.contains)
+    }
 
     static func shouldSkipChildren(role: String, classes: [String], frame: CGRect?,
                                    captureViewport: CGRect, scope: Scope) -> Bool {
@@ -35,7 +44,7 @@ package enum AXBranchPruning {
         if case .preserve = scope { return false }
 
         let viewport: CGRect
-        if classes.contains(where: blockClasses.contains) {
+        if isBlock(classes) {
             viewport = captureViewport
         } else if case let .simpleTable(table) = scope, role == "AXRow" || role == "AXCell" {
             viewport = captureViewport.intersection(table)

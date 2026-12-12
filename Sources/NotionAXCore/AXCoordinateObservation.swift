@@ -31,10 +31,10 @@ package final class AXCoordinateTracking {
     let request: String
     var last: AXCoordinateObservation?
     init(request: UUID) { self.request=request.uuidString }
-    static func read<T>(_ element: AXUIElement, name: String, argument: CFTypeRef?, _ body: () -> T) -> T {
+    static func read<T>(_ element: AXUIElement, name: String, argument: CFTypeRef?, tracksGeometry: Bool = true, _ body: () -> T) -> T {
         guard let tracker=current else { return body() }
         let geometry=["AXPosition","AXFrame","AXBoundsForRange","AXBoundsForTextMarkerRange"].contains(name) || name.hasPrefix("multiple:")
-        guard geometry else { tracker.last=nil; return body() }
+        guard tracksGeometry && geometry else { tracker.last=nil; return body() }
         let started=DispatchTime.now().uptimeNanoseconds
         let result=body()
         let key=AXPartialReadStore.Key(element:.init(value:element),name:name,argument:argument.map { .init(value:$0) })
