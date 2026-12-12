@@ -126,6 +126,31 @@ final class ChangeDetector {
         candidateDeadline = nil
     }
 
+    // Converting a large sRGB capture to gray before shrinking it can make
+    // Core Graphics transform millions of pixels on the capture path. Scale
+    // in the capture format first, then color-convert just 32 × 24 samples.
+    private func luminanceGrid(_ image: CGImage) -> [UInt8]? {
+        let bounds = CGRect(x: 0, y: 0, width: columns, height: rows)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let thumbnail = CGContext(data: nil, width: columns, height: rows, bitsPerComponent: 8,
+                  bytesPerRow: columns * 4, space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        thumbnail.interpolationQuality = .low
+        thumbnail.setBlendMode(.copy)
+        thumbnail.draw(image, in: bounds)
+        guard let small = thumbnail.makeImage() else { return nil }
+        var pixels = [UInt8](repeating: 0, count: columns * rows)
+        let rendered = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: columns, height: rows,
+                bitsPerComponent: 8, bytesPerRow: columns, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.draw(small, in: bounds)
+            return true
+        }
+        return rendered ? pixels : nil
+    }
+
     func analyze(_ image: CGImage, scale: Double = 1,
                  now: UInt64 = DispatchTime.now().uptimeNanoseconds,
                  observation: (([UInt8], [UInt8]?) -> Void)? = nil) -> FrameChange {
@@ -147,12 +172,7 @@ final class ChangeDetector {
                                    reason: returned ? "caret_return" : "identical")
             }
         }
-        var pixels = [UInt8](repeating: 0, count: columns * rows)
-        guard let context = CGContext(
-            data: &pixels, width: columns, height: rows, bitsPerComponent: 8,
-            bytesPerRow: columns, space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
+        guard let pixels = luminanceGrid(image) else {
             reset()
             return FrameChange(
                 regionOfInterest: nil, changedRatio: 1, fingerprint: 0,
@@ -160,8 +180,6 @@ final class ChangeDetector {
                 reason: "grid_unavailable"
             )
         }
-        context.interpolationQuality = .low
-        context.draw(image, in: CGRect(x: 0, y: 0, width: columns, height: rows))
         observation?(pixels, previous)
         var hash: UInt64 = 1469598103934665603
         for value in pixels { hash = (hash ^ UInt64(value)) &* 1099511628211 }

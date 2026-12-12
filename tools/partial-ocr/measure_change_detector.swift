@@ -12,7 +12,7 @@ import ImageIO
         let image: CGImage
         let scale: Double
     }
-    // A and B both use production grid luminance sampling and the same threshold.
+    // A and B both use the original grid luminance sampling and the same threshold.
     // Any sub-sample over the threshold activates its parent cell.
     final class Probe {
         let n: Int
@@ -127,6 +127,20 @@ import ImageIO
         }
         guard !samples.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         print("Trace frames", samples.count)
+        var differences = 0, largest = 0, overThreshold = 0
+        for sample in samples {
+            let original = Probe(1)
+            _ = original.change(sample)
+            _ = ChangeDetector().analyze(sample.image) { current, _ in
+                for (a, b) in zip(current, original.reference!) where a != b {
+                    let difference = abs(Int(a) - Int(b))
+                    differences += 1
+                    largest = max(largest, difference)
+                    if difference >= 18 { overThreshold += 1 }
+                }
+            }
+        }
+        print("Original vs resized-first luminance: different", differences, "max", largest, ">=18", overThreshold)
         measure(samples, repeatCount: 4)
     }
     static func main() throws {

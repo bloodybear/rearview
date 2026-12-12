@@ -18,6 +18,29 @@ final class ChangeDetectorTests: XCTestCase {
         return context.makeImage()!
     }
 
+    func testGridRetainsScrollDirectionAndSceneChangesAfterColorConversion() {
+        func shifted(_ shift: Int) -> CGImage {
+            let c = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 640 * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+            for row in 0..<24 {
+                for col in 0..<32 {
+                    let n = ((row * 73 + col * 37 + row * col * 31) % 256)
+                    let v = CGFloat(n) / 255
+                    c.setFillColor(red: v, green: v * 0.7, blue: v * 0.4, alpha: 1)
+                    c.fill(CGRect(x: 20 * col, y: 20 * (23 - row - shift), width: 20, height: 20))
+                }
+            }
+            return c.makeImage()!
+        }
+        let detector = ChangeDetector()
+        _ = detector.analyze(shifted(0))
+        let moved = detector.analyze(shifted(2))
+        XCTAssertEqual(moved.motion.kind, .scroll)
+        XCTAssertEqual(moved.motion.shift, FrameShift(x: 0, y: 2))
+        XCTAssertEqual(detector.analyze(Self.image(size: CGSize(width: 640, height: 480))).motion.kind, .sceneChange)
+    }
+
     func testBlinkDoesNotCauseMotionEvenOnAGridSample() {
         let detector = ChangeDetector()
         let clear = Self.image()
