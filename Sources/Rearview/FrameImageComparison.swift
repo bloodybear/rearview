@@ -154,20 +154,19 @@ extension FrameComparisonWorker {
     func planRegions(_ sampled: [CGRect]?, capture: CGImage, referenceID: UInt64?,
                      reference: RecognitionReference?, damage: CaptureDamage?) -> [CGRect]? {
         guard var regions = sampled, let referenceID else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: capture.width, height: capture.height)
+        guard !regions.contains(where: { $0.contains(bounds) }) else { return regions }
         let exact: [CGRect]
         if let damage, damage.referenceID == referenceID {
             exact = damage.boxes
-        } else if regions.isEmpty {
-            // Several inputs may have been coalesced. A zero coarse difference
-            // can mean either a reversal or an edit between all the samples.
+        } else {
+            // A queued edit can predate the latest detector pair. Even a
+            // nonempty sample can miss a second edit elsewhere on the page.
             guard let reference, reference.id == referenceID,
                   let before = FramePixels(reference.image), let after = FramePixels(capture),
                   before.compatible(after) else { return nil }
             exact = before.difference(to: after).boxes
-        } else {
-            return regions
         }
-        let bounds = CGRect(x: 0, y: 0, width: capture.width, height: capture.height)
         for box in exact where !regions.contains(where: { $0.contains(box) }) {
             // Give an appended glyph enough context to invalidate the old line.
             let padded = box.insetBy(dx: -16, dy: -16).intersection(bounds)

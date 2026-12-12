@@ -2,6 +2,28 @@ import XCTest
 @testable import Rearview
 
 final class OCRImageComparisonTests: XCTestCase {
+    func testQueuedChangesCoverEarlierTinyEditOutsideNewSample() async throws {
+        let worker = FrameComparisonWorker()
+        let source = ChangeDetectorTests.image()
+        let earlier = CGRect(x: 10, y: 270, width: 1, height: 1)
+        let later = CGRect(x: 250, y: 20, width: 90, height: 40)
+        let capture = ChangeDetectorTests.image(earlier, edit: later)
+        let reference = RecognitionReference(id: 1, image: source)
+        let sampled = CGRect(x: 230, y: 220, width: 130, height: 80)
+        for damage: CaptureDamage? in [nil, .init(referenceID: 2, boxes: [sampled])] {
+            let result = await worker.planRegions([sampled], capture: capture, referenceID: 1,
+                                                  reference: reference, damage: damage)
+            let regions = try XCTUnwrap(result)
+            XCTAssertTrue(regions.contains { $0.contains(CGPoint(x: 10, y: 29)) })
+            XCTAssertTrue(regions.contains { $0.contains(sampled) })
+            XCTAssertFalse(regions.contains { $0.contains(CGPoint(x: 100, y: 150)) })
+        }
+        let reversal = await worker.planRegions([], capture: source, referenceID: 1, reference: reference, damage: nil)
+        XCTAssertEqual(reversal, [])
+        let unavailable = await worker.planRegions([sampled], capture: capture, referenceID: 2, reference: reference, damage: nil)
+        XCTAssertNil(unavailable, "The old reference must not justify a partial update")
+    }
+
     func testRenderedPixelsKeepCaptureTopLeftOriginAndOddDimensions() throws {
         let width = 65, height = 97
         var pixels = [UInt8](repeating: 255, count: width * height)
