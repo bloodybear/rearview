@@ -12,7 +12,11 @@ parser.add_argument("--app", type=Path, help="Signed development app bundle")
 parser.add_argument("--style", choices=["atomic","progressive"], default="atomic")
 parser.add_argument("--short", action="store_true", help="Use six inputs to fit the event history")
 parser.add_argument("--light", action="store_true", help="Measure without frame-by-frame trace assets")
+parser.add_argument("--ax-interval-ms", type=int, default=250,
+                    help="Full AX interval for this measurement process (100–2000 ms)")
 args = parser.parse_args()
+if not 100 <= args.ax_interval_ms <= 2000:
+    parser.error("--ax-interval-ms must be between 100 and 2000")
 repo = Path(__file__).resolve().parents[2]
 data = json.loads(args.replay.read_text())
 if data["status"] not in ("verified","complete","partial") or not data.get("documentUnchanged"):
@@ -29,7 +33,7 @@ cmd = ["open","-n","-g","-W","-a",str(args.app.resolve() if args.app else repo /
        "--ax-measure-live-draw","--export-diagnostics",
        "--command-status-file",str(out / "status"),"--ax-coordinate-correction","yomi",
        "-ax.partialUpdates.enabled","YES","-ax.scrollUpdates.enabled","YES",
-       "-axRefreshIntervalMilliseconds","250","-ax.partialMinimumIntervalMilliseconds","50",
+       "-axRefreshIntervalMilliseconds",str(args.ax_interval_ms),"-ax.partialMinimumIntervalMilliseconds","50",
        "-axSettleMilliseconds","200","-translationDisplayMode","overlay"]
 cmd.extend(["-mirrorUpdateStyle",args.style])
 if not args.light:

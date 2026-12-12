@@ -68,6 +68,26 @@ class LightMetricsTests(unittest.TestCase):
         self.assertEqual(result["lastInputChangeDrawOffsetMS"], -400)
         self.assertIsNone(result["firstPostInputMS"])
 
+    def test_still_settle_has_a_draw_but_no_capture_latency(self):
+        def settle(frame, time):
+            return [
+                dict(name="ax.settle.started", uptime=time, fields=dict(frameID=frame)),
+                dict(name="ax.requested", uptime=time + .01, frame=frame, fields=dict(processingFrameID=frame)),
+                dict(draw(frame, time + .10), frame=frame), dict(draw(frame, time + .12), frame=frame),
+            ]
+        events = [capture("start", .9), *settle("one", 1.2), *settle("two", 2.1)]
+        result = draw_metrics(events, 1, 2)
+        self.assertTrue(result["completeWindow"])
+        self.assertEqual(result["untimedSettleCount"], 1)
+        self.assertEqual(result["visibleFPS"], 1)
+        self.assertEqual(result["drawCount"], 0)
+        self.assertIsNone(result["firstP95MS"])
+        self.assertIsNone(result["firstPostInputMS"])
+        self.assertEqual(result["firstSettledDrawMS"], 200)
+        # A draw from a different task still needs its own capture record.
+        events[3]["frame"] = "unrelated"
+        self.assertFalse(draw_metrics(events, 1, 2)["completeWindow"])
+
     def test_incomplete_or_unchanged_window_does_not_claim_a_response(self):
         events = [capture("x", 0.9), change("x", 0.95), draw("x", 1.1), capture("y", 2.1)]
         self.assertIsNone(draw_metrics(events, 1, 2)["lastInputChangeToDrawMS"])
@@ -75,3 +95,15 @@ class LightMetricsTests(unittest.TestCase):
             result = draw_metrics(sequence, 1, 2)
             self.assertFalse(result["completeWindow"])
             self.assertIsNone(result["lastInputChangeDrawOffsetMS"])
+
+    def test_gap_within_input_invalidates_the_window(self):
+        events = [dict(event, sequence=index) for index, event in enumerate([
+            capture("a", 0.9), capture("b", 1.1), change("b", 1.2),
+            draw("b", 1.4), capture("c", 2.1),
+        ])]
+        result = draw_metrics(events, 1, 2)
+        self.assertTrue(result["completeWindow"])
+        self.assertEqual(result["changeCount"], 1)
+        self.assertEqual(result["visibleMaxGapMS"], 600)
+        del events[3]
+        self.assertFalse(draw_metrics(events, 1, 2)["completeWindow"])
