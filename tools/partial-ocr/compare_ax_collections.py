@@ -37,23 +37,28 @@ def summarize(folders, reference):
         if not rows:
             raise ValueError(f"Empty collection run in {folder}")
         for row in rows:
-            control = folder / f"{row['index']}-control"
-            meta = load(control / "metadata.json")
-            observed = content(control, meta)
-            for key in reference:
-                if observed[key] != reference[key]:
-                    issues[key] += 1
+            # The app's equality check uses its own rendering signature. For
+            # fixed views, compare raw observations on every pass as well.
+            for phase in ("baseline", "partial", "control"):
+                snapshot = folder / f"{row['index']}-{phase}"
+                meta = load(snapshot / "metadata.json")
+                observed = content(snapshot, meta)
+                for key in reference:
+                    if observed[key] != reference[key]:
+                        issues[f"{phase}.{key}"] += 1
+                if meta["totalAXCalls"] != meta["partialCollection"]["nativeReads"]:
+                    issues[f"{phase}.inconsistentCallCount"] += 1
+                if phase == "control":
+                    full_calls = meta["totalAXCalls"]
             if not row["equal"]:
                 issues["partialDiffersFromControl"] += 1
             if any(row[key] != "complete" for key in ("baselineStatus", "partialStatus", "controlStatus")):
                 issues["incomplete"] += 1
-            if meta["totalAXCalls"] != meta["partialCollection"]["nativeReads"]:
-                issues["inconsistentCallCount"] += 1
             strategies[row["partialCollection"]["strategy"]] += 1
             measurements.append({
                 "fullMS": row["fullSeconds"] * 1000, "partialMS": row["partialSeconds"] * 1000,
                 "fullCPUms": row["fullCPU"], "partialCPUms": row["partialCPU"],
-                "fullCalls": meta["totalAXCalls"], "partialCalls": row["partialCollection"]["nativeReads"],
+                "fullCalls": full_calls, "partialCalls": row["partialCollection"]["nativeReads"],
             })
     return {
         "samples": len(measurements),
