@@ -169,9 +169,13 @@ extension AXRenderArtwork {
             }
         }
         let seconds=CFAbsoluteTimeGetCurrent()-started
+        let retainedLines = old.previewLines.filter { visible.contains($0.itemID) }.flatMap { line in
+            allowed.compactMap { line.clipped(to: $0) }
+        }
         return AXRenderArtwork(background:bg,text:fg,debug:dbg,
             items:old.items.filter { visible.contains($0.id) }+items,fragments:fragments+self.fragments,
             clipRects:clipped(old.clipRects)+clipRects,diagnostics:diagnostics,elapsed:elapsed+seconds,
-            selectionClipRects:clipped(old.selectionClipRects)+selectionClipRects,itemNodes:itemNodes,bodyReuseSeconds:seconds,fullTextHover:hover)
+            selectionClipRects:clipped(old.selectionClipRects)+selectionClipRects,itemNodes:itemNodes,bodyReuseSeconds:seconds,fullTextHover:hover,
+            previewLines:retainedLines + previewLines)
     }
 }

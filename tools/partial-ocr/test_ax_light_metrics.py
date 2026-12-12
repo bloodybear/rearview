@@ -44,6 +44,35 @@ class LightMetricsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pool([a, invalid])
 
+    def test_visible_preview_counts_once_excludes_empty_and_hidden_draws(self):
+        def preview(frame, t, count=2, moved=1):
+            return dict(name="ax.preview.drawn", uptime=t,
+                        fields=dict(frameID=frame, painted=str(count), moved=str(moved)))
+        events = [capture("old", .8), capture("a", 1.02), change("a", 1.03),
+                  preview("a", 1.05), preview("a", 1.07), draw("a", 1.08),
+                  capture("b", 1.35), change("b", 1.37), preview("b", 1.38, 0, 0),
+                  draw("b", 1.4, visible="false"), draw("b", 1.61), draw("b", 2.1)]
+        result = draw_metrics(events, 1, 2)
+        self.assertEqual(result["drawCount"], 2)
+        self.assertEqual(result["previewCaptures"], 1)
+        self.assertEqual(result["movedCaptures"], 1)
+        self.assertEqual(result["unpaintedCaptures"], 1)
+        self.assertEqual(result["changeWithin200MS"], 1)
+        self.assertEqual(result["changeP95MS"], 260)
+        self.assertEqual(result["gapsOver200MS"], 2)
+
+    def test_still_preview_and_its_finished_ax_task_share_one_untimed_draw(self):
+        events = [capture("old", .9), capture("a", 1.1), change("a", 1.11), draw("a", 1.15),
+                  dict(name="ax.settle.started", fields={"frameID": "s"}, uptime=1.4),
+                  dict(name="ax.preview.drawn", fields={"frameID": "s", "painted": "4"}, uptime=1.41),
+                  dict(name="ax.requested", fields={"processingFrameID": "s"}, frame="j", uptime=1.42),
+                  dict(draw("s", 1.6), frame="j"), draw("a", 2.02)]
+        result = draw_metrics(events, 1, 2)
+        self.assertTrue(result["completeWindow"])
+        self.assertEqual(result["drawCount"], 1)
+        self.assertEqual(result["untimedSettleCount"], 1)
+        self.assertEqual(result["visibleFPS"], 2)
+
     def test_changes_can_share_a_later_draw_without_inflating_fps(self):
         events = [
             capture("old", .9), capture("a", 1.1), change("a", 1.11),

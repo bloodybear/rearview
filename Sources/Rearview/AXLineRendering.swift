@@ -41,6 +41,7 @@ struct AXRenderArtwork: @unchecked Sendable {
     var itemNodes: [UUID:Int] = [:]
     var bodyReuseSeconds: Double = 0
     var fullTextHover: [AXFullTextHover] = []
+    var previewLines: [AXPreviewLine] = []
 }
 
 // CoreText lines and drawing closures are immutable after preparation. The
@@ -110,13 +111,15 @@ enum AXLineRendering {
             }
         } onCancel: { cancellation.cancel() }
     }
-    static func build(_ value: SessionCoordinator.AXTranslatedFrame, isCancelled: () -> Bool = { false }) -> AXRenderArtwork {
-        compose([prepare(value, isCancelled: isCancelled)],
+    static func build(_ value: SessionCoordinator.AXTranslatedFrame, trackPreview: Bool = false,
+                      isCancelled: () -> Bool = { false }) -> AXRenderArtwork {
+        compose([prepare(value, trackPreview: trackPreview, isCancelled: isCancelled)],
                 image: value.frame.image)
     }
 
     private static func prepare(_ value: SessionCoordinator.AXTranslatedFrame,
                                 paragraphs: [AXParagraph]? = nil, context suppliedContext: AXRenderContext? = nil,
+                                trackPreview: Bool = false,
                                 isCancelled: () -> Bool = { false }) -> AXPreparedArtwork {
         let start = CFAbsoluteTimeGetCurrent()
         let token = PerformanceProfiler.shared.begin(.axParagraphPreparation,frameID:value.frame.frameID,itemCount:paragraphs?.count ?? value.frame.renderSnapshot.paragraphUnits.count)
@@ -125,6 +128,7 @@ enum AXLineRendering {
         var backgroundCommands: [(CGContext) -> Void] = []
         var textCommands: [(CGContext) -> Void] = []
         var selectionClips: [CGRect] = []
+        var previewLines: [AXPreviewLine] = []
         var clipRects: [CGRect] = []
         var diagnostics: [AXRenderDiagnostic] = [], items: [MirrorItem] = [], fragments: [NativeMirrorRenderedFragment] = []
         let context = suppliedContext ?? AXRenderContext(value.frame)
@@ -178,6 +182,7 @@ enum AXLineRendering {
             }
             if isCancelled() { break }
             let entry = value.entries.first { $0.node == paragraph.node }
+            if trackPreview && entry == nil { continue }
             let sourceText = paragraph.translationSourceText ?? ""
             let clips = displayRegions.map(pixel).map { $0.intersection(bounds) }.filter { !$0.isNull && !$0.isEmpty }
             func excluded(_ reason: String, segment: Int? = nil, detail: String? = nil) {
@@ -418,6 +423,14 @@ enum AXLineRendering {
                     if isCancelled() { break }
                     let allowed = clips.map { $0.intersection(rect) }.filter { !$0.isNull && !$0.isEmpty }
                     clipRects += allowed
+                    // Preserve the exact paint clips, including math gaps, cell boundaries
+                    // and occlusion. A paragraph's bounding box cannot describe them.
+                    if trackPreview {
+                        for clip in allowed {
+                            previewLines.append(AXPreviewLine(itemID: itemID, clip: clip,
+                                source: part.source, offset: part.offset, line: index))
+                        }
+                    }
                     hoverBoxes += allowed
                     let area = allowed.reduce(CGFloat(0)) { $0+$1.width*$1.height }
                     clipped = clipped || area+0.01 < rect.width*rect.height
@@ -556,7 +569,7 @@ enum AXLineRendering {
                 }
             }
         }
-        let artworkMetadata = AXRenderArtwork(background:nil,text:nil,debug:nil,items:items,fragments:fragments,clipRects:clipRects,diagnostics:diagnostics,elapsed:CFAbsoluteTimeGetCurrent()-start,selectionClipRects:selectionClips,itemNodes:itemNodes,fullTextHover:hover)
+        let artworkMetadata = AXRenderArtwork(background:nil,text:nil,debug:nil,items:items,fragments:fragments,clipRects:clipRects,diagnostics:diagnostics,elapsed:CFAbsoluteTimeGetCurrent()-start,selectionClipRects:selectionClips,itemNodes:itemNodes,fullTextHover:hover,previewLines:previewLines)
         return AXPreparedArtwork(background: backgroundCommands, text: textCommands, metadata: artworkMetadata)
     }
 
@@ -603,14 +616,19 @@ enum AXLineRendering {
             elapsed:prepared.reduce(0) { $0 + $1.metadata.elapsed } + CFAbsoluteTimeGetCurrent()-started,
             selectionClipRects:prepared.flatMap { $0.metadata.selectionClipRects },
             itemNodes:prepared.reduce(into:[:]) { $0.merge($1.metadata.itemNodes) { first,_ in first } },
-            fullTextHover:prepared.flatMap { $0.metadata.fullTextHover })
+            fullTextHover:prepared.flatMap { $0.metadata.fullTextHover },
+            previewLines:prepared.flatMap { $0.metadata.previewLines })
     }
 
     /// One captured frame owns this state. No coordinates, colors, or layouts
     /// survive into the next capture. All storage is confined to the layout queue.
     final class Session: @unchecked Sendable {
         private let diagnostic: DiagnosticFrameContext?
-        init(diagnostic:DiagnosticFrameContext? = nil) { self.diagnostic = diagnostic }
+        private let trackPreview: Bool
+        init(diagnostic:DiagnosticFrameContext? = nil, trackPreview: Bool = false) {
+            self.diagnostic = diagnostic
+            self.trackPreview = trackPreview
+        }
         private final class Timing: @unchecked Sendable {
             let queued = DispatchTime.now().uptimeNanoseconds
             var entered:UInt64 = 0, ended:UInt64 = 0
@@ -634,26 +652,34 @@ enum AXLineRendering {
             paragraphs = Dictionary(uniqueKeysWithValues:frame.renderSnapshot.paragraphUnits.map { ($0.node,$0) })
         }
 
-        func prepare(_ value: SessionCoordinator.AXTranslatedFrame, node: Int) async {
+        @discardableResult
+        func prepare(_ value: SessionCoordinator.AXTranslatedFrame, node: Int) async -> Bool {
             let timing = Timing()
             let cancellation = AXLayoutCancellation()
-            await withTaskCancellationHandler {
+            let painted: Bool = await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     queue.async {
+                        var painted = false
                         timing.entered = DispatchTime.now().uptimeNanoseconds
                         if !cancellation.cancelled {
                             self.selectFrame(value.frame)
-                            guard let paragraph = self.paragraphs[node] else { timing.ended = DispatchTime.now().uptimeNanoseconds; continuation.resume(); return }
-                            let result = AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,
+                            guard let paragraph = self.paragraphs[node] else {
+                                timing.ended = DispatchTime.now().uptimeNanoseconds
+                                continuation.resume(returning: false)
+                                return
+                            }
+                            let result = AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,trackPreview:self.trackPreview,
                                 isCancelled:{ cancellation.cancelled })
                             if !cancellation.cancelled { self.prepared[node] = result; self.preparedCount += 1 }
+                            painted = !result.metadata.clipRects.isEmpty
                         }
                         timing.ended = DispatchTime.now().uptimeNanoseconds
-                        continuation.resume()
+                        continuation.resume(returning: painted)
                     }
                 }
             } onCancel: { cancellation.cancel() }
             await report(timing,stage:"render.paragraph")
+            return painted
         }
 
         func render(_ value: SessionCoordinator.AXTranslatedFrame) async -> AXRenderArtwork {
@@ -667,7 +693,7 @@ enum AXLineRendering {
                         let visible = Set(value.entries.map(\.node))
                         let parts = value.frame.renderSnapshot.paragraphUnits.map { paragraph in
                             if visible.contains(paragraph.node), let cached = self.prepared[paragraph.node] { return cached }
-                            return AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,isCancelled:{ cancellation.cancelled })
+                            return AXLineRendering.prepare(value,paragraphs:[paragraph],context:self.context,trackPreview:self.trackPreview,isCancelled:{ cancellation.cancelled })
                         }
                         let artwork = compose(parts,image:value.frame.image)
                         let final = artwork.adding(value.retainedBody,size:CGSize(width:value.frame.image.width,height:value.frame.image.height))

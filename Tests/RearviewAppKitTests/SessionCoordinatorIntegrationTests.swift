@@ -87,8 +87,9 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
         stillImage.map { ($0, 100, DispatchTime.now().uptimeNanoseconds, 2) }
     }
 
-    func emit(_ image: CGImage, frameID: UInt64, receivedAt: UInt64 = DispatchTime.now().uptimeNanoseconds) {
-        onFrame?(image, frameID, receivedAt, 2)
+    func emit(_ image: CGImage, frameID: UInt64, receivedAt: UInt64 = DispatchTime.now().uptimeNanoseconds,
+              scale: Double = 2) {
+        onFrame?(image, frameID, receivedAt, scale)
     }
 }
 
@@ -191,6 +192,19 @@ private actor TestAXProvider: SessionAXProvider {
         return try AXExtractionSnapshot(nodes:[],selected:[],paragraphs:[],metadata:["status":"partial","reason":"injected_limit"])
     }
     func diagnosticSnapshot() async -> AXCollectionDiagnostics? { .init(fields:["requestID":requestID?.uuidString ?? "unknown","stage":"injected-collection","accessibilityTrusted":"true"],queryResults:["AXChildren:-25204":1],lineFailures:lineFailures) }
+    func endSession() async {}
+}
+
+private actor PreviewAXProvider: SessionAXProvider {
+    private var step = 0
+    let after: [Int]
+    let dy: Int
+    init(dy: Int, after: [Int]) { self.dy = dy; self.after = after }
+    func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot {
+        defer { step += 1 }
+        return try PreviewTestPage.snapshot(dy: step == 0 ? 0 : dy, selection: request.selectionRegion,
+                                            rows: step == 0 ? [0, 1, 2, 3] : after)
+    }
     func endSession() async {}
 }
 
@@ -1120,7 +1134,9 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             if style == .atomic {
                 XCTAssertTrue(output.frames.isEmpty, "Atomic AX must not flash the source while translation is pending")
             } else {
-                XCTAssertTrue(output.frames.contains { $0.axArtwork == nil })
+                XCTAssertFalse(output.frames.isEmpty)
+                XCTAssertTrue(output.frames.allSatisfy { $0.axPaintCount > 0 },
+                              "Progressive AX must wait for visible paint, including when an image finishes without text")
             }
             await gate.release()
             await fulfillment(of:[finished],timeout:2)
@@ -1130,6 +1146,109 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 XCTAssertFalse(output.frames.isEmpty)
                 XCTAssertTrue(output.frames.allSatisfy { $0.axArtwork != nil })
             }
+        }
+    }
+
+    func testAXProgressiveContinuesDrawingWhileTranslatingThenSettlesOnLatestCapture() async throws {
+        try await verifyPreview(insteadOfScroll: false)
+    }
+
+    func testAXProgressiveScaleChangeForcesRecollectionEvenForIdenticalPixels() async throws {
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let broker = TestTranslationProvider(translations: ["日本語": "번역"])
+        let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+            ocr: TestOCRProvider(batch: makeBatch(lines: [])), ax: TestAXProvider(snapshot: try renderableAXFixture()),
+            outputSink: output, createsOutputWindow: false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen, selection) = try makeScreenAndSelection()
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .progressive,
+            captureTarget: .application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier, bundleIdentifier: "notion.id",
+                name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
+        coordinator.setRefreshMode(.automatic)
+        coordinator.setPaused(false)
+        let source = PreviewTestPage.image()
+        capture.emit(source, frameID: 1)
+        try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 1 }
+        capture.emit(source, frameID: 2, scale: 1)
+        try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 2 }
+        XCTAssertTrue(output.frames.filter { $0.frameID == 2 }.allSatisfy { ($0.axPreview?.carried ?? 0) == 0 })
+        XCTAssertNil(output.frames.last?.axPreview)
+    }
+
+    func testAXProgressiveReleasesOldWorkOnSparsePageReplacement() async throws {
+        try await verifyPreview(insteadOfScroll: true)
+    }
+
+    private func verifyPreview(insteadOfScroll replace: Bool) async throws {
+        typealias Page = PreviewTestPage
+        let defaults = UserDefaults.standard
+        let keys = [AXPartialPreference.key, AXScrollPreference.key, AXCoordinateCorrection.enabledKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(true, forKey: AXPartialPreference.key)
+        defaults.set(true, forKey: AXScrollPreference.key)
+        defaults.set(false, forKey: AXCoordinateCorrection.enabledKey)
+        let gate = TestGate(), capture = TestCaptureProvider(), output = TestOutputSink()
+        let broker = TestTranslationProvider(translations: Dictionary(uniqueKeysWithValues: zip(Page.sources, Page.translated)),
+                                             gate: gate)
+        broker.gatedSources = ["変更"]
+        let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+            ocr: TestOCRProvider(batch: makeBatch(lines: [])), ax: PreviewAXProvider(dy: 24, after: replace ? [] : [0, 1, 2, 3]),
+            outputSink: output, createsOutputWindow: false)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen, selection) = try makeScreenAndSelection()
+        await coordinator.setTextExtractionMode(.ax)
+        try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .progressive,
+            captureTarget: .application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier, bundleIdentifier: "notion.id",
+                name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
+        await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 250,
+                                                         axPartialIntervalMilliseconds: 50, axSettleMilliseconds: 400))
+        coordinator.setRefreshMode(.automatic)
+        coordinator.setPaused(false)
+        var completed: [UInt64] = []
+        coordinator.onAXTranslation = { completed.append($0.frame.frameID) }
+        capture.emit(Page.image(), frameID: 1)
+        try await waitFor { broker.calls.contains("変更") && output.frames.last?.axPaintCount == 3 }
+        XCTAssertTrue(completed.isEmpty, "All ready paragraphs should be painted without waiting for the blocked one")
+        XCTAssertTrue(output.frames.allSatisfy { $0.axPaintCount > 0 })
+        if replace {
+            let blank = Page.image(hide: [0, 1, 2, 3])
+            capture.emit(blank, frameID: 2)
+            // This white-to-white transition does not trip the 45% scene threshold.
+            try await waitFor { completed.contains(2) }
+            XCTAssertEqual(output.frames.last?.frameID, 2)
+            XCTAssertTrue(output.frames.last?.image === blank)
+            XCTAssertTrue(output.frames.last?.translatedItems.isEmpty == true)
+            await gate.release()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertFalse(completed.contains(1))
+            XCTAssertTrue(output.frames.drop(while: { $0.frameID == 1 }).allSatisfy { $0.axPaintCount == 0 })
+        } else {
+            let newest = Page.image(dy: 24)
+            capture.emit(Page.image(dy: 12), frameID: 2)
+            try await waitFor { output.frames.last?.frameID == 2 }
+            XCTAssertEqual(output.frames.last?.axPreview?.moved, 2)
+            capture.emit(newest, frameID: 3)
+            capture.emit(Page.image(), frameID: 1)
+            try await waitFor { output.frames.last?.frameID == 3 }
+            XCTAssertTrue(completed.isEmpty)
+            XCTAssertTrue(output.frames.last?.image === newest)
+            XCTAssertEqual(output.frames.last?.axPreview?.moved, 2)
+            XCTAssertEqual(coordinator.latestAXRenderedFrame?.frameID, 1)
+            await gate.release()
+            try await waitFor { completed.contains(3) }
+            XCTAssertEqual(output.frames.map(\.frameID), output.frames.map(\.frameID).sorted())
+            XCTAssertTrue(output.frames.filter { $0.frameID == 3 }.allSatisfy { $0.image === newest && $0.axPaintCount >= 3 })
+            XCTAssertTrue(output.frames.contains { $0.frameID == 3 && $0.axPreview?.moved == 3 },
+                          "The old job's late translation belongs on the latest capture")
+            XCTAssertEqual(output.frames.last?.axPaintCount, 4)
+            XCTAssertNil(output.frames.last?.axPreview)
+            XCTAssertEqual(coordinator.latestAXTranslation?.frame.frameID, 3)
+            coordinator.setPaused(true)
+            capture.emit(Page.image(), frameID: 4)
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(output.frames.last?.frameID, 3)
         }
     }
 

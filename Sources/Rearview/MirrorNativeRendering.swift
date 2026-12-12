@@ -164,11 +164,14 @@ private final class NativeMirrorRenderer {
         guard compositeImage == nil
             || compositeFingerprint != fingerprint
             || compositeOpacity != backgroundOpacity else { return }
-        compositeImage = compose(
-            source: frame.image,
-            artwork: artwork,
-            backgroundOpacity: backgroundOpacity
-        )
+        if let preview = frame.axPreview, preview.opacity == backgroundOpacity, let image = preview.raster {
+            compositeImage = image
+        } else {
+            compositeImage = compose(
+                source: frame.image, artwork: artwork,
+                backgroundOpacity: backgroundOpacity, preview: frame.axPreview
+            )
+        }
         compositeFingerprint = fingerprint
         compositeOpacity = backgroundOpacity
         compositeBuildCount += 1
@@ -336,13 +339,15 @@ private final class NativeMirrorRenderer {
     }
 
     private func compose(
-        source: CGImage, artwork: NativeMirrorArtwork?, backgroundOpacity: CGFloat
+        source: CGImage, artwork: NativeMirrorArtwork?, backgroundOpacity: CGFloat,
+        preview: AXPreviewComposite? = nil
     ) -> CGImage? {
         guard let context = makeContext(width: source.width, height: source.height) else { return nil }
         let rect = CGRect(x: 0, y: 0, width: source.width, height: source.height)
         context.setBlendMode(.copy)
         context.draw(source, in: rect)
         context.setBlendMode(.normal)
+        preview?.draw(in: context, bounds: rect, opacity: MirrorBackgroundOpacity.clamp(backgroundOpacity))
         guard let artwork else { return context.makeImage() }
         if let backgroundLayer = artwork.backgroundLayer {
             context.saveGState()
@@ -1202,8 +1207,17 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             NSImage(cgImage: imageToDraw, size: imageRect.size).draw(
                 in: imageRect, from: .zero, operation: .copy, fraction: 1
             )
+            if window?.isVisible == true, window?.inLiveResize != true {
+                snapshot.axPreview?.onDraw?()
+            }
         }
-        snapshot.diagnosticContext?.recorder?.mark("display.drawn",id:snapshot.diagnosticContext?.id,["hasComposite":String(imageToDraw != nil),"hasAXTranslationArtwork":String(snapshot.axArtwork?.diagnostics.contains { $0.status == "rendered" } == true),"showsCapturedImage":String(showsCapturedImage),"windowVisible":String(window?.isVisible ?? false),"liveResize":String(window?.inLiveResize ?? false)])
+        snapshot.diagnosticContext?.recorder?.mark("display.drawn", id: snapshot.diagnosticContext?.id, [
+            "hasComposite": String(imageToDraw != nil),
+            "hasAXTranslationArtwork": String(snapshot.axArtwork?.diagnostics.contains { $0.status == "rendered" } == true),
+            "painted": String(snapshot.axPaintCount), "shownCaptureID": String(snapshot.frameID),
+            "showsCapturedImage": String(showsCapturedImage), "windowVisible": String(window?.isVisible ?? false),
+            "liveResize": String(window?.inLiveResize ?? false)
+        ])
         if ocrDebugOverlayEnabled {
             if let debug = snapshot.axArtwork?.debug {
                 NSImage(cgImage:debug,size:imageRect.size).draw(in:imageRect)

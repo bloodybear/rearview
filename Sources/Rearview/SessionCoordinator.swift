@@ -164,6 +164,9 @@ final class SessionCoordinator {
         var changedRegions: [CGRect]? = nil
         var scrollPlan: OCRScrollPlan? = nil
         var scrollPixels: FrameComparisonImage? = nil
+        var previewCapture: AXPreviewCapture {
+            AXPreviewCapture(image: image, id: id, receivedAt: receivedAt)
+        }
     }
 
     private struct TranslationResult: Sendable {
@@ -213,6 +216,7 @@ final class SessionCoordinator {
     private enum AXWorkResult: Sendable {
         case paragraph(Int, AXParagraphTranslation)
         case images(AXImageOCRProcessor.Completion)
+        case flush
     }
     private(set) var latestAXRenderedFrame: MirrorFrame?
     private(set) var latestAXTranslation: AXTranslatedFrame?
@@ -481,7 +485,11 @@ final class SessionCoordinator {
         ocrTask == nil && comparisonTask == nil && ocrWakeTask == nil && pendingAutomaticFrame.value == nil
     }
     private var fullComparisonAfterFrame: UInt64?
-    private var contentRevision = 0
+    private var contentRevision = 0 {
+        didSet { resetAXPreview() }
+    }
+    private var axPreview: AXProgressivePresenter?
+    private var axProcessingFrameID: UInt64?
     private var processingFrames = false
     private var latestFrame: FrameEnvelope?
     private var latestCapturedFrame: FrameEnvelope?
@@ -699,12 +707,112 @@ final class SessionCoordinator {
 
     func coordinateCorrectionChanged() {
         coordinateCorrectionRevision += 1
+        resetAXPreview()
         yomiAlignment.clearRecognition()
         if usesAXExtraction { ocrTask?.cancel() }
     }
 
+    private var usesAXPreview: Bool {
+        mirrorUpdateStyle == .progressive && translatesAXParagraphs && usesAXExtraction
+    }
+
+    private func previewScope(for frame: FrameEnvelope) -> AXProgressivePresenter.Scope {
+        .init(stream: comparisonStreamIdentity ?? captureStreamID, selection: selection, scale: frame.captureScale,
+              size: CGSize(width: frame.image.width, height: frame.image.height),
+              window: windowTrackingAnchor?.windowID ?? captureTarget.application?.anchorWindowID)
+    }
+
+    private func resetAXPreview() {
+        if axPreview != nil { diagnostics.update(["axPreviewActive": "false"]) }
+        axPreview?.invalidate()
+        axPreview = nil
+        axProcessingFrameID = nil
+    }
+
+    /// Capture can advance many times during a single collection. Keep the
+    /// display timeline independent of committed AX snapshots and caches.
+    @discardableResult
+    private func preview(for frame: FrameEnvelope, gridChanged: Bool = false) -> AXProgressivePresenter? {
+        guard usesAXPreview else { return nil }
+        let scope = previewScope(for: frame)
+        let opacity = displayMode == .overlay ? 1 : MirrorBackgroundOpacity.load()
+        let scroll = axPartialUpdatesEnabled && AXScrollPreference.enabled()
+        if let presenter = axPreview, presenter.scope == scope {
+            presenter.opacity = opacity
+            presenter.allowScroll = scroll
+            presenter.receive(frame.previewCapture, gridChanged: gridChanged)
+            return presenter
+        }
+        resetAXPreview()
+        let presenter = AXProgressivePresenter(scope: scope, capture: frame.previewCapture,
+            opacity: opacity, allowScroll: scroll, display: { [weak self] frame, capture in
+                self?.display(frame, previewCapture: capture)
+            }, changed: { [weak self] capture, lost in
+                self?.previewContentChanged(capture, lost: lost)
+            })
+        axPreview = presenter
+        return presenter
+    }
+
+    private func previewContentChanged(_ capture: AXPreviewCapture, lost: Bool) {
+        guard usesAXPreview, acceptingFrames, !captureSuspended, selectionSuspension == nil,
+              !modeTransitionInProgress, refreshMode == .automatic, !paused,
+              let frame = latestCapturedFrame, frame.id == capture.id,
+              axProcessingFrameID != frame.id, latestAXTranslation?.frame.frameID != frame.id else { return }
+        diagnostics.event("ax.preview.invalidated", ["frameID": String(frame.id), "all": String(lost)])
+        // Pixel changes can be smaller than the motion detector's grid.
+        if axSettleEpoch == nil {
+            stabilityEpoch &+= 1
+            lastMotion = .now
+            axSettleMotionTime = DispatchTime.now().uptimeNanoseconds
+            axSettleEpoch = stabilityEpoch
+        }
+        cancelPrefetch()
+        // Losing a single painted cell can also mean a local edit. Keep the
+        // user's minimum AX interval even when its old waiter is withdrawn.
+        if lost { cancelAXScene() }
+        storePendingAutomaticFrame(frame)
+        _ = processPendingAutomaticFrameIfPossible()
+        armAXSettle()
+    }
+
+    private func cancelAXScene() {
+        axSettleTask?.cancel()
+        axSettleTask = nil
+        axIntervalWaiting = false
+        contentRevision += 1
+        pendingAutomaticFrame.clear()
+        ocrTask?.cancel()
+        ocrTask = nil
+        ocrTaskRevision = nil
+        axPartialBaseline = nil
+        latestAXFrame = nil
+        latestAXTranslation = nil
+        latestAXRenderedFrame = nil
+        yomiAlignment.clearRecognition()
+        imageOCRProcessor.reset()
+        cancelProcessingStatus()
+    }
+
+    private func presentAX(_ frame: MirrorFrame, value: AXTranslatedFrame,
+                           presenter: AXProgressivePresenter?, task: UInt64, final: Bool) async {
+        latestAXRenderedFrame = frame
+        if let presenter {
+            // A terminal failure is still recorded as such. Its missing
+            // artwork cannot replace verified lines on the current screen.
+            let complete = final && value.frame.snapshot.status == .complete && value.imageOCR.failures == 0 &&
+                !value.entries.contains { ["failed", "partial", "source_unavailable"].contains($0.status) }
+            guard await presenter.submit(frame, task: task, final: final, complete: complete) else { return }
+        } else {
+            display(frame)
+        }
+        onAXPresentation?(value)
+    }
+
     private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
         cancelPrefetch()
+        let presenter = preview(for: frame)
+        axProcessingFrameID = frame.id
         let activeGeneration = generation, activeRevision = contentRevision
         ocrTaskSequence &+= 1
         let sequence = ocrTaskSequence
@@ -727,12 +835,14 @@ final class SessionCoordinator {
             let correctionRevision = self.coordinateCorrectionRevision
             defer {
                 yomiPreparation?.cancel()
+                presenter?.finish(task: sequence)
 #if !LST_EXCLUDE_DEBUG_FEATURES
                 RefreshTrace.shared.taskEnded(diagnosticID, cancelled:Task.isCancelled,
                     superseded:self.generation != activeGeneration || self.contentRevision != activeRevision || self.ocrTaskSequence != sequence)
                 RefreshTrace.shared.event("processing.finished",id:diagnosticID)
 #endif
                 if self.generation == activeGeneration, self.ocrTaskSequence == sequence {
+                    self.axProcessingFrameID = nil
                     self.ocrTask = nil; self.ocrTaskRevision = nil
                     if !self.processPendingAutomaticFrameIfPossible() { self.armAXSettle() }
                 }
@@ -891,8 +1001,14 @@ final class SessionCoordinator {
                     direction:String(describing:self.translationDirection),protection:self.protectsNonSourceText)
                 let (retainedBody,reuseDiagnostic)=self.bodyRetention.resolve(snapshot:result,scope:bodyScope)
                 self.latestAXFrame = AXFrameSnapshot(snapshot:result,renderingSnapshot:yomiResult?.snapshot,coordinateCorrectionDiagnostics:yomiResult?.fields ?? [:],image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt)
-                // Match OCR: atomic updates retain the displayed result until rendering finishes.
-                if !self.translatesAXParagraphs || (self.mirrorUpdateStyle == .progressive && retainedBody == nil) {
+                if let presenter {
+                    let panels = retainedBody?.panels ?? result.documentSurfaces.flatMap { surface in
+                        surface.dialogBoxes.map { AXBodyRetention.pixel($0.cgRect, scope: bodyScope) }
+                    }
+                    presenter.updateDocument(result.documentSurfaces.compactMap(\.url).first,
+                                             panels: panels, task: sequence, imageViewer: result.imageViewerActive)
+                }
+                if !self.translatesAXParagraphs {
                     self.display(MirrorFrame(image:frame.image,translatedItems:[],frameID:frame.id))
                 }
                 self.onAXExtraction?(result, frame.image, frame.id)
@@ -901,7 +1017,8 @@ final class SessionCoordinator {
                     let artwork=await AXLineRendering.render(visible)
                     guard !Task.isCancelled, self.generation == activeGeneration,self.contentRevision == activeRevision,self.ocrTaskSequence == sequence else { return }
                     let presentation=self.axPresentation(visible,artwork:artwork)
-                    self.latestAXRenderedFrame=presentation;self.display(presentation);self.onAXPresentation?(visible)
+                    await self.presentAX(presentation, value: visible, presenter: presenter, task: sequence, final: false)
+                    try Task.checkCancellation()
                 }
                 if self.translatesAXParagraphs {
                     let translator = AXParagraphTranslator(broker: self.broker, direction: self.translationDirection, includesEnglish: self.includesEnglish)
@@ -918,7 +1035,11 @@ final class SessionCoordinator {
                     let ocrContext = OCRRequestContext(captureScale: frame.captureScale)
                     let (events, continuation) = AsyncThrowingStream<AXWorkResult, Error>.makeStream()
                     guard let capturedFrame = self.latestAXFrame else { return }
-                    let rendering = AXLineRendering.Session(diagnostic:diagnosticContext)
+                    let work = presenter.map { _ in
+                        AXPreviewWork(task: sequence, frame: capturedFrame, scope: bodyScope, images: imageJobs)
+                    }
+                    if let work { presenter?.begin(work) }
+                    let rendering = AXLineRendering.Session(diagnostic:diagnosticContext, trackPreview: presenter != nil)
                     var completedArtwork: AXRenderArtwork?
                     let entries = try await withThrowingTaskGroup(of:Void.self) { producers in
                         producers.addTask {
@@ -928,14 +1049,18 @@ final class SessionCoordinator {
                                         group.addTask {
                                             _ = try await DiagnosticTaskScope.$context.withValue(diagnosticContext) { try await processor.process(snapshot:result,image:frame.image,
                                                 selection:request.selectionRegion,ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:englishEnabled,protectsNonSourceText:requestProtection,context:ocrContext,
-                                                onCompletion: { continuation.yield(.images($0)) }) }
+                                                previewWork: work, onCompletion: { continuation.yield(.images($0)) }) }
                                         }
                                     }
                                     for (index, paragraph) in result.paragraphUnits.enumerated() {
                                         let request = AXTranslationRequest(paragraph:paragraph)
                                         group.addTask {
-                                            let value = try await DiagnosticTaskScope.$context.withValue(diagnosticContext) { try await translator.translate(request,node:paragraph.node) }
-                                            continuation.yield(.paragraph(index,value))
+                                            let value = try await DiagnosticTaskScope.$context.withValue(diagnosticContext) {
+                                                try await AXPreviewWork.run(work, key: .paragraph(paragraph.node)) {
+                                                    try await translator.translate(request,node:paragraph.node)
+                                                }
+                                            }
+                                            if let value { continuation.yield(.paragraph(index,value)) }
                                         }
                                     }
                                     try await group.waitForAll()
@@ -946,7 +1071,9 @@ final class SessionCoordinator {
                         defer { producers.cancelAll() }
                         var completed: [(Int, AXParagraphTranslation)] = []
                         var images: [Int:AXImageOCRResult] = [:]
-                        var lastPresentation = ContinuousClock.now
+                        var lastPresentation: ContinuousClock.Instant?
+                        var flush: Task<Void, Never>?
+                        defer { flush?.cancel() }
                         var finished = 0
                         var artwork: AXRenderArtwork?
                         var renderedParagraphs = -1
@@ -954,29 +1081,55 @@ final class SessionCoordinator {
                             try Task.checkCancellation()
                             guard self.generation == activeGeneration, self.contentRevision == activeRevision,
                                   self.ocrTaskSequence == sequence else { throw CancellationError() }
-                            finished += 1
-                            let imageCompleted: Bool
+                            let imageCompleted: Bool, painted: Bool
+                            var isProgress = true
                             switch entry {
                             case let .paragraph(index,value):
                                 let prepared = AXTranslatedFrame(frame:capturedFrame,entries:[value])
-                                await rendering.prepare(prepared,node:value.node)
+                                painted = await rendering.prepare(prepared,node:value.node)
                                 try Task.checkCancellation()
                                 completed.append((index,value)); imageCompleted = false
+                                finished += 1
                             case let .images(value):
                                 images[value.index] = value.result
                                 let ordered = images.keys.sorted().compactMap { images[$0] }
                                 imageOCR = AXImageOCRResult(layers:ordered.flatMap(\.layers),diagnostics:ordered.flatMap(\.diagnostics),maxConcurrentOCR:ordered.map(\.maxConcurrentOCR).max() ?? 0)
                                 imageCompleted = true
+                                painted = value.result.layers.contains(where: \.hasTranslationPaint)
+                                finished += 1
+                            case .flush:
+                                guard flush != nil, finished < total else { continue }
+                                flush = nil
+                                isProgress = false
+                                painted = true
+                                imageCompleted = false
                             }
                             if let captured = self.latestAXFrame {
                                 let allParagraphs = completed.count == result.paragraphUnits.count
-                                let visibleEntries = self.mirrorUpdateStyle == .progressive || allParagraphs
-                                    ? completed.sorted { $0.0 < $1.0 }.map { $0.1 } : []
-                                let progress = AXTranslatedFrame(frame:captured,entries:completed.sorted { $0.0 < $1.0 }.map { $0.1 },retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
-                                self.recordAXTranslationDiagnostic(progress,id:diagnosticID)
-                                self.onAXTranslationProgress?(progress)
-                                if imageCompleted || allParagraphs || (self.mirrorUpdateStyle == .progressive &&
-                                    (artwork == nil || ContinuousClock.now-lastPresentation >= .milliseconds(50))) {
+                                let entries = completed.sorted { $0.0 < $1.0 }.map { $0.1 }
+                                let visibleEntries = presenter != nil || allParagraphs ? entries : []
+                                if isProgress {
+                                    let progress = AXTranslatedFrame(frame:captured,entries:entries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
+                                    self.recordAXTranslationDiagnostic(progress,id:diagnosticID)
+                                    self.onAXTranslationProgress?(progress)
+                                    self.showProcessingStatus(.translating(completed:finished,total:total),frameID:frame.id,origin:origin)
+                                }
+                                if presenter != nil, painted, !imageCompleted, !allParagraphs,
+                                   let deadline = lastPresentation?.advanced(by: .milliseconds(50)), deadline > .now {
+                                    // A burst followed by a slow paragraph needs a trailing
+                                    // presentation even when the producer sends no more events.
+                                    if flush == nil {
+                                        flush = Task {
+                                            do { try await Task.sleep(until: deadline, clock: .continuous) }
+                                            catch { return }
+                                            continuation.yield(.flush)
+                                        }
+                                    }
+                                    continue
+                                }
+                                if allParagraphs || (presenter == nil ? imageCompleted : painted) {
+                                    flush?.cancel()
+                                    flush = nil
                                     let visible = AXTranslatedFrame(frame:captured,entries:visibleEntries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
                                     if artwork == nil || renderedParagraphs != visibleEntries.count {
                                         artwork = await rendering.render(visible)
@@ -985,16 +1138,14 @@ final class SessionCoordinator {
                                     try Task.checkCancellation()
                                     guard self.generation == activeGeneration, self.contentRevision == activeRevision,
                                           self.ocrTaskSequence == sequence else { throw CancellationError() }
-                                    if finished < total {
-                                        let presentation = self.axPresentation(visible,artwork:artwork!)
-                                        self.latestAXRenderedFrame = presentation
-                                        self.display(presentation)
-                                        self.onAXPresentation?(visible)
+                                    if finished < total, let artwork {
+                                        let presentation = self.axPresentation(visible,artwork:artwork)
+                                        await self.presentAX(presentation, value: visible, presenter: presenter, task: sequence, final: false)
+                                        try Task.checkCancellation()
                                         lastPresentation = .now
                                     }
                                 }
                             }
-                            self.showProcessingStatus(.translating(completed:finished,total:total),frameID:frame.id,origin:origin)
                         }
                         try await producers.waitForAll()
                         completedArtwork = artwork
@@ -1005,14 +1156,22 @@ final class SessionCoordinator {
                           let captured = self.latestAXFrame else { return }
                     let translated = AXTranslatedFrame(frame:captured,entries:entries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
                     let artwork: AXRenderArtwork
-                    if let completedArtwork { artwork = completedArtwork }
+                    if let completedArtwork, work?.incomplete != true { artwork = completedArtwork }
                     else { artwork = await rendering.render(translated) }
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                     let rendered = self.axPresentation(translated,artwork:artwork)
-                    self.latestAXRenderedFrame = rendered
-                    self.display(rendered)
-                    self.onAXPresentation?(translated)
+                    if let work, work.incomplete {
+                        // A newer capture owns the next full collection. Never
+                        // commit a selectively cancelled batch as its baseline.
+                        await self.presentAX(rendered, value: translated, presenter: presenter, task: sequence, final: false)
+                        self.diagnostics.event("ax.preview.withdrawn", frame: diagnosticID,
+                            ["count": String(work.withdrawnCount)])
+                        return
+                    }
+                    await self.presentAX(rendered, value: translated, presenter: presenter, task: sequence, final: true)
+                    guard !Task.isCancelled, self.generation == activeGeneration,
+                          self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
                     self.bodyRetention.store(value:translated,artwork:artwork,scope:bodyScope)
                     self.recordAXTranslationDiagnostic(translated,id:diagnosticID)
                     self.latestAXTranslation = translated
@@ -1275,8 +1434,8 @@ final class SessionCoordinator {
             if OCRPartialPreference.enabled(), capture is ScreenCaptureEngine, stamp == nil { return }
             Task { @MainActor [weak self] in
                 guard let self, self.captureEpoch == epoch, self.captureStreamID == streamID else { return }
-                if OCRPartialPreference.enabled(), capture is ScreenCaptureEngine,
-                   capture.frameGeneration(for: frameID) != stamp { return }
+                if OCRPartialPreference.enabled() || self.usesAXPreview, capture is ScreenCaptureEngine,
+                   stamp == nil || capture.frameGeneration(for: frameID) != stamp { return }
                 self.receive(image, frameID: frameID, receivedAt: receivedAt, captureScale: captureScale, stamp: stamp)
             }
         }
@@ -2136,7 +2295,7 @@ final class SessionCoordinator {
         diagnostics.mark("ocr.finished",id:id,["ocrMode":mode.rawValue,"raw":String(batch.rawObservationCount),"accepted":String(batch.lines.count),"missingCandidate":String(batch.missingCandidateCount),"confidenceRejected":String(batch.confidenceRejected.count),"seconds":String(seconds)])
     }
 
-    private func display(_ original: MirrorFrame) {
+    private func display(_ original: MirrorFrame, previewCapture: AXPreviewCapture? = nil) {
         updateWorkspaceVisibility()
         guard !captureSuspended, selectionSuspension == nil else { return }
         if startupTiming?.firstResultAt == nil {
@@ -2144,9 +2303,26 @@ final class SessionCoordinator {
             diagnostics.event("session.firstResult")
         }
         var frame=original
-        let id=diagnostics.find(frameID:frame.frameID,generation:generation,revision:contentRevision)
-        if let id { frame.diagnosticContext=DiagnosticFrameContext(diagnostics,id:id) }
-        diagnostics.submitted(frame,id:id)
+        if let preview = frame.axPreview, preview.canonicalFrameID == nil, let capture = previewCapture {
+            if diagnostics.enabled {
+                let fields = ["frameID": String(capture.id), "receivedAt": String(capture.receivedAt),
+                              "carried": String(preview.carried), "moved": String(preview.moved),
+                              "painted": String(frame.axPaintCount)]
+                diagnostics.event("ax.preview.submitted", fields)
+                diagnostics.update(["axPreviewActive": "true", "axPreviewCaptureID": String(capture.id)])
+                frame.axPreview?.onDraw = { [weak diagnostics] in
+                    diagnostics?.event("ax.preview.drawn", fields)
+                }
+            }
+        } else {
+            // The stream may issue another ID for identical pixels while
+            // translating. Preserve the real job and diagnostic assets.
+            let sourceID = frame.axPreview?.canonicalFrameID ?? frame.frameID
+            if previewCapture != nil { diagnostics.update(["axPreviewActive": "false"]) }
+            let id=diagnostics.find(frameID:sourceID,generation:generation,revision:contentRevision)
+            if let id { frame.diagnosticContext=DiagnosticFrameContext(diagnostics,id:id) }
+            diagnostics.submitted(frame,id:id)
+        }
         mirror?.display(frame)
         outputSink?.display(frame)
     }
@@ -2773,8 +2949,9 @@ final class SessionCoordinator {
             comparisonReference = nil; scrollReference = nil; partialSnapshot = nil; comparisonDisabledKey = nil
             fullComparisonAfterFrame = nil
         }
-        if OCRPartialPreference.enabled(), !usesAXExtraction,
-           let lastReceivedCaptureFrameID, frameID <= lastReceivedCaptureFrameID {
+        if ((OCRPartialPreference.enabled() && !usesAXExtraction) || usesAXPreview)
+            && (lastReceivedCaptureFrameID.map { frameID <= $0 } == true ||
+                (usesAXPreview && latestCapturedFrame.map { frameID < $0.id } == true)) {
 #if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped", fields:["frameID":String(frameID),"reason":"out_of_order"])
 #endif
@@ -2953,7 +3130,12 @@ final class SessionCoordinator {
             }
             return
         }
-        let hasVisualChange = change.changedRatio > 0
+        let scopeChanged = usesAXPreview && axPreview.map { $0.scope != previewScope(for: frame) } == true
+        let newScene = change.motion.kind == .sceneChange || scopeChanged
+        let hasVisualChange = change.changedRatio > 0 || scopeChanged
+        if usesAXPreview, !newScene {
+            preview(for: frame, gridChanged: hasVisualChange)
+        }
         let needsAXSettle = usesAXExtraction && hasVisualChange && change.motion.kind != .initial
         if needsAXSettle {
             clearAXSettle()
@@ -2966,11 +3148,15 @@ final class SessionCoordinator {
         let now = ContinuousClock.now
         if hasVisualChange {
             cancelPrefetch()
-            if change.motion.kind == .sceneChange {
+            if newScene {
                 pendingAutomaticFrame.clear()
                 delayedRefinementTask?.cancel()
                 delayedRefinementTask = nil
-                if ocrTask != nil {
+                if usesAXPreview {
+                    axPreview?.revealNewScene(frame.previewCapture)
+                    if scopeChanged { bodyRetention.reset() }
+                    cancelAXScene()
+                } else if ocrTask != nil {
                     cancelPrefetch()
                     contentRevision += 1
                     ocrTask?.cancel()

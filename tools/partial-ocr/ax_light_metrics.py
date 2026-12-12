@@ -36,7 +36,9 @@ def draw_metrics(events, start, end, *, include_samples=False):
     if end <= start:
         raise ValueError("Expected an input window with positive duration")
     captures, draws = {}, {}
+    previews, moved, source_only = set(), set(), set()
     pending_settles, settle_tasks, still_draws = {}, {}, {}
+    settle_captures = set()
     settled = None
     changes = []
     complete = bool(events) and events[0]["uptime"] <= start and events[-1]["uptime"] >= end
@@ -59,6 +61,7 @@ def draw_metrics(events, start, end, *, include_samples=False):
             elif start <= r["uptime"] < end:
                 complete = False
         elif r["name"] == "ax.settle.started":
+            settle_captures.add(f["frameID"])
             pending_settles[f["frameID"]] = r["uptime"]
         elif r["name"] == "ax.requested" and f.get("processingFrameID") in pending_settles:
             # A settle can process an already presented capture. Its AX task
@@ -67,17 +70,33 @@ def draw_metrics(events, start, end, *, include_samples=False):
             started = pending_settles.pop(frame)
             if r.get("frame"):
                 settle_tasks[(r["frame"], frame)] = started
-        elif (r["name"] == "display.drawn" and f.get("windowVisible") == "true"
-              and f.get("hasAXTranslationArtwork") == "true"):
-            frame = f.get("processingFrameID")
-            settle_start = settle_tasks.get((r.get("frame"), frame))
+        elif (r["name"] == "ax.preview.drawn" or
+              (r["name"] == "display.drawn" and f.get("windowVisible") == "true"
+               and f.get("hasComposite") != "false" and f.get("showsCapturedImage") != "false"
+               and f.get("liveResize") != "true")):
+            # Native preview events are emitted only by an actual visible
+            # composite draw. They belong to a capture, not an AX job.
+            preview = r["name"] == "ax.preview.drawn"
+            job = f.get("processingFrameID")
+            frame = f.get("frameID") if preview else f.get("shownCaptureID", job)
+            painted = int(f.get("painted", 0)) > 0 or f.get("hasAXTranslationArtwork") == "true"
+            if not painted:
+                if start <= r["uptime"] < end:
+                    source_only.add(frame)
+                continue
+            if preview and start <= r["uptime"] < end:
+                previews.add(frame)
+                if int(f.get("moved", 0)) > 0:
+                    moved.add(frame)
+            settle_start = settle_tasks.get((r.get("frame"), job))
             if settled is None and settle_start is not None and settle_start >= end:
                 settled = r["uptime"]
             if frame in captures:
                 draws.setdefault(frame, r["uptime"])
-            elif settle_start is not None:
+            elif settle_start is not None or (preview and frame in settle_captures):
                 # captureStill() does not generate a stream capture.received.
-                # It is a real visible update, with no measured capture time.
+                # Its preview may precede the AX task. Count the two as a
+                # single untimed update. Only the real AX task can settle.
                 still_draws.setdefault(frame, r["uptime"])
             elif start <= r["uptime"] < end:
                 complete = False
@@ -111,6 +130,8 @@ def draw_metrics(events, start, end, *, include_samples=False):
         firstMedianMS=round(statistics.median(ages), 1) if ages else None,
         firstP95MS=round(ages[math.ceil(len(ages) * .95) - 1], 1) if ages else None,
         drawCount=len(active), drawFPS=round(len(active) / (end - start), 2),
+        previewCaptures=len(previews), movedCaptures=len(moved), unpaintedCaptures=len(source_only),
+        gapsOver200MS=sum(b - a > .200000001 for a, b in zip(visible_times, visible_times[1:])),
         untimedSettleCount=len(untimed), visibleFPS=round((len(active) + len(untimed)) / (end - start), 2),
         latestCount=latest, latestFPS=round(latest / (end - start), 2),
         maxGapMS=round(max(b - a for a, b in zip(times, times[1:])) * 1000),
@@ -171,6 +192,8 @@ def pool(runs):
     pooled = dict(
         runs=len(runs), settings=runs[0]["settings"], inputSeconds=round(seconds, 3),
         drawCount=len(ages), untimedSettleCount=stills,
+        **{key: sum(r.get(key, 0) for r in runs) for key in
+           ("previewCaptures", "movedCaptures", "unpaintedCaptures", "gapsOver200MS")},
         firstMedianMS=round(statistics.median(ages), 1) if ages else None,
         firstP95MS=round(ages[math.ceil(len(ages) * .95) - 1], 1) if ages else None,
         drawFPS=round(len(ages) / seconds, 2), visibleFPS=round((len(ages) + stills) / seconds, 2),

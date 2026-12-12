@@ -100,13 +100,14 @@ final class AXLineRenderingTests: XCTestCase {
     func testPreparedParagraphsMatchWholeFrameAndAreReused() async throws {
         let variants = [
             try renderFrame(clip:true,axRed:true,expansionRight:220),
+            try renderFrame(widths:[200,200],occlusion:CGRect(x:35,y:0,width:20,height:300)),
             try renderFrame(math:true),
             try renderFrame(source:"日本語\n説明",translation:"한국어\n설명",logical:true),
             try renderFrame(hidden:true)
         ]
         for frame in variants {
             let reference = AXLineRendering.build(frame)
-            let session = AXLineRendering.Session()
+            let session = AXLineRendering.Session(trackPreview:true)
             await session.prepare(frame,node:1)
             let actual = await session.render(frame)
             let again = await session.render(frame)
@@ -119,6 +120,9 @@ final class AXLineRenderingTests: XCTestCase {
             XCTAssertEqual(reference.fragments.map(\.text),actual.fragments.map(\.text))
             XCTAssertEqual(reference.fragments.map(\.rect),actual.fragments.map(\.rect))
             XCTAssertEqual(reference.clipRects,actual.clipRects)
+            XCTAssertTrue(reference.previewLines.isEmpty)
+            XCTAssertEqual(actual.previewLines.map(\.clip), reference.clipRects)
+            XCTAssertTrue(actual.previewLines.allSatisfy { line in actual.items.contains { $0.id == line.itemID } })
             XCTAssertEqual(reference.selectionClipRects,actual.selectionClipRects)
             XCTAssertEqual(reference.items.map(\.translatedText),actual.items.map(\.translatedText))
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]

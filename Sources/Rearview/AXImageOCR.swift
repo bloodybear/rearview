@@ -175,6 +175,7 @@ struct AXImageOCRResult: Sendable {
                  ocr: any SessionOCRProvider, broker: any SessionTranslationProvider,
                  settings: OCRSettings, direction: TranslationDirection, includesEnglish: Bool = false,
                  protectsNonSourceText: Bool = TranslationTextProtection.load(), context: OCRRequestContext = .init(),
+                 previewWork: AXPreviewWork? = nil,
                  onCompletion: @escaping @MainActor @Sendable (Completion) -> Void = { _ in }) async throws -> AXImageOCRResult {
         let activeEpoch = epoch
         let jobs = Self.jobs(snapshot:snapshot,image:image,selection:selection)
@@ -182,26 +183,29 @@ struct AXImageOCRResult: Sendable {
         let started = ContinuousClock.now
         defer { store.cancel() }
         var values: [Int:AXImageOCRResult] = [:]
-        try await withThrowingTaskGroup(of:Completion.self) { group in
+        try await withThrowingTaskGroup(of:Completion?.self) { group in
             var next = 0
             func submit(_ job:Job) {
                 group.addTask {
-                    try await self.process(job:job,image:image,store:store,activeEpoch:activeEpoch,
-                        ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,context:context,started:started)
+                    try await AXPreviewWork.run(previewWork, key: .image(job.index)) {
+                        try await self.process(job:job,image:image,store:store,activeEpoch:activeEpoch,
+                            ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,context:context,started:started)
+                    }
                 }
             }
             while next < min(concurrency,jobs.count) { submit(jobs[next]); next += 1 }
             for try await value in group {
                 try Task.checkCancellation()
                 guard activeEpoch == epoch else { throw CancellationError() }
-                values[value.index] = value.result
                 if next < jobs.count { submit(jobs[next]); next += 1 }
+                guard let value else { continue }
+                values[value.index] = value.result
                 onCompletion(value)
             }
         }
         try Task.checkCancellation()
         guard activeEpoch == epoch else { throw CancellationError() }
-        cache = store.retained
+        if previewWork?.incomplete != true { cache = store.retained }
         return AXImageOCRResult(layers:jobs.flatMap { values[$0.index]?.layers ?? [] },
             diagnostics:jobs.flatMap { values[$0.index]?.diagnostics ?? [] },maxConcurrentOCR:store.maximum)
     }

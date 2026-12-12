@@ -1799,10 +1799,11 @@ func makeMirrorItems(
     }
 }
 
-struct MirrorFrame {
+struct MirrorFrame: Sendable {
     var ocrProvider: OCRProvider = .vision
     var diagnosticContext: DiagnosticFrameContext? = nil
     var axArtwork: AXRenderArtwork? = nil
+    var axPreview: AXPreviewComposite? = nil
     var imageOCRLayers: [AXImageOCRLayer] = []
     let image: CGImage
     let translatedItems: [MirrorItem]
