@@ -792,6 +792,17 @@ final class SessionCoordinator {
             if coverage.hasCompleteMatch && !self.usesOCRPreview {
                 // A complete previously confirmed screen can be restored as
                 // one batch. It does not replace the recognition baseline.
+                if self.diagnostics.enabled, let source = coverage.canonicalID {
+                    // Attach the draw to this capture even when the original
+                    // job has been evicted. No recognition request was made.
+                    let id = self.diagnostics.startFrame(image: frame.image, frameID: frame.id,
+                        receivedAt: frame.receivedAt, generation: self.generation, revision: self.contentRevision,
+                        task: self.ocrTaskSequence, mode: "ocr")
+                    self.diagnostics.mark("ocr.restored", id: id, [
+                        "frameID": String(frame.id), "referenceFrameID": String(source),
+                        "style": self.mirrorUpdateStyle.rawValue
+                    ])
+                }
                 var restored = coverage.frame
                 restored.isTransientOCR = false
                 self.display(restored)

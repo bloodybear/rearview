@@ -2220,6 +2220,28 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         }
     }
 
+    func testAtomicHybridReturnRestoresOneConfirmedFrameWithoutARequestOrPreview() async throws {
+        let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
+        let broker = TestTranslationProvider(translations: ["日本語0": "처음", "日本語1": "중간", "日本語2": "끝"])
+        try await withHybridCoordinator(ocr: ocr, translator: broker, style: .atomic) { coordinator, capture, output in
+            let original = OCRPreviewFixture.capture(1).image
+            capture.emit(original, frameID: 1)
+            try await waitFor { output.frames.last?.frameID == 1 && coordinator.automaticOCRSettled }
+            capture.emit(OCRPreviewFixture.capture(2, edited: 2).image, frameID: 2)
+            try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
+            let count = ocr.contexts.count
+            capture.emit(original, frameID: 3)
+            try await waitFor { output.frames.last?.frameID == 3 && coordinator.automaticOCRSettled }
+            XCTAssertEqual(output.frames.map(\.frameID), [1, 2, 3])
+            XCTAssertEqual(ocr.contexts.count, count)
+            XCTAssertFalse(output.frames.last?.isTransientOCR ?? true)
+            XCTAssertNotNil(output.frames.last?.diagnosticContext)
+            let events = coordinator.diagnosticSnapshot().events
+            XCTAssertTrue(events.contains { $0.name == "ocr.restored" && $0.fields["referenceFrameID"] == "1" })
+            XCTAssertFalse(events.contains { $0.name == "ocr.preview.submitted" })
+        }
+    }
+
     func testHybridRechecksEditedPixelsWhenDownsamplingMissesTheChange() async throws {
         let initial = OCRPreviewFixture.capture(1)
         let edited = OCRPreviewFixture.capture(2, edited: 2, tiny: true)

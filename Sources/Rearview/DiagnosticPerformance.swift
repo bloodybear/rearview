@@ -20,11 +20,22 @@ struct DiagnosticPerformanceHistory {
     private var groups: [String:Int] = [:]
     static let labels: Set<String> = ["single","multi","leaf_fallback","forward","reverse","empty","newlines","whitespace","whitespace_newlines","text","api_error","missing_value","wrong_type","conversion_failed","nonfinite","nonpositive","query_limit","deadline","tree_metadata","not_executed","missing_or_wrong_type","invalid_geometry","stale_or_cancelled","stale_ocr","unretained_failure","superseded_request","queue","translating","structure","ax","ocr","realtime","refinement","pending","completed","cancelled","failed","partial","complete","translated","recognizing","preparing","foreground","prefetch","followup","initial","cache","inflight","true","false","unknown","unavailable","other","geometry","reused","title","request","initialization","window_mapping","tree","visibility","paragraph_lines","occlusion","foreground_style","code_ranges","image_regions","document_surfaces","metadata","serialization","provider_serialization","readiness_wait","finished","no_retryable_missing_data","final_attempt_exhausted"]
     static let apiNames: Set<String> = ["AXAttributedStringForRange","AXAttributedStringForTextMarkerRange","AXBoundsForRange","AXBoundsForTextMarkerRange","AXChildren","AXDOMClassList","AXLineTextMarkerRangeForTextMarker","AXManualAccessibility","AXManualAccessibilitySet","AXMultipleAttributes","AXNextLineEndTextMarkerForTextMarker","AXNextTextMarkerForTextMarker","AXParent","AXPosition","AXPreviousLineStartTextMarkerForTextMarker","AXPreviousTextMarkerForTextMarker","AXRole","AXSetMessagingTimeout","AXSize","AXStringForTextMarkerRange","AXSubrole","AXTextMarkerNodeDebugDescription","AXTextMarkerRangeForUIElement","AXTitle","AXUIElementForTextMarker","AXUIElementsForSearchPredicate","AXURL","AXValue","AXWindows"]
+    private static let detectorReasons: Set<String> = [
+        "initial", "size", "grid", "subcell", "identical", "caret_candidate", "caret_blink",
+        "caret_return", "persistent_bar", "grid_only", "grid_unavailable"
+    ]
+    private static let refreshChoices: [String:Set<String>] = [
+        "trigger": ["ax_settle", "refinement", "user", "hybrid_confirmation", "automatic"],
+        "style": ["progressive", "atomic"], "mode": ["ax", "ocr"],
+        "provider": ["vision", "yomi", "hybrid"]
+    ]
     static func sanitized(_ event:DiagnosticEvent) -> DiagnosticEvent? {
         let prefixes = ["ax.","translation.","render.","display.","processing.","capture.","frame.","change.","result.","ocr.","failure"]
-        guard prefixes.contains(where:{event.name.hasPrefix($0)}), safeKey(event.name) else { return nil }
+        guard event.name == "refresh.request" || prefixes.contains(where:{event.name.hasPrefix($0)}), safeKey(event.name) else { return nil }
         let fields = event.fields.filter { key,value in
             guard safeKey(key),value.count <= 128 else { return false }
+            if event.name == "refresh.request" { return (key == "frameID" && UInt64(value) != nil) || refreshChoices[key]?.contains(value) == true }
+            if event.name == "change.analyzed", key == "reason" { return detectorReasons.contains(value) }
             return (Double(value).map { $0.isFinite } ?? false) || UUID(uuidString:value) != nil || labels.contains(value) || key.hasSuffix(".api") && apiNames.contains(value)
         }
         return DiagnosticEvent(sequence:event.sequence,date:event.date,uptime:event.uptime,name:event.name,frame:event.frame,fields:fields)

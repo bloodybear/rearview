@@ -70,4 +70,11 @@ test('an explicit AX settle request belongs to its own task',()=>{
   row('task.ended',.4,{outcome:'completed'}),row('task.started',.6,{},'next')]);
  assert.equal(timelineMarkers(m,m.attempts[0]).settled,true);assert.equal(timelineMarkers(m,m.attempts[1]).settled,false);
 });
+test('a restored confirmed screen is drawn without claiming another recognition',()=>{
+ const m=summary([{...capture,fields:{mode:'ocr',provider:'hybrid'}},row('processing.start',.01),
+  row('ocr.restored',.02,{referenceFrameID:'3'}),row('display.submitted',.03),
+  row('display.drawn',.04,{windowVisible:'true',hasComposite:'true'})]);
+ assert.equal(m.engine,'hybrid');assert.equal(m.method,'none');assert.equal(m.status,'completed');
+ assert.equal(m.final,40);assert.equal(m.preview.drawn,0);
+});
 console.log(checks+' report model checks passed');

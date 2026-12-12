@@ -29,6 +29,20 @@ final class DiagnosticPerformanceTests:XCTestCase {
         XCTAssertNil(exported["ax.partialFallbackAttempts"])
     }
 
+    func testPerformanceHistoryRetainsOnlyKnownRefreshFieldsAndDetectorReasons() throws {
+        func safe(_ name: String, _ fields: [String:String]) -> [String:String]? {
+            DiagnosticPerformanceHistory.sanitized(.init(sequence: 1, date: Date(), uptime: 1,
+                                                        name: name, frame: nil, fields: fields))?.fields
+        }
+        let request = ["frameID":"16", "style":"atomic", "provider":"hybrid", "trigger":"hybrid_confirmation", "mode":"ocr"]
+        XCTAssertEqual(safe("refresh.request", request.merging(["title":"PRIVATE", "other":"123"]) { a,_ in a }), request)
+        XCTAssertEqual(safe("refresh.request", ["provider":"private", "style":"17", "trigger":"secret"]), [:])
+        XCTAssertNil(safe("refresh.private", ["frameID":"42"]))
+        XCTAssertEqual(safe("change.analyzed", ["reason":"caret_blink", "detailRegions":"0"]),
+                       ["reason":"caret_blink", "detailRegions":"0"])
+        XCTAssertEqual(safe("change.analyzed", ["reason":"PRIVATE"]), [:])
+    }
+
     func testPerformanceBoundaryExcludesContentAndRetainsNumbers() {
         let value=DiagnosticPerformanceHistory.sanitized(event(fields:["seconds":"0.35","title":"MY_SECRET","url":"https://secret","rawError":"MY_SECRET","ax.stage.tree.seconds":"0.1"]))!
         XCTAssertEqual(value.fields,["seconds":"0.35","ax.stage.tree.seconds":"0.1"])
