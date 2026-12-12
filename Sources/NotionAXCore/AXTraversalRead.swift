@@ -16,16 +16,19 @@ private func traversalAttributes(
 /// before this read. Temporal probes continue to request coordinates directly.
 struct AXTraversalRead {
     enum Layout {
-        case geometry, group, text, control
+        case geometry, group, text, titled
 
-        static func select(role: String, classes: [String], visibleFirst: Bool, diagnostic: Bool) -> Self {
+        static func select(role: String, classes: [String], visibleFirst: Bool, diagnostic: Bool,
+                           parentIsTiny: Bool = false) -> Self {
             // Leave all possible pruning and partial-cache boundaries alone.
             // A text node outside the viewport may not need its value at all.
             guard !diagnostic else { return .geometry }
             switch role {
-            case "AXGroup" where !AXBranchPruning.isBlock(classes): return .group
-            case "AXStaticText" where !visibleFirst: return .text
-            case "AXButton", "AXPopUpButton", "AXRadioButton": return .control
+            // Collapsed wrappers often nest. Use the parent's size only to
+            // prefetch attributes. Each child still needs its own geometry.
+            case "AXGroup" where !AXBranchPruning.isBlock(classes): return parentIsTiny ? .titled : .group
+            case "AXStaticText" where !visibleFirst: return parentIsTiny ? .titled : .text
+            case "AXButton", "AXPopUpButton", "AXRadioButton": return .titled
             default: return .geometry
             }
         }
@@ -35,7 +38,7 @@ struct AXTraversalRead {
             case .geometry: return ["AXPosition", "AXSize"]
             case .group: return ["AXPosition", "AXSize", "AXChildren"]
             case .text: return ["AXPosition", "AXSize", "AXChildren", "AXValue"]
-            case .control: return ["AXPosition", "AXSize", "AXChildren", "AXValue", "AXTitle"]
+            case .titled: return ["AXPosition", "AXSize", "AXChildren", "AXValue", "AXTitle"]
             }
         }
     }

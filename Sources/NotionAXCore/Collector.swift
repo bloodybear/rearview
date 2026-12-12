@@ -86,12 +86,14 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     var elements: [AXUIElement] = []
     var parkedDocumentCount = 0
     let investigator = RangeInvestigator(deadline: deadline, cancellation: cancellation)
-    var stack: [(node: AXUIElement, depth: Int, parent: Int?, insideWebArea: Bool, pruningScope: AXBranchPruning.Scope)] = [(window,0,nil,false,.body)]
+    var stack: [(node: AXUIElement, depth: Int, parent: Int?, insideWebArea: Bool,
+                 pruningScope: AXBranchPruning.Scope, parentIsTiny: Bool)] = [(window,0,nil,false,.body,false)]
     var seen = Set<AXPartialReadStore.Object>()
     var rows: [[String:Any]] = [], candidates: [[String:Any]] = []
-    while let (node,depth,parent,insideWebArea,inheritedScope) = stack.popLast() {
+    while let entry = stack.popLast() {
         try cancellation.check()
-        if rows.count >= 3500 || Date() > deadline { stack.append((node,depth,parent,insideWebArea,inheritedScope)); break }
+        if rows.count >= 3500 || Date() > deadline { stack.append(entry); break }
+        let (node,depth,parent,insideWebArea,inheritedScope,parentIsTiny) = entry
         guard seen.insert(.init(value: node)).inserted else { continue }
         let n = rows.count
         let identity = try AXTraversalIdentity(node)
@@ -131,11 +133,12 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         let nodeClasses = identity.classes
         let read = excludedMath || isRootDocument ? nil : try AXTraversalRead(node, layout: .select(
             role: role, classes: nodeClasses, visibleFirst: request.visibleFirst,
-            diagnostic: request.collectParentTextDiagnostics))
+            diagnostic: request.collectParentTextDiagnostics, parentIsTiny: parentIsTiny))
         let nodeFrame = isRootDocument ? rootDocumentFrame : read?.frame
         if !isRootDocument, nodeFrame != nil, let observation=AXCoordinateTracking.current?.last { row["frameObservation"]=observation.json }
         let tinyFrame = nodeFrame.map(isTinyTextFrame) == true
-        let collapsed = tinyFrame && role == "AXGroup" ? try AXTraversalRead.collapsedGroupText(node) : nil
+        let collapsed = tinyFrame && role == "AXGroup" && read?.title == nil && read?.value == nil
+            ? try AXTraversalRead.collapsedGroupText(node) : nil
         // Some control titles are used to group their visible text children.
         // Retain math observations and the original tiny-text classification.
         if !isWebArea && (needsTitle || excludedMath || tinyFrame) {
@@ -221,7 +224,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
             }
         }
         let children = read?.children ?? get(node,"AXChildren") as? [AXUIElement] ?? []
-        if depth < 40 { stack.append(contentsOf:children.reversed().map{($0,depth+1,n,insideWebArea || isWebArea,pruningScope)}) }
+        if depth < 40 { stack.append(contentsOf:children.reversed().map{($0,depth+1,n,insideWebArea || isWebArea,pruningScope,tinyFrame)}) }
         else if !children.isEmpty { row["depthLimitReached"] = true; rows[n] = row }
     }
     for candidate in candidates where !deferredValues.isEmpty {

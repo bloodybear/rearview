@@ -60,10 +60,35 @@ final class AXTraversalReadTests: XCTestCase {
             XCTAssertEqual(Layout.select(role:"AXGroup", classes:[block], visibleFirst:false, diagnostic:false), .geometry)
         }
         XCTAssertEqual(Layout.select(role:"AXGroup", classes:[], visibleFirst:true, diagnostic:false), .group)
-        XCTAssertEqual(Layout.select(role:"AXButton", classes:[], visibleFirst:true, diagnostic:false), .control)
+        XCTAssertEqual(Layout.select(role:"AXButton", classes:[], visibleFirst:true, diagnostic:false), .titled)
         XCTAssertEqual(Layout.select(role:"AXButton", classes:[], visibleFirst:true, diagnostic:true), .geometry)
         XCTAssertEqual(Layout.select(role:"AXStaticText", classes:[], visibleFirst:true, diagnostic:false), .geometry)
         XCTAssertEqual(Layout.select(role:"AXStaticText", classes:[], visibleFirst:false, diagnostic:false), .text)
+    }
+
+    func testCollapsedParentIsOnlyAPrefetchHint() throws {
+        typealias Layout = AXTraversalRead.Layout
+        func select(_ role: String, _ classes: [String] = [], visibleFirst: Bool = false,
+                    diagnostic: Bool = false) -> Layout {
+            Layout.select(role: role, classes: classes, visibleFirst: visibleFirst,
+                          diagnostic: diagnostic, parentIsTiny: true)
+        }
+        XCTAssertEqual(select("AXGroup"), .titled)
+        XCTAssertEqual(select("AXStaticText"), .titled)
+        XCTAssertEqual(select("AXStaticText", visibleFirst: true), .geometry)
+        XCTAssertEqual(select("AXGroup", diagnostic: true), .geometry)
+        for block in AXBranchPruning.reusableBlockClasses {
+            XCTAssertEqual(select("AXGroup", [block]), .geometry)
+        }
+        var point = CGPoint(x: 10, y: 30), size = CGSize(width: 120, height: 24)
+        let position = try XCTUnwrap(AXValueCreate(.cgPoint, &point))
+        let extent = try XCTUnwrap(AXValueCreate(.cgSize, &size))
+        let read = AXTraversalRead(layout: select("AXStaticText"),
+                                   values: [position, extent, [AXUIElement](), "Visible", NSNull()],
+                                   observation: nil) { _ in XCTFail("Unexpected retry"); return nil }
+        XCTAssertEqual(read.frame, CGRect(origin: point, size: size))
+        XCTAssertEqual(read.value, "Visible")
+        XCTAssertNil(read.title)
     }
 
     func testFailedSizeRetainsPositionTimingAndOtherValues() throws {
@@ -76,7 +101,7 @@ final class AXTraversalReadTests: XCTestCase {
         let child = AXUIElementCreateApplication(123)
         let observation = AXCoordinateObservation(request:tracker.request,startedNanoseconds:100,
                                                    endedNanoseconds:200,provenance:"native")
-        let batch = AXTraversalRead(layout:.control,values:[position,NSNull(),[child],"value","title"],
+        let batch = AXTraversalRead(layout:.titled,values:[position,NSNull(),[child],"value","title"],
                                     observation:observation) { name in
             XCTAssertEqual(name,"AXSize")
             tracker.last = nil
@@ -92,7 +117,7 @@ final class AXTraversalReadTests: XCTestCase {
     func testMalformedAndPerFieldErrorsDoNotFabricateTextOrChildren() {
         for values: [Any]? in [nil, ["truncated"], [NSNull(),NSNull(),NSNull(),NSNull(),NSNull()]] {
             var calls:[String] = []
-            let batch = AXTraversalRead(layout:.control,values:values,observation:nil) { name in
+            let batch = AXTraversalRead(layout:.titled,values:values,observation:nil) { name in
                 calls.append(name)
                 return nil
             }

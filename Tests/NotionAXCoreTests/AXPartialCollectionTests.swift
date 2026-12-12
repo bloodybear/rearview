@@ -331,7 +331,7 @@ final class AXPartialCollectionTests: XCTestCase {
         let baseline = store()
         baseline.boundaries[0].movesWithBody = true
         var point = box.origin, size = box.size
-        let names = AXTraversalRead.Layout.control.names as CFArray
+        let names = AXTraversalRead.Layout.titled.names as CFArray
         let key = AXPartialReadStore.Key(element:.init(value:a),name:"multiple:0",argument:.init(value:names))
         let fields: [Any] = [AXValueCreate(.cgPoint,&point)!, AXValueCreate(.cgSize,&size)!,
                              [b], "value", "control"]
@@ -339,7 +339,7 @@ final class AXPartialCollectionTests: XCTestCase {
         let moved = AXPartialReads(previous:baseline,scroll:.init(deltaY:10,body:CGRect(x:0,y:0,width:400,height:400)))
         try moved.prepare(dirty:[])
         let result = moved.read(a,name:key.name,argument:names) { XCTFail("Expected reuse"); return (.failure,nil) }
-        let read = AXTraversalRead(layout:.control,values:result.1 as? [Any],observation:nil) { _ in
+        let read = AXTraversalRead(layout:.titled,values:result.1 as? [Any],observation:nil) { _ in
             XCTFail("Expected a complete control batch"); return nil
         }
         XCTAssertEqual(read.frame,box.offsetBy(dx:0,dy:10))
