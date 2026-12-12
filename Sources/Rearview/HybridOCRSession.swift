@@ -301,14 +301,24 @@ enum HybridOCRLines {
 
     private func translate(_ requests: [HybridOCRText: RecognizedLine], selected: [RecognizedLine], target: Input) async {
         let frame = target.preview.frame
-        var visible = selected.filter { memo[HybridOCRText($0)] != nil }
-        var submitted = 0
+        // Keep this preview's completed text even if the bounded session
+        // memo rolls over while the other translations are pending.
+        var visible: [RecognizedLine] = []
+        var translated: [MirrorTranslation] = []
+        func append(_ line: RecognizedLine, _ text: String) {
+            visible.append(line)
+            translated.append(MirrorTranslation(frameID: target.id, line: line, translatedText: text))
+        }
+        for line in selected {
+            if let text = memo[HybridOCRText(line)] { append(line, text) }
+        }
+        var submitted = 0, publications = 0
+        var lastPublish = ContinuousClock.now
         func submit() {
             guard visible.count > submitted, !closed, !visionReady, !Task.isCancelled else { return }
             submitted = visible.count
-            let translated = visible.compactMap { line in
-                memo[HybridOCRText(line)].map { MirrorTranslation(frameID: target.id, line: line, translatedText: $0) }
-            }
+            publications += 1
+            lastPublish = .now
             let items = makeMirrorItems(frameID: target.id, recognizedLines: visible, translations: translated)
             publish(.init(frame: MirrorFrame(image: frame.image, translatedItems: items, frameID: target.id, ocrProvider: .yomi),
                           final: false, complete: false, provisional: true))
@@ -323,13 +333,18 @@ enum HybridOCRLines {
                     return (line, text)
                 }
             }
-            var first = visible.isEmpty
             for await (line, text) in group {
                 guard !closed, !visionReady, !Task.isCancelled else { group.cancelAll(); return }
                 guard let text, !text.isEmpty, text != line.sourceText else { continue }
                 remember(line, translation: text)
-                visible += selected.filter { HybridOCRText($0) == HybridOCRText(line) }
-                if first { submit(); first = false }
+                let key = HybridOCRText(line)
+                for match in selected where HybridOCRText(match) == key { append(match, text) }
+                // Deliver the first line immediately. For slow batches allow
+                // up to three more cumulative updates before the final flush.
+                if submitted == 0 || (publications < 4 && visible.count < selected.count &&
+                    lastPublish.duration(to: .now) >= .milliseconds(64)) {
+                    submit()
+                }
             }
         }
         submit()

@@ -244,6 +244,7 @@ private final class TestTranslationProvider: SessionTranslationProvider {
     var translations: [String: String]
     var gate: TestGate?
     var gatedSources: Set<String>?
+    var sourceGates: [String: TestGate] = [:]
     var failingSources: Set<String>
     private(set) var calls: [String] = []
     var options: [TranslationRequestOptions] = []
@@ -268,6 +269,7 @@ private final class TestTranslationProvider: SessionTranslationProvider {
 
     func translate(_ source: String) async throws -> String {
         calls.append(source)
+        if let pending = sourceGates[source] { await pending.wait() }
         if let gate, gatedSources == nil || gatedSources!.contains(source) { await gate.wait() }
         if failingSources.contains(source) { throw TestSessionError.translation }
         return translations[source] ?? source
@@ -2087,6 +2089,32 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             try await waitFor { output.frames.last?.frameID == 8 && coordinator.automaticOCRSettled }
             XCTAssertEqual(ocr.contexts.count, before + 1)
             XCTAssertEqual(ocr.contexts.last?.provider, .vision)
+        }
+    }
+
+    func testHybridPublishesCompletedRowsWhileTheLastPreviewTranslationIsBlocked() async throws {
+        let vision = TestGate(), middle = TestGate(), last = TestGate()
+        let batch = makeBatch(lines: OCRPreviewFixture.lines())
+        let ocr = TestOCRProvider(batch: batch)
+        ocr.byContext = { provider, _ in
+            if provider == .vision { await vision.wait() }
+            return batch
+        }
+        let translator = TestTranslationProvider(translations: ["日本語0": "처음", "日本語1": "중간", "日本語2": "끝"])
+        translator.sourceGates = ["日本語1": middle, "日本語2": last]
+        try await withHybridCoordinator(ocr: ocr, translator: translator) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { output.frames.last?.translatedItems.map(\.translatedText) == ["처음"] }
+            try await Task.sleep(for: .milliseconds(95))
+            await middle.release()
+            try await waitFor { output.frames.last?.translatedItems.map(\.translatedText) == ["처음", "중간"] }
+            XCTAssertTrue(output.frames.last!.translatedItems.allSatisfy { $0.ocrProvider == .yomi })
+            XCTAssertFalse(coordinator.automaticOCRSettled)
+            await last.release()
+            try await waitFor { output.frames.last?.translatedItems.count == 3 }
+            await vision.release()
+            try await waitFor { coordinator.automaticOCRSettled }
+            XCTAssertEqual(output.frames.last?.translatedItems.map(\.translatedText), ["처음", "중간", "끝"])
         }
     }
 
