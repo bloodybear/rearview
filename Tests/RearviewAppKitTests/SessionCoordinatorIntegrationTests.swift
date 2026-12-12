@@ -1968,6 +1968,29 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await coordinator.stop()
     }
 
+    func testHybridAtomicWaitsForVisionWithoutRequestingProvisionalTranslations() async throws {
+        let gate = TestGate()
+        let batch = makeBatch(lines: OCRPreviewFixture.lines())
+        let ocr = TestOCRProvider(batch: batch)
+        ocr.byContext = { provider, _ in
+            if provider == .vision { await gate.wait() }
+            return batch
+        }
+        let translator = TestTranslationProvider(translations: ["日本語0": "처음", "日本語1": "중간", "日本語2": "끝"])
+        try await withHybridCoordinator(ocr: ocr, translator: translator, style: .atomic) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { ocr.contexts.contains { $0.provider == .yomi } }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(output.frames.isEmpty)
+            XCTAssertTrue(translator.calls.isEmpty)
+            await gate.release()
+            try await waitFor { !output.frames.isEmpty && coordinator.automaticOCRSettled }
+            XCTAssertEqual(output.frames.count, 1)
+            XCTAssertEqual(output.frames.last?.translatedItems.count, 3)
+            XCTAssertEqual(translator.calls.count, 3)
+        }
+    }
+
     func testHybridRechecksEditedPixelsWhenDownsamplingMissesTheChange() async throws {
         let initial = OCRPreviewFixture.capture(1)
         let edited = OCRPreviewFixture.capture(2, edited: 2, tiny: true)
@@ -1975,7 +1998,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         let b = try XCTUnwrap(FrameComparisonImage.make(edited.image, frameID: 2, divisor: 16))
         XCTAssertEqual(b.regions(comparedTo: a), [])
         let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
-        try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:])) { coordinator, capture, output in
+        try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:]), style: .progressive) { coordinator, capture, output in
             capture.emit(initial.image, frameID: 1)
             try await waitFor { output.frames.last?.translatedItems.count == 3 && coordinator.automaticOCRSettled }
             let start = output.frames.count
@@ -2011,7 +2034,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     func testHybridExplicitRefreshSupersedesThePendingIdleTimer() async throws {
         let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
-        try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:])) { coordinator, capture, output in
+        try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:]), style: .progressive) { coordinator, capture, output in
             capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
             try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.translatedItems.count == 3 }
             capture.emit(OCRPreviewFixture.capture(2, shift: 30).image, frameID: 2)
@@ -2109,7 +2132,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         }
         let translator = TestTranslationProvider(translations: ["日本語0": "처음", "日本語1": "중간", "日本語2": "끝"])
         translator.sourceGates = ["日本語1": middle, "日本語2": last]
-        try await withHybridCoordinator(ocr: ocr, translator: translator) { coordinator, capture, output in
+        try await withHybridCoordinator(ocr: ocr, translator: translator, style: .progressive) { coordinator, capture, output in
             capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
             try await waitFor { output.frames.last?.translatedItems.map(\.translatedText) == ["처음"] }
             try await Task.sleep(for: .milliseconds(95))
@@ -2135,7 +2158,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             return yomi
         }
         let translator = TestTranslationProvider(translations: ["日本語0": "머리", "日本語1": "첫줄", "日本語2": "끝줄"])
-        try await withHybridCoordinator(ocr: ocr, translator: translator) { coordinator, capture, output in
+        try await withHybridCoordinator(ocr: ocr, translator: translator, style: .progressive) { coordinator, capture, output in
             capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
             try await waitFor { output.frames.last?.translatedItems.count == 3 }
             XCTAssertTrue(output.frames.last!.translatedItems.allSatisfy { $0.ocrProvider == .yomi })
@@ -2180,7 +2203,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     func testHybridScrollProjectsBeforeIdleAndIdenticalInputsDoNotDelayVision() async throws {
         let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
         let translator = TestTranslationProvider(translations: [:])
-        try await withHybridCoordinator(ocr: ocr, translator: translator) { coordinator, capture, output in
+        try await withHybridCoordinator(ocr: ocr, translator: translator, style: .progressive) { coordinator, capture, output in
             capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
             try await waitFor { output.frames.last?.translatedItems.count == 3 && coordinator.automaticOCRSettled }
             let start = ContinuousClock.now
