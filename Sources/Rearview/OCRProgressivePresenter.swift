@@ -78,6 +78,7 @@ actor OCRPreviewWorker {
         let provisional: Bool
     }
     private var history: [Source] = []
+    private var lastCompleteDisplay: UInt64?
     private var live: (id: UInt64, pixels: AXPreviewPixels)?
     private let scale: CGFloat
     init(scale: CGFloat) { self.scale = scale }
@@ -140,6 +141,13 @@ actor OCRPreviewWorker {
                     temporary.insert(source, at: 0)
                 } else {
                     confirmed.removeAll { !$0.final || $0.frame.frameID == frame.frameID }
+                    // A → B → A → C should keep A for the next reversal.
+                    // Only change eviction order when inserting C, leaving
+                    // B as the recognition reference during the return to A.
+                    if let index = confirmed.firstIndex(where: { $0.frame.frameID == lastCompleteDisplay }), index > 0 {
+                        let visible = confirmed.remove(at: index)
+                        confirmed.insert(visible, at: 0)
+                    }
                     confirmed.insert(source, at: 0)
                     if update.complete { temporary.removeAll() }
                 }
@@ -156,6 +164,7 @@ actor OCRPreviewWorker {
         if let exact = history.first(where: {
             $0.complete && ($0.frame.frameID == capture.id || $0.pixels.data == pixels.data)
         }) {
+            lastCompleteDisplay = exact.frame.frameID
             var frame = MirrorFrame(image: capture.image, translatedItems: exact.frame.translatedItems,
                 ocrDebugItems: exact.frame.ocrDebugItems, frameID: capture.id, ocrProvider: provider)
             frame.isTransientOCR = exact.frame.frameID != capture.id

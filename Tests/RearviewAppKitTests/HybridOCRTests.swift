@@ -46,6 +46,10 @@ import XCTest
         input.confirmedVisible = 3
         let covered = HybridOCRPlan(input, first: false, scene: false)
         XCTAssertEqual(covered.budget, 0)
+        XCTAssertEqual(covered.delay, .zero)
+        let burst = HybridOCRPlan(input, first: false, scene: false, continuous: true)
+        XCTAssertEqual(burst.delay, .milliseconds(190))
+        XCTAssertEqual(burst.budget, 0)
         input.confirmedVisible = 2
         let scroll = HybridOCRPlan(input, first: false, scene: false)
         XCTAssertEqual(scroll.budget, 8)

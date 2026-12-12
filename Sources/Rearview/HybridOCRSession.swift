@@ -14,9 +14,9 @@ struct HybridOCRPlan: Equatable {
         let local = !first && !scene && observation.localEdit && observation.moved == 0
         let covered = observation.confirmedCount > 0 &&
             observation.confirmedVisible * 4 >= observation.confirmedCount * 3
-        // A single edit can use Vision immediately. During typing or a
-        // return scroll, starting Vision every 150 ms starves confirmation.
-        if first || (!continuous && (scene || local)) {
+        // After a pause the first small scroll can leave just one or two
+        // new rows. Begin Vision now and debounce subsequent movement.
+        if first || (!continuous && (scene || local || covered)) {
             delay = .zero
         } else if local || (covered && observation.exposedBand != nil) {
             delay = .milliseconds(190)

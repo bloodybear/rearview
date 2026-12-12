@@ -99,6 +99,25 @@ struct OCRPreviewFixture {
         XCTAssertEqual(reversed?.frame.translatedItems.map(\.id), lines.map(\.id))
     }
 
+    func testLatestRestoredScreenSurvivesANewRecognitionWithoutChangingTheReference() async throws {
+        let worker = OCRPreviewWorker(scale: 1)
+        let first = Fixture.capture(1), second = Fixture.capture(2, edited: 1)
+        for input in [first, second] {
+            _ = await worker.compose(input, update: .init(frame: Fixture.frame(input, Fixture.lines()),
+                final: true, complete: true), allowScroll: true, provider: .vision)
+        }
+        let restored = await worker.compose(Fixture.capture(3), update: nil, allowScroll: true, provider: .vision)
+        XCTAssertEqual(restored?.canonicalID, 1)
+        let next = Fixture.capture(4, edited: 2)
+        let moving = await worker.compose(next, update: nil, allowScroll: true, provider: .vision)
+        XCTAssertEqual(moving?.damage?.reference, 2)
+        _ = await worker.compose(next, update: .init(frame: Fixture.frame(next, Fixture.lines()),
+            final: true, complete: true), allowScroll: true, provider: .vision)
+        let again = await worker.compose(Fixture.capture(5), update: nil, allowScroll: true, provider: .vision)
+        XCTAssertEqual(again?.canonicalID, 1)
+        XCTAssertTrue(try XCTUnwrap(again?.hasCompleteMatch))
+    }
+
     func testPartialResultsDoNotCoverValidTranslationsWithPendingSource() async throws {
         let worker = OCRPreviewWorker(scale: 1)
         let initial = Fixture.capture(1), next = Fixture.capture(2, edited: 0)
