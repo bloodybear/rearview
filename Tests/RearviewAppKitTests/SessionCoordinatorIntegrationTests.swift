@@ -315,6 +315,102 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 
 #if !LST_EXCLUDE_DEBUG_FEATURES
+    /// Opt in with a local trace and verified still intervals. Use captured
+    /// paragraphs, translations and timing without calling a live service.
+    func testRecordedAXStillIntervalsPreservePaint() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["REARVIEW_STILL_TRACE"], let ranges = env["REARVIEW_STILL_RANGES"] else {
+            throw XCTSkip("Requires a trace and capture key intervals, e.g. 3-15,22-40")
+        }
+        let root = URL(fileURLWithPath: path)
+        let events = try Data(contentsOf: root.appendingPathComponent("events.jsonl")).split(separator: 10).map {
+            try JSONDecoder().decode(RefreshTraceRow.self, from: Data($0))
+        }
+        let byCapture = Dictionary(grouping: events, by: { $0.capture ?? "" })
+        let defaults = UserDefaults.standard
+        let keys = [AXPartialPreference.key, AXCoordinateCorrection.enabledKey, RefreshMode.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(true, forKey: AXPartialPreference.key)
+        defaults.set(false, forKey: AXCoordinateCorrection.enabledKey)
+        let (screen, _) = try makeScreenAndSelection()
+        let target = CaptureTarget.application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame))
+        let parts = ranges.split(separator: ",")
+        XCTAssertFalse(parts.isEmpty)
+        for part in parts {
+            let bounds = part.split(separator: "-").compactMap { Int($0) }
+            guard bounds.count == 2, bounds[1] > bounds[0] else { return XCTFail("Invalid capture interval") }
+            let first = try XCTUnwrap(byCapture["capture-\(bounds[0])"])
+            let task = try XCTUnwrap(first.last { $0.event == "asset" && $0.fields["label"] == "ax-translations.json" }?.task)
+            func asset(_ name: String) throws -> Data {
+                let file = try XCTUnwrap(first.last {
+                    $0.task == task && $0.event == "asset" && $0.fields["label"] == name
+                }?.fields["file"])
+                return try Data(contentsOf: root.appendingPathComponent(file))
+            }
+            let snapshot = try AXExtractionSnapshot(nodes: asset("ax-nodes.json"), selected: asset("ax-selected.json"),
+                paragraphs: asset("ax-paragraphs.json"), metadata: asset("ax-metadata.json"))
+            let translations = try XCTUnwrap(JSONSerialization.jsonObject(with: asset("ax-translations.json")) as? [[String:Any]])
+            var savedResults: [String:String] = [:]
+            for entry in translations where entry["status"] as? String == "translated" {
+                if let source = entry["source"] as? String { savedResults[source] = entry["translation"] as? String }
+            }
+            XCTAssertFalse(savedResults.isEmpty)
+            let capture = TestCaptureProvider(), output = TestOutputSink(), ax = TestAXProvider(snapshot: snapshot)
+            let broker = TestTranslationProvider(translations: savedResults)
+            let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+                ocr: TestOCRProvider(batch: makeBatch(lines: [])), ax: ax, outputSink: output, createsOutputWindow: false,
+                initialTextExtractionMode: .ax)
+            coordinatorsUnderTest.append(coordinator)
+            let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: snapshot.metadata) as? [String:Any])
+            let region = try XCTUnwrap(metadata["selectionRegion"] as? [String:Double])
+            let selection = try CGRect(x: XCTUnwrap(region["x"]), y: XCTUnwrap(region["y"]),
+                                       width: XCTUnwrap(region["width"]), height: XCTUnwrap(region["height"]))
+            try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .progressive, captureTarget: target)
+            coordinator.setRefreshMode(.automatic)
+            coordinator.setPaused(false)
+            var start = ContinuousClock.now, reference: UInt64 = 0
+            var submissions = 0, requests = 0, paint = 0
+            for index in bounds[0]...bounds[1] {
+                let rows = try XCTUnwrap(byCapture["capture-\(index)"])
+                let fields = try XCTUnwrap(rows.first { $0.event == "capture" }?.fields)
+                let received = try XCTUnwrap(rows.first { $0.event == "capture.received" }?.fields["receivedAt"].flatMap(UInt64.init))
+                let url = try root.appendingPathComponent(XCTUnwrap(fields["image"]))
+                let src = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately:true] as CFDictionary))
+                let scale = try XCTUnwrap(fields["scale"].flatMap(Double.init))
+                if index == bounds[0] {
+                    capture.emit(image, frameID: UInt64(index), scale: scale)
+                    try await waitFor { coordinator.latestAXTranslation != nil && coordinator.automaticOCRSettled }
+                    paint = output.frames.last?.axPaintCount ?? 0
+                    XCTAssertGreaterThan(paint, 0)
+                    requests = broker.calls.count
+                    submissions = output.frames.count
+                    reference = received
+                    start = .now
+                    continue
+                }
+                guard received >= reference else { return XCTFail("Capture timing out of order") }
+                try await Task.sleep(until: start + .nanoseconds(received - reference), clock: .continuous)
+                capture.emit(image, frameID: UInt64(index), scale: scale)
+                try await waitFor { coordinator.diagnostics.events.contains {
+                    $0.name == "change.analyzed" && $0.fields["frameID"] == String(index)
+                } }
+            }
+            let calls = await ax.calls
+            let events = coordinator.diagnostics.events
+            let holds = events.filter { $0.name == "change.analyzed" && $0.fields["reason"]?.hasPrefix("caret_") == true }
+            XCTAssertEqual(calls, 1)
+            XCTAssertEqual(broker.calls.count, requests)
+            XCTAssertEqual(output.frames.count, submissions)
+            XCTAssertEqual(output.frames.last?.axPaintCount, paint)
+            XCTAssertFalse(events.contains { $0.name == "ax.settle.armed" })
+            print("Still interval \(part): paint=\(paint), caret decisions=\(holds.count), additional collections=\(calls-1), translations=\(broker.calls.count-requests), submissions=\(output.frames.count-submissions)")
+            await coordinator.stop()
+        }
+    }
+
     func testNormalSessionStartupDoesNotWaitForTraceFinalization() async throws {
         let trace=RefreshTrace.shared,root=FileManager.default.temporaryDirectory.appendingPathComponent("TraceSession-\(UUID())")
         defer { try? FileManager.default.removeItem(at:root) }
