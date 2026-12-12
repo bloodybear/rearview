@@ -128,7 +128,9 @@ import Darwin
                     c.setRefreshMode(.automatic);c.setPaused(false)
                     let startDeadline=ContinuousClock.now + .seconds(15)
                     while output.current == nil || (progressive && !c.automaticOCRSettled), ContinuousClock.now < startDeadline {try await Task.sleep(for:.milliseconds(20))}
-                    guard output.current != nil else {throw CocoaError(.coderValueNotFound)}
+                    guard output.current != nil, !progressive || c.automaticOCRSettled else {
+                        throw CocoaError(.coderValueNotFound)
+                    }
                     func cpu() -> Double {
                         var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
                         return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec)/1e6
@@ -154,9 +156,21 @@ import Darwin
                         var drawnAt:Double?, frameID:UInt64?, submittedAt:Double?
                         while ContinuousClock.now<deadline {
                             if let frame=output.current,frame.frameID>before,
-                               frame.ocrDebugItems.contains(where:{(!progressive || $0.status == .success) && target.intersects($0.normalizedRect) && ($0.rawText?.filter { !$0.isWhitespace }.contains(changed ? "変更":(document ? "設計":"設定")) == true)}) {
+                               frame.ocrDebugItems.contains(where:{(!progressive || $0.status == .success) && target.intersects($0.normalizedRect) && ($0.rawText?.filter { !$0.isWhitespace }.contains(changed ? "変更した":(document ? "設計":"設定")) == true)}) {
                                 if submittedAt==nil {submittedAt=Double(DispatchTime.now().uptimeNanoseconds)/1e9}
-                                if let event=c.diagnosticEventsForMeasurement.first(where:{$0.name=="display.drawn" && ($0.fields["shownCaptureID"] ?? $0.fields["processingFrameID"])==String(frame.frameID) && $0.fields["hasComposite"]=="true" && $0.fields["windowVisible"]=="true"}) {
+                                // Identical pixels can restore a confirmed screen after the
+                                // original job and its diagnostic context have been evicted.
+                                // The preview callback runs only for a real, visible composite.
+                                if let event = c.diagnosticEventsForMeasurement.first(where: { event in
+                                    let fields = event.fields
+                                    if progressive {
+                                        return event.name == "ocr.preview.drawn" && fields["frameID"] == String(frame.frameID)
+                                            && fields["confirmed"] == "true" && (Int(fields["painted"] ?? "") ?? 0) > 0
+                                    }
+                                    return event.name == "display.drawn"
+                                        && (fields["shownCaptureID"] ?? fields["processingFrameID"]) == String(frame.frameID)
+                                        && fields["hasComposite"] == "true" && fields["windowVisible"] == "true"
+                                }) {
                                     drawnAt=event.uptime;frameID=frame.frameID;break
                                 }
                             }
