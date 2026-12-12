@@ -50,19 +50,11 @@ struct OCRPreviewResult: Sendable {
     let canonicalID: UInt64?
     let carried: Int
     let moved: Int
-    var changed: Bool
     var confirmedCount = 0
     var confirmedVisible = 0
     var localEdit = false
     var exposedBand: CGRect?
     var hasCompleteMatch = false
-    var damage: OCRPreviewDamage?
-}
-
-struct OCRPreviewDamage: Sendable {
-    let reference: UInt64
-    let input: UInt64
-    let regions: [CGRect]
 }
 
 /// Owns the expensive pixel comparisons off the main actor. Committed OCR
@@ -89,24 +81,6 @@ actor OCRPreviewWorker {
             0.12 * min(box.width * box.height, other.width * other.height)
     }
 
-    /// The grid can miss a one-character edit. Identify a narrow run of
-    /// changed rows without allocating a second full resolution difference map.
-    private static func isLocal(_ previous: FramePixels?, _ current: FramePixels) -> Bool {
-        guard let previous, previous.compatible(current) else { return false }
-        let stride = current.width * 4
-        return previous.data.withUnsafeBytes { (a: UnsafeRawBufferPointer) in
-            current.data.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
-                func changed(_ row: Int) -> Bool {
-                    memcmp(a.baseAddress! + row * stride, b.baseAddress! + row * stride, stride) != 0
-                }
-                guard let first = (0..<current.height).first(where: changed) else { return true }
-                let last = first + current.height / 5 + 1
-                return last >= current.height || memcmp(a.baseAddress! + last * stride,
-                    b.baseAddress! + last * stride, (current.height - last) * stride) == 0
-            }
-        }
-    }
-
     private static func exposedBand(_ placements: [AXPreviewTracking.Placement], lines: [MirrorItem],
                                     height: Int) -> CGRect? {
         let moving = placements.filter { $0.dy != 0 }
@@ -119,13 +93,10 @@ actor OCRPreviewWorker {
     }
 
     func compose(_ capture: AXPreviewCapture, update: OCRPreviewUpdate?, allowScroll: Bool,
-                 provider: OCRProvider, force: Bool = false) -> OCRPreviewResult? {
+                 provider: OCRProvider) -> OCRPreviewResult? {
         let pixels = live?.id == capture.id ? live?.pixels : FramePixels(capture.image)
         guard let pixels, !Task.isCancelled else { return nil }
-        let changed = live?.pixels.data != pixels.data
-        let localEdit = changed && Self.isLocal(live?.pixels, pixels)
         live = (capture.id, pixels)
-        guard force || changed || update != nil else { return nil }
         if let update {
             let frame = update.frame
             let original = frame.frameID == capture.id ? pixels :
@@ -169,9 +140,9 @@ actor OCRPreviewWorker {
                 ocrDebugItems: exact.frame.ocrDebugItems, frameID: capture.id, ocrProvider: provider)
             frame.isTransientOCR = exact.frame.frameID != capture.id
             return OCRPreviewResult(frame: frame, canonicalID: exact.frame.frameID,
-                carried: exact.frame.frameID == capture.id ? 0 : exact.translated.count, moved: 0, changed: changed,
+                carried: exact.frame.frameID == capture.id ? 0 : exact.translated.count, moved: 0,
                 confirmedCount: exact.translated.count, confirmedVisible: exact.translated.count,
-                localEdit: localEdit, hasCompleteMatch: true)
+                hasCompleteMatch: true)
         }
         var items: [MirrorItem] = []
         var ids = Set<UUID>()
@@ -181,7 +152,6 @@ actor OCRPreviewWorker {
         var canonical: UInt64?
         var confirmedCount = 0, confirmedVisible = 0
         var band: CGRect?
-        var damage: OCRPreviewDamage?
         let reference = history.firstIndex { $0.final && !$0.provisional }
         for index in history.indices {
             guard !Task.isCancelled else { return nil }
@@ -204,21 +174,6 @@ actor OCRPreviewWorker {
                 confirmedCount = lines.count
                 confirmedVisible = placements.count
                 band = Self.exposedBand(placements, lines: lines, height: pixels.height)
-                if placements.count < lines.count, placements.allSatisfy({ $0.dy == 0 }),
-                   let projection = history[index].projection {
-                    // Ambiguous or low-contrast anchors cannot justify moving
-                    // a mask. They are not evidence that a region changed.
-                    let retained = Set(placements.map(\.index))
-                    let original = history[index].pixels
-                    let regions = lines.indices.compactMap { i -> CGRect? in
-                        guard !retained.contains(i), !original.matches(projection.areas[i], in: pixels, dy: 0)
-                        else { return nil }
-                        return OCRPartialSnapshot.pixels(lines[i].normalizedRect, size: projection.size)
-                    }
-                    if !regions.isEmpty {
-                        damage = OCRPreviewDamage(reference: frame.frameID, input: capture.id, regions: regions)
-                    }
-                }
             }
             let size = CGSize(width: pixels.width, height: pixels.height)
             let higherPriority = items
@@ -240,19 +195,21 @@ actor OCRPreviewWorker {
                                 frameID: capture.id, ocrProvider: provider)
         frame.isTransientOCR = true
         return OCRPreviewResult(frame: frame, canonicalID: canonical, carried: carried, moved: moved,
-            changed: changed, confirmedCount: confirmedCount, confirmedVisible: confirmedVisible,
-            localEdit: localEdit, exposedBand: band, damage: damage)
+            confirmedCount: confirmedCount, confirmedVisible: confirmedVisible,
+            exposedBand: band)
     }
 }
 
-/// One comparison in flight, one latest capture and one cumulative translation
-/// update. A burst of cache hits cannot enqueue a redraw per line.
-@MainActor final class OCRProgressivePresenter {
+/// One projection in flight, one newest capture and one cumulative update.
+/// A hybrid request can use confirmed coverage even without a display callback.
+/// Only a newly admitted input can consume a recognition callback.
+@MainActor final class OCRFrameProjection {
     let scope: AXProgressivePresenter.Scope
     private let worker: OCRPreviewWorker
     private let provider: OCRProvider
-    private let display: (OCRPreviewResult) -> Void
-    private var live: AXPreviewCapture
+    private let display: ((OCRPreviewResult) -> Void)?
+    private var observation: ((OCRPreviewResult) -> Void)?
+    private var live: AXPreviewCapture?
     private var pending: OCRPreviewUpdate?
     private var temporary: OCRPreviewUpdate?
     private var processing: Task<Void, Never>?
@@ -260,14 +217,11 @@ actor OCRPreviewWorker {
     private var dirty = false
     var busy: Bool { processing != nil }
 
-    init(scope: AXProgressivePresenter.Scope, capture: AXPreviewCapture, provider: OCRProvider,
-         display: @escaping (OCRPreviewResult) -> Void) {
+    init(scope: AXProgressivePresenter.Scope, provider: OCRProvider, display: ((OCRPreviewResult) -> Void)?) {
         self.scope = scope
-        self.worker = OCRPreviewWorker(scale: scope.scale)
+        worker = OCRPreviewWorker(scale: scope.scale)
         self.provider = provider
         self.display = display
-        live = capture
-        drain()
     }
 
     func invalidate() {
@@ -275,11 +229,13 @@ actor OCRPreviewWorker {
         processing?.cancel()
         pending = nil
         temporary = nil
+        observation = nil
     }
 
-    func receive(_ capture: AXPreviewCapture) {
-        guard !invalidated, capture.id > live.id else { return }
+    func receive(_ capture: AXPreviewCapture, observe: ((OCRPreviewResult) -> Void)? = nil) {
+        guard !invalidated, live.map({ capture.id > $0.id }) ?? true else { return }
         live = capture
+        observation = observe
         drain()
     }
 
@@ -300,25 +256,24 @@ actor OCRPreviewWorker {
         processing = Task { [weak self] in
             guard let self else { return }
             defer { processing = nil }
-            var missed = false
-            var missedChange = false
-            while dirty && !invalidated {
+            while dirty && !invalidated, let capture = live {
                 dirty = false
-                let capture = live, update = pending ?? temporary
+                let update = pending ?? temporary
                 if pending != nil { pending = nil } else { temporary = nil }
                 dirty = temporary != nil
                 let result = await worker.compose(capture, update: update,
-                    allowScroll: OCRScrollPreference.enabled(), provider: provider, force: missed)
+                    allowScroll: OCRScrollPreference.enabled(), provider: provider)
                 guard !invalidated, !Task.isCancelled else { return }
-                if var result {
-                    missed = capture.id != live.id
-                    if missed {
-                        missedChange = missedChange || result.changed
-                    } else {
-                        result.changed = result.changed || missedChange
-                        missedChange = false
-                        display(result)
-                    }
+                guard capture.id == live?.id else { continue }
+                let notify = observation
+                observation = nil
+                if let result {
+                    notify?(result)
+                    if !invalidated { display?(result) }
+                } else if let notify {
+                    // Missing projection evidence must never strand Vision.
+                    let frame = MirrorFrame(image: capture.image, translatedItems: [], frameID: capture.id, ocrProvider: provider)
+                    notify(OCRPreviewResult(frame: frame, canonicalID: nil, carried: 0, moved: 0))
                 }
             }
         }

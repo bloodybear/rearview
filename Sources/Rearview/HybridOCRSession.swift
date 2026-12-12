@@ -127,7 +127,7 @@ enum HybridOCRLines {
     private let includesEnglish: Bool
     private let protection: Bool
     private let scale: Double
-    private let publish: (OCRPreviewUpdate) -> Void
+    private let publish: ((OCRPreviewUpdate) -> Void)?
     private let confirm: (UInt64) -> Void
     private let event: (String, [String: String]) -> Void
     private var latest: Input?
@@ -150,7 +150,7 @@ enum HybridOCRLines {
 
     init(ocr: any SessionOCRProvider, broker: any SessionTranslationProvider,
          direction: TranslationDirection, includesEnglish: Bool, protection: Bool, scale: Double,
-         publish: @escaping (OCRPreviewUpdate) -> Void, confirm: @escaping (UInt64) -> Void,
+         publish: ((OCRPreviewUpdate) -> Void)?, confirm: @escaping (UInt64) -> Void,
          event: @escaping (String, [String: String]) -> Void) {
         self.ocr = ocr
         self.broker = broker
@@ -233,7 +233,7 @@ enum HybridOCRLines {
     }
 
     func remember(_ line: RecognizedLine, translation: String) {
-        guard !closed, !translation.isEmpty, translation != line.sourceText else { return }
+        guard publish != nil, !closed, !translation.isEmpty, translation != line.sourceText else { return }
         if memo.count >= 512 { memo.removeAll(keepingCapacity: true) }
         memo[HybridOCRText(line)] = translation
     }
@@ -280,10 +280,18 @@ enum HybridOCRLines {
                     rawObservationCount: batch.rawObservationCount, missingCandidateCount: batch.missingCandidateCount,
                     confidenceRejected: batch.confidenceRejected))
             } else {
+                guard publish != nil else { return }
                 lines = await HybridOCRLines.projected(lines, from: frame.image, to: target.preview.frame.image,
                     scale: scale, allowScroll: OCRScrollPreference.enabled())
             }
             guard !closed, !visionReady, !Task.isCancelled, latest?.id == target.id, target.plan.budget > 0 else { return }
+            // Atomic presentation uses the same-frame evidence above but
+            // never requests translations for a provisional result.
+            guard publish != nil else {
+                event("yomi", ["frameID": String(input.id), "target": String(target.id),
+                    "candidates": String(lines.count), "requested": "0", "purpose": "evidence"])
+                return
+            }
             let occupied = target.preview.frame.translatedItems.filter(\.isTranslated).map(\.normalizedRect)
             let selected = HybridOCRLines.select(lines, occupied: occupied, plan: target.plan, cached: Set(memo.keys))
             var requests: [HybridOCRText: RecognizedLine] = [:]
@@ -320,7 +328,7 @@ enum HybridOCRLines {
             publications += 1
             lastPublish = .now
             let items = makeMirrorItems(frameID: target.id, recognizedLines: visible, translations: translated)
-            publish(.init(frame: MirrorFrame(image: frame.image, translatedItems: items, frameID: target.id, ocrProvider: .yomi),
+            publish?(.init(frame: MirrorFrame(image: frame.image, translatedItems: items, frameID: target.id, ocrProvider: .yomi),
                           final: false, complete: false, provisional: true))
         }
         submit()

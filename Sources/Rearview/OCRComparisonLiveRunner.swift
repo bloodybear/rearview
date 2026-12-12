@@ -68,7 +68,7 @@ import Darwin
             let fps = min(CapturePolicy.targetFPSRange.upperBound, max(CapturePolicy.targetFPSRange.lowerBound, option("--capture-fps", 12)))
             let overlay = args.contains("--overlay")
             let hybrid = args.contains("--hybrid-only")
-            let progressive = hybrid || args.contains("--progressive")
+            let progressive = args.contains("--progressive")
             defaults.set(fps,forKey:CapturePolicy.targetFPSKey)
             defaults.set(interval,forKey:"realtimeOCRIntervalMilliseconds");defaults.set(hybrid ? option("--yomi-interval",250) : interval,forKey:"ocr.yomi.minimumIntervalMilliseconds")
             defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue,forKey:RefinementOCRPolicy.automaticStrategyKey)

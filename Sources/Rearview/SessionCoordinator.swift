@@ -488,7 +488,7 @@ final class SessionCoordinator {
     }
     var automaticOCRSettled: Bool {
         ocrTask == nil && comparisonTask == nil && ocrWakeTask == nil && pendingAutomaticFrame.value == nil
-            && ocrPreview?.busy != true && hybridOCR?.busy != true
+            && ocrProjection?.busy != true && hybridOCR?.busy != true
     }
     private var fullComparisonAfterFrame: UInt64?
     private var contentRevision = 0 {
@@ -498,9 +498,8 @@ final class SessionCoordinator {
         }
     }
     private var hybridOCR: HybridOCRSession?
-    private var hybridInput: (frame: FrameEnvelope, scene: Bool)?
     private var hybridTarget: FrameEnvelope?
-    private var ocrPreview: OCRProgressivePresenter?
+    private var ocrProjection: OCRFrameProjection?
     private var axPreview: AXProgressivePresenter?
     private var processingFrames = false
     private var latestFrame: FrameEnvelope?
@@ -739,7 +738,7 @@ final class SessionCoordinator {
     }
 
     private var usesOCRPreview: Bool {
-        !usesAXExtraction && (mirrorUpdateStyle == .progressive || usesAutomaticHybrid)
+        !usesAXExtraction && mirrorUpdateStyle == .progressive
     }
 
     private var selectedOCRName: String {
@@ -749,35 +748,54 @@ final class SessionCoordinator {
     private func resetOCRPreview() {
         hybridOCR?.invalidate()
         hybridOCR = nil
-        hybridInput = nil
         hybridTarget = nil
-        ocrPreview?.invalidate()
-        ocrPreview = nil
+        ocrProjection?.invalidate()
+        ocrProjection = nil
     }
 
-    private func receiveOCRPreview(_ frame: FrameEnvelope) {
-        guard usesOCRPreview else { return }
+    private func displayOCRProjection(_ result: OCRPreviewResult) {
+        diagnostics.event("ocr.preview.submitted", ["frameID": String(result.frame.frameID),
+            "carried": String(result.carried), "moved": String(result.moved),
+            "confirmedFrameID": result.canonicalID.map(String.init) ?? ""])
+        display(result.frame, ocrPresentation: result)
+    }
+
+    private func projection(for frame: FrameEnvelope) -> OCRFrameProjection {
         let scope = previewScope(for: frame)
-        if let ocrPreview, scope == ocrPreview.scope {
-            ocrPreview.receive(frame.previewCapture)
-            return
-        }
+        if let current = ocrProjection, current.scope == scope { return current }
         resetOCRPreview()
-        ocrPreview = OCRProgressivePresenter(scope: scope, capture: frame.previewCapture, provider: .load()) {
-            [weak self] result in
-            guard let self else { return }
-            self.diagnostics.event("ocr.preview.submitted", ["frameID": String(result.frame.frameID),
-                "carried": String(result.carried), "moved": String(result.moved),
-                "confirmedFrameID": result.canonicalID.map(String.init) ?? ""])
-            self.display(result.frame, ocrPresentation: result)
-            self.observeOCRPreview(result)
-        }
-        if usesAutomaticHybrid {
+        let show: ((OCRPreviewResult) -> Void)? = usesOCRPreview
+            ? { [weak self] in self?.displayOCRProjection($0) } : nil
+        let projection = OCRFrameProjection(scope: scope, provider: .load(), display: show)
+        ocrProjection = projection
+        return projection
+    }
+
+    private func admitHybrid(_ frame: FrameEnvelope, scene: Bool, local: Bool) {
+        let projection = projection(for: frame)
+        if hybridOCR == nil {
+            let publish: ((OCRPreviewUpdate) -> Void)? = usesOCRPreview
+                ? { [weak projection] in projection?.submit($0) } : nil
             hybridOCR = HybridOCRSession(ocr: ocr, broker: broker, direction: translationDirection,
                 includesEnglish: includesEnglish, protection: protectsNonSourceText, scale: frame.captureScale,
-                publish: { [weak self] update in self?.ocrPreview?.submit(update) },
-                confirm: { [weak self] id in self?.confirmHybridFrame(id) },
+                publish: publish, confirm: { [weak self] id in self?.confirmHybridFrame(id) },
                 event: { [weak self] name, fields in self?.diagnostics.event("ocr.hybrid." + name, fields) })
+        }
+        cancelSupersededOCR()
+        hybridTarget = frame
+        projection.receive(frame.previewCapture) { [weak self] result in
+            guard let self, self.hybridTarget?.id == frame.id, self.usesAutomaticHybrid else { return }
+            var coverage = result
+            coverage.localEdit = local
+            if coverage.moved > 0 || scene { self.fullComparisonAfterFrame = frame.id }
+            self.hybridOCR?.observe(coverage, scene: scene && coverage.moved == 0)
+            if coverage.hasCompleteMatch && !self.usesOCRPreview {
+                // A complete previously confirmed screen can be restored as
+                // one batch. It does not replace the recognition baseline.
+                var restored = coverage.frame
+                restored.isTransientOCR = false
+                self.display(restored)
+            }
         }
     }
 
@@ -793,20 +811,6 @@ final class SessionCoordinator {
         delayedRefinementTask = nil
         pendingAutomaticFrame.clear()
         cancelProcessingStatus()
-    }
-
-    private func observeOCRPreview(_ result: OCRPreviewResult) {
-        guard result.changed, acceptingFrames, !paused, refreshMode == .automatic,
-              !captureSuspended, selectionSuspension == nil, !modeTransitionInProgress else { return }
-        guard usesAutomaticHybrid else { return }
-        guard let input = hybridInput, input.frame.id == result.frame.frameID, let hybridOCR else { return }
-        // Use the first ID for a distinct capture. Repeated identical frames
-        // must neither postpone settling nor cause a late result to be lost.
-        hybridInput = nil
-        hybridTarget = input.frame
-        cancelSupersededOCR()
-        if result.moved > 0 || input.scene { fullComparisonAfterFrame = input.frame.id }
-        hybridOCR.observe(result, scene: input.scene && result.moved == 0)
     }
 
     private func confirmHybridFrame(_ id: UInt64) {
@@ -1773,17 +1777,16 @@ final class SessionCoordinator {
         mirrorUpdateStyle = style
         guard selectedScreen != nil else { return }
         cancelPrefetch()
-        cancelOCRWake()
+        clearAXSettle()
+        cancelSupersededOCR()
         contentRevision += 1
-        ocrTask?.cancel()
-        ocrTask = nil
-        ocrTaskRevision = nil
-        delayedRefinementTask?.cancel()
-        delayedRefinementTask = nil
+        axIntervalWaiting = false
         lastRefinementEpoch = nil
-        guard let frame = latestCapturedFrame else { return }
-        lastRealtimeOCR = .now
-        scheduleOCR(frame, mode: .realtime, roi: nil)
+        resetDetection()
+        refreshDiagnosticState()
+        guard let frame = latestCapturedFrame, acceptingFrames, refreshMode == .automatic,
+              !paused, !captureSuspended, selectionSuspension == nil, !modeTransitionInProgress else { return }
+        processMirrorFrame(frame)
     }
 
     private(set) var includesEnglish = EnglishTranslationPreference.load()
@@ -2138,7 +2141,6 @@ final class SessionCoordinator {
     private func processLatestFrameImmediately(strategy: OCRExecutionStrategy) -> Bool {
         guard !captureSuspended, let frame = latestCapturedFrame, ocrTask == nil else { return false }
         hybridOCR?.cancelAutomaticRequests()
-        hybridInput = nil
         hybridTarget = nil
         cancelOCRWake()
         comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
@@ -3281,11 +3283,13 @@ final class SessionCoordinator {
                     fullComparisonAfterFrame = frame.id
                 }
             }
-            receiveOCRPreview(frame)
             if usesAutomaticHybrid {
-                hybridInput = (frame, scopeChanged || change.motion.kind == .sceneChange)
+                let extent = change.damage.reduce(CGRect.null) { $0.union($1) }
+                let local = !extent.isNull && extent.height <= CGFloat(frame.image.height) / 5
+                admitHybrid(frame, scene: scopeChanged || change.motion.kind == .sceneChange, local: local)
                 return
             }
+            if usesOCRPreview { projection(for: frame).receive(frame.previewCapture) }
         }
         let partialEnabled = !usesAXExtraction && OCRPartialPreference.enabled()
         if partialEnabled, comparisonDisabledKey != comparisonKey(frame) {
@@ -3379,7 +3383,7 @@ final class SessionCoordinator {
         }
         ocrTaskRevision = activeRevision
         showProcessingStatus(.recognizing, frameID: frame.id, origin: origin)
-        receiveOCRPreview(frame)
+        if usesOCRPreview { projection(for: frame).receive(frame.previewCapture) }
         ocrTask = Task { [weak self] in
             guard let self else { return }
             await self.executeOCR(
@@ -3956,7 +3960,7 @@ final class SessionCoordinator {
                 "strategy": addedIDs == nil ? "full" : (frame.scrollPlan == nil ? "partial" : "scroll"),
                 "frameID": String(frame.id), "lines": String(batch.lines.count)])
         }
-        let presenter = ocrPreview
+        let presenter = usesOCRPreview ? ocrProjection : nil
         var completed = retained
         completed.reserveCapacity(lines.count)
         var flush: Task<Void, Never>?
@@ -3981,6 +3985,9 @@ final class SessionCoordinator {
                 presenter.submit(.init(frame: result, final: final, complete: final && completed.count == lines.count))
             } else {
                 display(result)
+                if usesAutomaticHybrid, final {
+                    ocrProjection?.submit(.init(frame: result, final: true, complete: completed.count == lines.count))
+                }
             }
         }
 
@@ -4003,7 +4010,7 @@ final class SessionCoordinator {
                         let sequence = ocrTaskSequence
                         flush = Task { @MainActor in
                             do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
-                            guard self.ocrTaskSequence == sequence, self.ocrPreview === presenter,
+                            guard self.ocrTaskSequence == sequence, self.ocrProjection === presenter,
                                   self.contentRevision == activeRevision else { return }
                             publish(final: false)
                             flush = nil

@@ -12,7 +12,9 @@ VARIANTS = {
     "vision": ("baseline", 500, ["--vision-only"]),
     "yomi": ("baseline", 250, ["--yomi-only"]),
     "progressive": ("candidate", 500, ["--vision-only", "--progressive"]),
-    "hybrid": ("candidate", 500, ["--hybrid-only"]),
+    "hybrid": ("candidate", 500, ["--hybrid-only", "--progressive"]),
+    "hybrid-atomic": ("candidate", 500, ["--hybrid-only"]),
+    "yomi-progressive": ("candidate", 250, ["--yomi-only", "--progressive"]),
 }
 
 
@@ -140,7 +142,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
-    parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
+    parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=["vision", "yomi", "progressive", "hybrid"])
     parser.add_argument("--pair-builds", action="store_true",
                         help="Compare each requested mode between builds with the same settings")
     parser.add_argument("--scenarios", nargs="+", choices=["sentence", "scroll", "broad"], default=["scroll", "sentence"])
@@ -192,6 +194,9 @@ def main():
                             try:
                                 applied = {e["serial"]: e["appliedAt"] for e in map(json.loads,
                                     (root / "control.json.events.jsonl").read_text().splitlines())}
+                                actual = json.loads((cell / "live.json").read_text())["progressive"]
+                                if actual != ("--progressive" in args_for_mode):
+                                    raise ValueError("build forced a different update style")
                                 row.update(summarize(cell / "live.json", applied, args.burst_period_ms))
                             except (AssertionError, ValueError, OSError, KeyError, IndexError) as error:
                                 row["error"] = repr(error)

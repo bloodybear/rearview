@@ -24,7 +24,7 @@ import XCTest
     private func preview(moved: Int = 0) -> OCRPreviewResult {
         let input = OCRPreviewFixture.capture(1)
         return OCRPreviewResult(frame: OCRPreviewFixture.frame(input, []), canonicalID: nil,
-                               carried: 0, moved: moved, changed: true)
+                               carried: 0, moved: moved)
     }
 
     func testColdStartAndContinuousEditsHaveSeparateBudgets() {
