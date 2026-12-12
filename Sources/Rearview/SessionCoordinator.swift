@@ -483,11 +483,16 @@ final class SessionCoordinator {
     }
     var automaticOCRSettled: Bool {
         ocrTask == nil && comparisonTask == nil && ocrWakeTask == nil && pendingAutomaticFrame.value == nil
+            && ocrPreview?.busy != true
     }
     private var fullComparisonAfterFrame: UInt64?
     private var contentRevision = 0 {
-        didSet { resetAXPreview() }
+        didSet {
+            resetAXPreview()
+            resetOCRPreview()
+        }
     }
+    private var ocrPreview: OCRProgressivePresenter?
     private var axPreview: AXProgressivePresenter?
     private var axProcessingFrameID: UInt64?
     private var processingFrames = false
@@ -720,6 +725,33 @@ final class SessionCoordinator {
         .init(stream: comparisonStreamIdentity ?? captureStreamID, selection: selection, scale: frame.captureScale,
               size: CGSize(width: frame.image.width, height: frame.image.height),
               window: windowTrackingAnchor?.windowID ?? captureTarget.application?.anchorWindowID)
+    }
+
+    private var usesOCRPreview: Bool {
+        !usesAXExtraction && mirrorUpdateStyle == .progressive
+    }
+
+    private func resetOCRPreview() {
+        ocrPreview?.invalidate()
+        ocrPreview = nil
+    }
+
+    private func receiveOCRPreview(_ frame: FrameEnvelope) {
+        guard usesOCRPreview else { return }
+        let scope = previewScope(for: frame)
+        if let ocrPreview, scope == ocrPreview.scope {
+            ocrPreview.receive(frame.previewCapture)
+            return
+        }
+        resetOCRPreview()
+        ocrPreview = OCRProgressivePresenter(scope: scope, capture: frame.previewCapture, provider: .load()) {
+            [weak self] result in
+            guard let self else { return }
+            self.diagnostics.event("ocr.preview.submitted", ["frameID": String(result.frame.frameID),
+                "carried": String(result.carried), "moved": String(result.moved),
+                "confirmedFrameID": result.canonicalID.map(String.init) ?? ""])
+            self.display(result.frame, ocrPresentation: result)
+        }
     }
 
     private func resetAXPreview() {
@@ -2295,7 +2327,8 @@ final class SessionCoordinator {
         diagnostics.mark("ocr.finished",id:id,["ocrMode":mode.rawValue,"raw":String(batch.rawObservationCount),"accepted":String(batch.lines.count),"missingCandidate":String(batch.missingCandidateCount),"confidenceRejected":String(batch.confidenceRejected.count),"seconds":String(seconds)])
     }
 
-    private func display(_ original: MirrorFrame, previewCapture: AXPreviewCapture? = nil) {
+    private func display(_ original: MirrorFrame, previewCapture: AXPreviewCapture? = nil,
+                         ocrPresentation: OCRPreviewResult? = nil) {
         updateWorkspaceVisibility()
         guard !captureSuspended, selectionSuspension == nil else { return }
         if startupTiming?.firstResultAt == nil {
@@ -2314,10 +2347,10 @@ final class SessionCoordinator {
                     diagnostics?.event("ax.preview.drawn", fields)
                 }
             }
-        } else {
+        } else if ocrPresentation == nil || ocrPresentation?.canonicalID != nil {
             // The stream may issue another ID for identical pixels while
             // translating. Preserve the real job and diagnostic assets.
-            let sourceID = frame.axPreview?.canonicalFrameID ?? frame.frameID
+            let sourceID = ocrPresentation?.canonicalID ?? frame.axPreview?.canonicalFrameID ?? frame.frameID
             if previewCapture != nil { diagnostics.update(["axPreviewActive": "false"]) }
             let id=diagnostics.find(frameID:sourceID,generation:generation,revision:contentRevision)
             if let id { frame.diagnosticContext=DiagnosticFrameContext(diagnostics,id:id) }
@@ -2949,7 +2982,7 @@ final class SessionCoordinator {
             comparisonReference = nil; scrollReference = nil; partialSnapshot = nil; comparisonDisabledKey = nil
             fullComparisonAfterFrame = nil
         }
-        if ((OCRPartialPreference.enabled() && !usesAXExtraction) || usesAXPreview)
+        if ((OCRPartialPreference.enabled() && !usesAXExtraction) || usesAXPreview || usesOCRPreview)
             && (lastReceivedCaptureFrameID.map { frameID <= $0 } == true ||
                 (usesAXPreview && latestCapturedFrame.map { frameID < $0.id } == true)) {
 #if !LST_EXCLUDE_DEBUG_FEATURES
@@ -3114,6 +3147,31 @@ final class SessionCoordinator {
         if usesAXExtraction, change.motion.kind == .scroll || change.motion.kind == .sceneChange {
             axFullCollectionEpoch &+= 1
         }
+        if usesOCRPreview {
+            let changedScope = ocrPreview.map { $0.scope != previewScope(for: frame) } ?? false
+            if changedScope || change.motion.kind == .sceneChange {
+                // A superseded OCR job must not publish its old background or
+                // consume the translation queue after a scene replacement.
+                ocrTask?.cancel()
+                ocrTask = nil
+                ocrTaskRevision = nil
+                comparisonTask?.cancel()
+                comparisonTask = nil
+                comparisonSequence &+= 1
+                cancelOCRWake()
+                delayedRefinementTask?.cancel()
+                pendingAutomaticFrame.clear()
+                cancelProcessingStatus()
+                if changedScope {
+                    contentRevision += 1
+                    comparisonReference = nil
+                    scrollReference = nil
+                    partialSnapshot = nil
+                    fullComparisonAfterFrame = frame.id
+                }
+            }
+            receiveOCRPreview(frame)
+        }
         let partialEnabled = !usesAXExtraction && OCRPartialPreference.enabled()
         if partialEnabled, comparisonDisabledKey != comparisonKey(frame) {
             if change.motion.kind == .scroll || change.motion.kind == .sceneChange {
@@ -3240,10 +3298,7 @@ final class SessionCoordinator {
         }
         ocrTaskRevision = activeRevision
         showProcessingStatus(.recognizing, frameID: frame.id, origin: origin)
-        if mirrorUpdateStyle == .progressive && !OCRPartialPreference.enabled() {
-            display(MirrorFrame(image: frame.image, translatedItems: [], frameID: frame.id))
-            PerformanceProfiler.shared.increment("mirror.progressiveFrame")
-        }
+        receiveOCRPreview(frame)
         ocrTask = Task { [weak self] in
             guard let self else { return }
             await self.executeOCR(
@@ -3330,7 +3385,6 @@ final class SessionCoordinator {
         }
     }
 
-    @discardableResult
     private func storePendingAutomaticFrame(_ frame: FrameEnvelope) {
 #if !LST_EXCLUDE_DEBUG_FEATURES
         if let old=pendingAutomaticFrame.value, old.id != frame.id {
@@ -3741,7 +3795,7 @@ final class SessionCoordinator {
                 }
             ])
         }
-        var debugItems = batch.debugItems
+        let debugItems = batch.debugItems
 
         let languageStarted = DispatchTime.now().uptimeNanoseconds
         let languageSpan = PerformanceProfiler.shared.begin(
@@ -3762,23 +3816,6 @@ final class SessionCoordinator {
         if mode == .realtime {
             lastRealtimeObservationCount = recognized.count
             lastRealtimeLines = lines
-        }
-
-        let translationTasks: [Task<TranslationResult?, Never>] = lines.filter { addedIDs == nil || addedIDs!.contains($0.id) }.map { line in
-            Task { [broker] in
-                do {
-                    let started=Date()
-                    let translated = try await DiagnosticTaskScope.$context.withValue(diagnosticID.map { DiagnosticFrameContext(self.diagnostics,id:$0) }) { try await broker.translate(line.sourceText, options: .init(protectsNonSourceText: requestProtection, context: "ocr", sourceLanguage: line.translationSource ?? .primary)) }
-                    self.diagnostics.add("translation-\(line.id).json",document:.init(["source":line.sourceText,"translation":translated,"status":"translated","seconds":String(Date().timeIntervalSince(started))],estimatedBytes:(line.sourceText.utf8.count+translated.utf8.count)*4+256),to:diagnosticID)
-                    return TranslationResult(line: line, translated: translated)
-                } catch {
-                    self.diagnostics.error(error,stage:"translation",id:diagnosticID)
-                    self.diagnostics.add("translation-\(line.id).json",document:.init(["source":line.sourceText,"status":"failed","error":String(describing:error)],estimatedBytes:line.sourceText.utf8.count*4+4096),to:diagnosticID)
-                    PerformanceProfiler.shared.increment("translation.lineFailure")
-                    PerformanceProfiler.shared.increment("translation.failure")
-                    return nil
-                }
-            }
         }
 
         showProcessingStatus(
@@ -3817,133 +3854,106 @@ final class SessionCoordinator {
                 "strategy": addedIDs == nil ? "full" : (frame.scrollPlan == nil ? "partial" : "scroll"),
                 "frameID": String(frame.id), "lines": String(batch.lines.count)])
         }
-        if mirrorUpdateStyle == .atomic {
-            var completed: [TranslationResult] = retained
-            completed.reserveCapacity(translationTasks.count)
-            var finishedCount = retained.count
-            for task in translationTasks {
-                if let result = await task.value { completed.append(result) }
-                finishedCount += 1
-                guard generation == activeGeneration, contentRevision == activeRevision else { return }
-                showProcessingStatus(
-                    .translating(completed: finishedCount, total: lines.count), frameID: frame.id,
-                    origin: origin
-                )
-            }
-            guard generation == activeGeneration, contentRevision == activeRevision else { return }
-            guard !Task.isCancelled, key == partialKey(frame, mode: mode) else { return }
-            commitPartialState(completed)
-            let items = makeMirrorItems(
-                frameID: frame.id,
-                recognizedLines: recognized,
-                translations: completed.map {
-                    MirrorTranslation(frameID: frame.id, line: $0.line, translatedText: $0.translated)
-                }
-            )
-            let translatedTextByID = Dictionary(uniqueKeysWithValues: completed.map { ($0.line.id, $0.translated) })
-            let translatedIDs = Set(translatedTextByID.keys)
-            debugItems = debugItems.map { item in
+        let presenter = ocrPreview
+        var completed = retained
+        completed.reserveCapacity(lines.count)
+        var flush: Task<Void, Never>?
+        defer { flush?.cancel() }
+
+        func publish(final: Bool) {
+            let byID = Dictionary(uniqueKeysWithValues: completed.map { ($0.line.id, $0.translated) })
+            let items = makeMirrorItems(frameID: frame.id, recognizedLines: recognized, translations: completed.map {
+                MirrorTranslation(frameID: frame.id, line: $0.line, translatedText: $0.translated)
+            })
+            let debug = debugItems.map { item in
                 guard item.status == .translationPending else { return item }
-                let succeeded = translatedIDs.contains(item.id)
-                return OCRDebugItem(id: item.id,
-                                    status: succeeded ? .success : .translationFailed,
-                                    rawText: item.rawText, confidence: item.confidence,
-                                    recognitionLanguages: item.recognitionLanguages,
-                                    translatedText: translatedTextByID[item.id], normalizedRect: item.normalizedRect)
+                let text = byID[item.id]
+                guard final || text != nil else { return item }
+                return OCRDebugItem(id: item.id, status: text == nil ? .translationFailed : .success,
+                    rawText: item.rawText, confidence: item.confidence, recognitionLanguages: item.recognitionLanguages,
+                    translatedText: text, normalizedRect: item.normalizedRect)
             }
-            display(MirrorFrame(image: frame.image, translatedItems: items, ocrDebugItems: debugItems, frameID: frame.id, ocrProvider: context.provider))
-            showProcessingStatus(
-                .completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin
-            )
-            if lines.contains(where: { $0.translationSource == .english }),
-               (broker as? TranslationBroker)?.englishBroker?.preparationError != nil {
-                reportFailure(TranslatorError.englishLanguageModelUnavailable, stage: .translation, userInitiated: origin == .userAction)
-            } else if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
-            else { failureDeduplicator.succeeded(.translation) }
-            PerformanceProfiler.shared.increment("mirror.atomicFrame")
-            PerformanceProfiler.shared.recordElapsed(
-                .endToEnd, startedAt: frame.receivedAt, frameID: frame.id,
-                itemCount: items.count, mode: "mirror"
-            )
-            recordDebugCaptureText(
-                frameID: frame.id, mode: mode, recognizedLines: recognized,
-                translatableLines: lines, translations: completed
-            )
-            return
+            let result = MirrorFrame(image: frame.image, translatedItems: items, ocrDebugItems: debug,
+                                     frameID: frame.id, ocrProvider: context.provider)
+            if let presenter {
+                presenter.submit(.init(frame: result, final: final, complete: final && completed.count == lines.count))
+            } else {
+                display(result)
+            }
         }
 
-        if mirrorUpdateStyle == .progressive {
-            guard !Task.isCancelled, key == partialKey(frame, mode: mode) else { return }
-            commitPartialState(retained)
-            display(MirrorFrame(
-                image: frame.image,
-                translatedItems: makeMirrorItems(
-                    frameID: frame.id, recognizedLines: recognized, translations: retained.map {
-                        MirrorTranslation(frameID: frame.id, line: $0.line, translatedText: $0.translated)
-                    }
-                ),
-                ocrDebugItems: debugItems,
-                frameID: frame.id, ocrProvider: context.provider
-            ))
-            await withTaskGroup(of: TranslationResult?.self) { group in
-                for task in translationTasks {
-                    group.addTask { await task.value }
+        // Child tasks inherit cancellation. Old scene requests leave the
+        // broker even when the underlying framework batch is already running.
+        await withTaskGroup(of: TranslationResult?.self) { group in
+            for line in lines where addedIDs?.contains(line.id) ?? true {
+                group.addTask {
+                    await self.translateOCRLine(line, protection: requestProtection, diagnosticID: diagnosticID)
                 }
-                var completed: [TranslationResult] = retained
-                completed.reserveCapacity(lines.count)
-                var finishedCount = retained.count
-                while let next = await group.next() {
-                    guard generation == activeGeneration, contentRevision == activeRevision,
-                          mirrorUpdateStyle == .progressive, !Task.isCancelled, key == partialKey(frame, mode: mode) else {
-                        group.cancelAll()
-                        return
-                    }
-                    finishedCount += 1
-                    if let result = next {
-                        completed.append(result)
-                        commitPartialState(completed)
-                        let items = makeMirrorItems(
-                            frameID: frame.id,
-                            recognizedLines: recognized,
-                            translations: completed.map {
-                                MirrorTranslation(
-                                    frameID: frame.id, line: $0.line, translatedText: $0.translated
-                                )
-                            }
-                        )
-                        display(
-                            MirrorFrame(image: frame.image, translatedItems: items, ocrDebugItems: debugItems.map { item in
-                                guard item.status == .translationPending else { return item }
-                                return OCRDebugItem(id: item.id, status: .success, rawText: item.rawText,
-                                                    confidence: item.confidence,
-                                                    recognitionLanguages: item.recognitionLanguages,
-                                                    normalizedRect: item.normalizedRect)
-                            }, frameID: frame.id, ocrProvider: context.provider)
-                        )
-                        PerformanceProfiler.shared.increment("mirror.progressiveLine")
-                        PerformanceProfiler.shared.recordElapsed(
-                            .endToEnd, startedAt: frame.receivedAt, frameID: frame.id,
-                            itemCount: 1, mode: MirrorUpdateStyle.progressive.rawValue
-                        )
-                    }
-                    showProcessingStatus(
-                        .translating(completed: finishedCount, total: lines.count), frameID: frame.id,
-                        origin: origin
-                    )
-                }
-                showProcessingStatus(
-                    .completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin
-                )
-                if lines.contains(where: { $0.translationSource == .english }),
-                   (broker as? TranslationBroker)?.englishBroker?.preparationError != nil {
-                    reportFailure(TranslatorError.englishLanguageModelUnavailable, stage: .translation, userInitiated: origin == .userAction)
-                } else if !lines.isEmpty && completed.isEmpty { reportFailure(nil, stage: .translation, userInitiated: origin == .userAction) }
-                else { failureDeduplicator.succeeded(.translation) }
-                recordDebugCaptureText(
-                    frameID: frame.id, mode: mode, recognizedLines: recognized,
-                    translatableLines: lines, translations: completed
-                )
             }
+            var finished = retained.count
+            while let next = await group.next() {
+                guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
+                      key == partialKey(frame, mode: mode) else { group.cancelAll(); return }
+                finished += 1
+                if let next {
+                    completed.append(next)
+                    if presenter != nil, finished < lines.count, flush == nil {
+                        let sequence = ocrTaskSequence
+                        flush = Task { @MainActor in
+                            do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+                            guard self.ocrTaskSequence == sequence, self.ocrPreview === presenter,
+                                  self.contentRevision == activeRevision else { return }
+                            publish(final: false)
+                            flush = nil
+                        }
+                    }
+                }
+                showProcessingStatus(.translating(completed: finished, total: lines.count),
+                                     frameID: frame.id, origin: origin)
+            }
+        }
+        guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
+              key == partialKey(frame, mode: mode) else { return }
+        commitPartialState(completed)
+        publish(final: true)
+        showProcessingStatus(.completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin)
+        if lines.contains(where: { $0.translationSource == .english }),
+           (broker as? TranslationBroker)?.englishBroker?.preparationError != nil {
+            reportFailure(TranslatorError.englishLanguageModelUnavailable, stage: .translation, userInitiated: origin == .userAction)
+        } else if !lines.isEmpty && completed.isEmpty {
+            reportFailure(nil, stage: .translation, userInitiated: origin == .userAction)
+        } else { failureDeduplicator.succeeded(.translation) }
+        PerformanceProfiler.shared.increment(presenter == nil ? "mirror.atomicFrame" : "mirror.progressiveFrame")
+        PerformanceProfiler.shared.recordElapsed(.endToEnd, startedAt: frame.receivedAt, frameID: frame.id,
+            itemCount: completed.count, mode: presenter == nil ? "mirror" : MirrorUpdateStyle.progressive.rawValue)
+        recordDebugCaptureText(frameID: frame.id, mode: mode, recognizedLines: recognized,
+                               translatableLines: lines, translations: completed)
+    }
+
+    private func translateOCRLine(_ line: RecognizedLine, protection: Bool, diagnosticID: UUID?) async -> TranslationResult? {
+        do {
+            try Task.checkCancellation()
+            let started = Date()
+            let translated = try await DiagnosticTaskScope.$context.withValue(
+                diagnosticID.map { DiagnosticFrameContext(diagnostics, id: $0) }) {
+                try await broker.translate(line.sourceText, options: .init(protectsNonSourceText: protection,
+                    context: "ocr", sourceLanguage: line.translationSource ?? .primary))
+            }
+            try Task.checkCancellation()
+            diagnostics.add("translation-\(line.id).json", document: .init(
+                ["source": line.sourceText, "translation": translated, "status": "translated",
+                 "seconds": String(Date().timeIntervalSince(started))],
+                estimatedBytes: (line.sourceText.utf8.count + translated.utf8.count) * 4 + 256), to: diagnosticID)
+            return TranslationResult(line: line, translated: translated)
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            diagnostics.error(error, stage: "translation", id: diagnosticID)
+            diagnostics.add("translation-\(line.id).json", document: .init(
+                ["source": line.sourceText, "status": "failed", "error": String(describing: error)],
+                estimatedBytes: line.sourceText.utf8.count * 4 + 4096), to: diagnosticID)
+            PerformanceProfiler.shared.increment("translation.lineFailure")
+            PerformanceProfiler.shared.increment("translation.failure")
+            return nil
         }
     }
 

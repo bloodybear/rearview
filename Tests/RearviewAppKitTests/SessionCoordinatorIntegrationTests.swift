@@ -1928,6 +1928,44 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(broker.options.allSatisfy { $0.sourceLanguage == .english })
     }
 
+    func testOCRProgressiveMovesWhileTranslationIsBlockedAndCannotRepaintAfterPause() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key, OCRScrollPreference.key,
+                    RefinementOCRPolicy.automaticStrategyKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        OCRProvider.vision.save()
+        defaults.set(true, forKey: OCRPartialPreference.key)
+        defaults.set(true, forKey: OCRScrollPreference.key)
+        defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue, forKey: RefinementOCRPolicy.automaticStrategyKey)
+        let capture = TestCaptureProvider(), output = TestOutputSink(), gate = TestGate()
+        let translator = TestTranslationProvider(translations: ["日本語0": "상단", "日本語1": "첫줄", "日本語2": "둘째줄"], gate: gate)
+        translator.gatedSources = ["日本語0"]
+        let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
+        let (screen, selection) = try makeScreenAndSelection()
+        let coordinator = SessionCoordinator(broker: translator, capture: capture, targetResolver: TestTargetResolver(),
+            ocr: ocr, outputSink: output, createsOutputWindow: false, initialTranslationDirection: .japaneseToKorean,
+            initialTextExtractionMode: .ocr)
+        coordinatorsUnderTest.append(coordinator)
+        try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .progressive, captureTarget: .allContent)
+        coordinator.setRefreshMode(.automatic)
+        coordinator.setPaused(false)
+        capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+        try await waitFor { output.frames.last?.translatedItems.filter(\.isTranslated).count == 2 }
+        capture.emit(OCRPreviewFixture.capture(2, shift: 31).image, frameID: 2)
+        try await waitFor { output.frames.last?.frameID == 2 }
+        let shifted = try XCTUnwrap(output.frames.last)
+        XCTAssertEqual(shifted.translatedItems.map(\.translatedText), ["첫줄", "둘째줄"])
+        XCTAssertEqual(ocr.contexts.count, 1)
+        XCTAssertEqual(shifted.translatedItems.first?.normalizedRect.minY ?? 0, 191.0 / 300, accuracy: 1e-6)
+        coordinator.setPaused(true)
+        let count = output.frames.count
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(output.frames.count, count)
+        await coordinator.stop()
+    }
+
     func testScrollOCRReusesVisionRecognitionForBothDisplayStyles() async throws {
         try await verifyScrollRecognition(provider: .vision)
     }

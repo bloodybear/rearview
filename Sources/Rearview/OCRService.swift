@@ -26,6 +26,25 @@ func ocrScaledImage(_ image: CGImage, by scale: Float) -> CGImage {
     return context.makeImage() ?? image
 }
 
+/// A CGImage subimage can expose a parent stride with an offset into the
+/// last row. Vision/Core Image may read a complete stride past that row.
+/// Render into independently owned, tightly packed rows even at the bottom
+/// right edge of a large capture. The input crop uses top-down pixels.
+func ocrVisionCrop(_ image: CGImage, to crop: CGRect) -> CGImage? {
+    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    guard !crop.isEmpty, bounds.contains(crop), crop.integral == crop else { return nil }
+    let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+    let width = Int(crop.width), height = Int(crop.height)
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: space,
+        bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+    else { return nil }
+    context.setBlendMode(.copy)
+    context.interpolationQuality = .none
+    context.draw(image, in: bounds.offsetBy(dx: -crop.minX, dy: crop.maxY - bounds.height))
+    return context.makeImage()
+}
+
 enum OCRRecognitionPolicy {
     static var minimumConfidenceKey: String { key(for: .load()) }
     static func key(for provider: OCRProvider) -> String { provider == .vision ? "ocr.filter.minimumConfidence" : "ocr.yomi.minimumConfidence" }
@@ -136,9 +155,10 @@ final class OCRService: @unchecked Sendable {
         let effectiveSettings = settings ?? OCRSettings.defaultProfile(for: mode)
         if let regionOfInterest {
             let crop = Self.yomiPixelCrop(regionOfInterest, imageSize: CGSize(width: image.width, height: image.height))
-            guard !crop.isNull, crop.width > 2, crop.height > 2, let pixels = image.cropping(to: crop) else {
+            guard !crop.isNull, crop.width > 2, crop.height > 2 else {
                 return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish)
             }
+            guard let pixels = ocrVisionCrop(image, to: crop) else { throw OCRPartialError.emptyRecognition }
             // Preserve the source-image minimum text height after physically cropping.
             let minimumHeight = effectiveSettings.minimumTextHeight * Float(image.height) / Float(pixels.height)
             if minimumHeight > 1 { return makeBatch(observations: [], image: image, direction: direction, includesEnglish: includesEnglish) }
