@@ -49,6 +49,9 @@ import Darwin
                 return value
             }
             let interval = option("--interval", 500), repetitions = option("--repeats", 12)
+            let burstPeriodMS = option("--burst-period-ms", 150)
+            guard (50...500).contains(burstPeriodMS) else { throw CocoaError(.coderInvalidValue) }
+            let verifyRevisions = args.contains("--burst-period-ms") && args.contains("--fresh-text")
             let partialInterval = option("--partial-interval", OCRProviderSettings.defaultPartialIntervalMilliseconds)
             defaults.set(min(2000,max(0,partialInterval)),forKey:OCRProviderSettings.partialIntervalKey)
             defaults.set(min(2000,max(0,partialInterval)),forKey:OCRProviderSettings.visionPartialIntervalKey)
@@ -89,6 +92,7 @@ import Darwin
             func write() throws {
                 try JSONSerialization.data(withJSONObject:["rows":rows,"runs":runs,"nativeTranslation":native,"progressive":progressive,
                     "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":fps,"overlay":overlay,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
+                    "burstPeriodMS":burstPeriodMS,
                     "profile":"\(FrameComparisonProfile.divisor):\(FrameComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
             }
             for provider in OCRProvider.allCases where !args.contains("--yomi-only") || provider == .yomi {
@@ -210,7 +214,26 @@ import Darwin
                     var burstCommands: [[String: Any]] = []
                     var burstDisplays:[[String:Any]] = [], eligibleFrames=Set<String>(), seenDraws=Set<String>()
                     var targetStates: [String: Bool] = [:]
+                    var revisionSubmissions: [[String: Any]] = []
                     output.observe = { frame in
+                        let submittedAt = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+                        if verifyRevisions {
+                            // Keep only numeric fixture revisions. A later translation
+                            // of the same capture must not validate an earlier preview.
+                            var revisions = [Int]()
+                            for item in frame.ocrDebugItems where target.intersects(item.normalizedRect) && item.status == .success {
+                                guard let raw = item.rawText, let output = item.translatedText,
+                                      raw.filter({ !$0.isWhitespace }).contains("変更した"),
+                                      let range = raw.range(of:"改訂"),
+                                      let revision = Int(raw[range.upperBound...].trimmingCharacters(in:.whitespaces).prefix(while: \.isNumber)),
+                                      output.split(whereSeparator: { !$0.isNumber }).contains(where: { Int($0) == revision }),
+                                      frame.translatedItems.contains(where: {
+                                          $0.id == item.id && $0.isTranslated && $0.translatedText == output
+                                      }) else { continue }
+                                revisions.append(revision)
+                            }
+                            revisionSubmissions.append(["frameID":String(frame.frameID),"uptime":submittedAt,"revisions":revisions])
+                        }
                         let words = frame.ocrDebugItems.filter { target.intersects($0.normalizedRect) }
                             .compactMap { $0.rawText?.filter { !$0.isWhitespace } }
                         let changed = words.contains { $0.contains("変更した") }
@@ -254,7 +277,7 @@ import Darwin
                         let producer = Task.detached(priority:.userInitiated) { () throws -> BurstProduction in
                             var records:[BurstRecord] = []
                             for input in inputs {
-                                let due = burstAnchor + UInt64(input.index)*150_000_000
+                                let due = burstAnchor + UInt64(input.index * burstPeriodMS) * 1_000_000
                                 let now = DispatchTime.now().uptimeNanoseconds
                                 if due > now {try await Task.sleep(for:.nanoseconds(Int64(due-now)),tolerance:.zero)}
                                 let started = DispatchTime.now().uptimeNanoseconds
@@ -265,7 +288,7 @@ import Darwin
                             let cpu = Double(usage.ru_utime.tv_sec+usage.ru_stime.tv_sec)+Double(usage.ru_utime.tv_usec+usage.ru_stime.tv_usec)/1e6
                             return BurstProduction(records:records,ended:DispatchTime.now().uptimeNanoseconds,cpu:cpu)
                         }
-                        while DispatchTime.now().uptimeNanoseconds < burstAnchor+6_000_000_000 {
+                        while DispatchTime.now().uptimeNanoseconds < burstAnchor + UInt64(inputs.count * burstPeriodMS) * 1_000_000 {
                             collectBurstDisplays()
                             try await Task.sleep(for:.milliseconds(100))
                         }
@@ -308,6 +331,7 @@ import Darwin
                     let snapshot=c.diagnosticSnapshot()
                     let events=try JSONSerialization.jsonObject(with:JSONEncoder().encode(snapshot.events))
                     runs.append(["provider":choice.rawValue,"enabled":enabled,"events":events,"idleCPUPercent":idlePercent,"burstInputCPUPercent":burstInputCPUPercent,"burstWindowCPUSeconds":burstWindowCPUSeconds,"burstWindowSeconds":burstWindowSeconds,"burstCPUPercent":burstCPUPercent,"burstDisplays":burstDisplays,"burstCommands":burstCommands,"burstSettled":burstSettled])
+                    if verifyRevisions { runs[runs.count - 1]["revisionSubmissions"] = revisionSubmissions }
                     try write()
                     guard burstSettled else { throw CocoaError(.coderValueNotFound) }
                     await c.stop();c.disposeOutputWindows();coordinator=nil

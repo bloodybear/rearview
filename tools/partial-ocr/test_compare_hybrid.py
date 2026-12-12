@@ -67,3 +67,33 @@ class HybridMeasurementTests(unittest.TestCase):
         self.receive("a", 3.05)
         self.run["burstDisplays"].append(dict(frameID="a", uptime=3.21))
         self.assertEqual(self.score()["timely"], 0)
+
+    def test_exact_revision_needs_a_matching_visible_draw_after_submission(self):
+        self.receive("a", 3.01)
+        self.receive("b", 3.31)
+        self.run["revisionSubmissions"] = [
+            dict(frameID="a", uptime=3.02, revisions=[]),
+            dict(frameID="a", uptime=3.09, revisions=[2]),
+            dict(frameID="b", uptime=3.32, revisions=[2])]
+        def draw(frame, t):
+            self.run["events"].append(dict(name="ocr.preview.drawn", uptime=t,
+                                           fields=dict(frameID=frame,painted="4")))
+        draw("a", 3.06)
+        draw("b", 3.34)
+        self.assertEqual(self.score()["revisionTimely"], 0)
+        draw("a", 3.10)
+        draw("a", 3.12)
+        result = self.score()
+        self.assertEqual(result["revisionTimely"], 1)
+        self.assertAlmostEqual(result["revisionMS"][0], 100)
+
+    def test_atomic_revision_after_deadline_retained_but_not_timely(self):
+        self.data["progressive"] = False
+        self.applied[3] = 3.25
+        self.receive("a", 3.03)
+        self.run["revisionSubmissions"] = [dict(frameID="a", uptime=3.18, revisions=[2])]
+        self.run["events"].append(dict(name="display.drawn", uptime=3.22,
+            fields=dict(processingFrameID="a", hasComposite="true", windowVisible="true")))
+        result = self.score()
+        self.assertEqual(result["revisionTimely"], 0)
+        self.assertAlmostEqual(result["revisionMS"][0], 220)

@@ -16,13 +16,52 @@ VARIANTS = {
 }
 
 
-def summarize(path, applied):
+def revision_metrics(run, received, changes, limits, progressive):
+    """Join each actual draw to its last preceding submission, even on a reused capture ID."""
+    if "revisionSubmissions" not in run:
+        return {}
+    submissions = {}
+    for entry in run["revisionSubmissions"]:
+        submissions.setdefault(entry["frameID"], []).append(entry)
+    draws = []
+    for event in run["events"]:
+        if not changes[0] <= event["uptime"] < limits[-1]:
+            continue
+        f = event["fields"]
+        if progressive:
+            if event["name"] != "ocr.preview.drawn" or int(f.get("painted", 0)) == 0:
+                continue
+            frame = f["frameID"]
+        else:
+            if event["name"] != "display.drawn" or f.get("hasComposite") != "true" or f.get("windowVisible") != "true":
+                continue
+            frame = f.get("shownCaptureID", f.get("processingFrameID"))
+        t = event["uptime"]
+        shown = next((s for s in reversed(submissions.get(frame, [])) if s["uptime"] <= t), None)
+        if shown and shown["revisions"] and frame in received:
+            draws.append((received[frame], t, shown["revisions"]))
+    latencies = []
+    for cmd, start, end in zip(run["burstCommands"], changes, limits):
+        if not cmd["changed"]:
+            continue
+        hits = [t for captured,t,revisions in draws if start <= captured <= t < end
+                and cmd["serial"] % 1000 in revisions]
+        if hits:
+            latencies.append((min(hits)-start)*1000)
+    return dict(revisionMS=latencies, revisionTimely=sum(t < 200 for t in latencies),
+                revisionDraws=len(draws), revisionSubmissions=len(run["revisionSubmissions"]))
+
+
+def summarize(path, applied, burst_period_ms=None):
     data = json.loads(path.read_text())
     if not data["overlay"] or not data["nativeTranslation"] or data["protectsNonSourceText"]:
         raise ValueError("expected native translation in the overlay with protection off")
     if len(data["runs"]) != 1 or not data["rows"] or len(data["rows"]) != data["repetitions"]:
         raise ValueError("missing isolated input samples")
     run = data["runs"][0]
+    if burst_period_ms is not None and (data.get("burstPeriodMS") != burst_period_ms
+                                        or not run.get("revisionSubmissions")):
+        raise ValueError("this build did not record the requested burst period and revisions")
     if not run["burstSettled"] or any(row["timeout"] for row in data["rows"]):
         raise ValueError("timed out or failed to settle")
     isolated = [(row["changed"], 1000 * (row["drawnAt"] - applied[row["serial"]])) for row in data["rows"]]
@@ -79,7 +118,9 @@ def summarize(path, applied):
             return (event["uptime"] - min(received.values())) * 1000
         return None
 
-    return dict(inputCount=len(commands), drawCount=len(active), drawFPS=len(active)/(end-start),
+    return dict(inputCount=len(commands), inputMedianMS=1000*period,
+                **revision_metrics(run, received, changes, limits, data["progressive"]),
+                drawCount=len(active), drawFPS=len(active)/(end-start),
                 timely=len(first), timelyFPS=len(first)/span, timelyMedianMS=statistics.median(first) if first else None,
                 timelyGapMS=max(b-a for a, b in zip(gaps, gaps[1:]))*1000, targetTimely=len(current),
                 firstMS=first_draw_ms(False), firstConfirmedMS=first_draw_ms(True),
@@ -105,8 +146,11 @@ def main():
     parser.add_argument("--scenarios", nargs="+", choices=["sentence", "scroll", "broad"], default=["scroll", "sentence"])
     parser.add_argument("--passes", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=4)
+    parser.add_argument("--burst-period-ms", type=int, help="Override the default 150 ms and verify fixture revisions")
     parser.add_argument("--audit-final", action="store_true", help="Check final OCR geometry against a fresh full pass after timing.")
     args = parser.parse_args()
+    if args.burst_period_ms is not None and not 50 <= args.burst_period_ms <= 500:
+        parser.error("burst period must be 50–500 ms")
     selected = [(name, *VARIANTS[name]) for name in args.variants]
     if args.pair_builds:
         selected = [(f"{build}-{name}", build, interval, flags)
@@ -139,6 +183,8 @@ def main():
                                    "-ocr.recognitionLanguages", "unset", "-ocr.scrollUpdates.enabled", "YES"]
                         if args.audit_final:
                             command.append("--audit-final")
+                        if args.burst_period_ms is not None:
+                            command.extend(["--burst-period-ms", str(args.burst_period_ms)])
                         with (cell / "run.log").open("w") as stream:
                             result = subprocess.run(command, stdout=stream, stderr=stream)
                         row = dict(name=name, scenario=scenario, turn=turn, exit=result.returncode)
@@ -146,7 +192,7 @@ def main():
                             try:
                                 applied = {e["serial"]: e["appliedAt"] for e in map(json.loads,
                                     (root / "control.json.events.jsonl").read_text().splitlines())}
-                                row.update(summarize(cell / "live.json", applied))
+                                row.update(summarize(cell / "live.json", applied, args.burst_period_ms))
                             except (AssertionError, ValueError, OSError, KeyError, IndexError) as error:
                                 row["error"] = repr(error)
                         summary.append(row)
