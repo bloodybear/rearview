@@ -18,24 +18,36 @@ VARIANTS = {
 
 def summarize(path, applied):
     data = json.loads(path.read_text())
-    assert data["overlay"] and data["nativeTranslation"] and not data["protectsNonSourceText"]
-    assert len(data["runs"]) == 1 and len(data["rows"]) == data["repetitions"]
+    if not data["overlay"] or not data["nativeTranslation"] or data["protectsNonSourceText"]:
+        raise ValueError("expected native translation in the overlay with protection off")
+    if len(data["runs"]) != 1 or not data["rows"] or len(data["rows"]) != data["repetitions"]:
+        raise ValueError("missing isolated input samples")
     run = data["runs"][0]
-    assert run["burstSettled"] and not any(row["timeout"] for row in data["rows"])
-    times = sorted(1000 * (row["drawnAt"] - applied[row["serial"]]) for row in data["rows"])
+    if not run["burstSettled"] or any(row["timeout"] for row in data["rows"]):
+        raise ValueError("timed out or failed to settle")
+    isolated = [(row["changed"], 1000 * (row["drawnAt"] - applied[row["serial"]])) for row in data["rows"]]
+    times = sorted(ms for _, ms in isolated)
+    if times[0] < 0:
+        raise ValueError("isolated draw predates the applied change")
     commands = run["burstCommands"]
+    if len(commands) < 2:
+        raise ValueError("need multiple burst inputs")
     start, end = commands[0]["started"], commands[-1]["started"]
     active = [d for d in run["burstDisplays"] if start <= d["uptime"] <= end]
     stamps = [start] + [d["uptime"] for d in active] + [end]
     events = run["events"]
     received = {e["fields"]["frameID"]: int(e["fields"]["receivedAt"]) / 1e9
                 for e in events if e["name"] == "capture.received"}
+    if any(d["frameID"] not in received for d in run["burstDisplays"]):
+        raise ValueError("missing capture timestamp for a displayed frame")
     if not all(c["serial"] in applied for c in commands):
         raise ValueError("fixture did not apply every command")
     changes = [applied[c["serial"]] for c in commands]
+    if any(a >= b for a, b in zip(changes, changes[1:])):
+        raise ValueError("fixture changes are out of order")
     period = statistics.median(b-a for a, b in zip(changes, changes[1:]))
     limits = changes[1:] + [changes[-1] + period]
-    first, current, intervals = [], [], []
+    first, current, intervals, fresh = [], [], [], 0
     for command, onset, limit in zip(commands, changes, limits):
         hits = [d for d in run["burstDisplays"]
                 if onset <= received.get(d["frameID"], -1) <= d["uptime"] < min(limit, onset+.2)]
@@ -44,14 +56,36 @@ def summarize(path, applied):
             intervals.append(hits[0]["uptime"])
         if any(d.get("targetChanged") == command["changed"] for d in hits):
             current.append(onset)
+            fresh += int(command["changed"])
     span = limits[-1] - changes[0]
     gaps = [changes[0]] + intervals + [limits[-1]]
 
     def count(name):
         return sum(e["name"] == name and start <= e["uptime"] <= end for e in events)
+
+    def first_draw_ms(confirmed):
+        if not any(e["name"] == "session.start" for e in events) or not received:
+            return None
+        for event in events:
+            fields = event["fields"]
+            if data.get("progressive"):
+                if event["name"] != "ocr.preview.drawn" or int(fields.get("painted", 0)) == 0:
+                    continue
+                if confirmed and fields.get("confirmed") != "true":
+                    continue
+            elif (event["name"] != "display.drawn" or fields.get("hasComposite") != "true"
+                  or fields.get("windowVisible") != "true"):
+                continue
+            return (event["uptime"] - min(received.values())) * 1000
+        return None
+
     return dict(inputCount=len(commands), drawCount=len(active), drawFPS=len(active)/(end-start),
                 timely=len(first), timelyFPS=len(first)/span, timelyMedianMS=statistics.median(first) if first else None,
                 timelyGapMS=max(b-a for a, b in zip(gaps, gaps[1:]))*1000, targetTimely=len(current),
+                firstMS=first_draw_ms(False), firstConfirmedMS=first_draw_ms(True),
+                freshTimely=fresh, freshInputs=sum(int(c["changed"]) for c in commands),
+                duration=span, timelyMS=first, freshMS=[ms for changed, ms in isolated if changed],
+                returnMS=[ms for changed, ms in isolated if not changed],
                 capturedDrawIDs=sum(d["frameID"] in received for d in run["burstDisplays"]),
                 moved=sum(int(d.get("moved", 0)) > 0 for d in active),
                 medianMS=statistics.median(times), p95MS=times[math.ceil(.95 * len(times)) - 1],
@@ -69,6 +103,7 @@ def main():
     parser.add_argument("--scenarios", nargs="+", choices=["sentence", "scroll", "broad"], default=["scroll", "sentence"])
     parser.add_argument("--passes", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=4)
+    parser.add_argument("--audit-final", action="store_true", help="Check final OCR geometry against a fresh full pass after timing.")
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -97,6 +132,8 @@ def main():
                                    "--burst", "--scenario", scenario, "--fresh-text", *args_for_mode,
                                    "-translation.protectNonSourceText", "NO", "-translation.includeEnglish", "NO",
                                    "-ocr.recognitionLanguages", "unset", "-ocr.scrollUpdates.enabled", "YES"]
+                        if args.audit_final:
+                            command.append("--audit-final")
                         with (cell / "run.log").open("w") as stream:
                             result = subprocess.run(command, stdout=stream, stderr=stream)
                         row = dict(name=name, scenario=scenario, turn=turn, exit=result.returncode)

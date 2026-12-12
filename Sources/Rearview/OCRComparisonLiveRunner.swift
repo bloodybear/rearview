@@ -295,13 +295,17 @@ import Darwin
                         target.intersects($0.normalizedRect) && ($0.rawText?.filter { !$0.isWhitespace }.contains(document ? "設計" : "設定") == true)
                     }) == true)
                     c.setPaused(true)
+                    let composite = output.current.flatMap { visibleComposite(frameID: $0.frameID) }
                     if args.contains("--audit-final"), let final = output.current {
+                        guard let image = composite else { throw CocoaError(.coderValueNotFound) }
+                        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                            .write(to: root.appendingPathComponent("final-composite.png"))
                         try await auditFinal(final, provider:provider, scale:Double(screen.backingScaleFactor), output:root)
+                    } else if let composite {
+                        try NSBitmapImageRep(cgImage: composite).representation(using: .png, properties: [:])?
+                            .write(to: root.appendingPathComponent("\(choice.rawValue)-\(enabled)-composite.png"))
                     }
                     let snapshot=c.diagnosticSnapshot()
-                    if let image = snapshot.frames.last(where: { $0.images["composite.png"] != nil })?.images["composite.png"] {
-                        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: root.appendingPathComponent("\(provider.rawValue)-\(enabled)-composite.png"))
-                    }
                     let events=try JSONSerialization.jsonObject(with:JSONEncoder().encode(snapshot.events))
                     runs.append(["provider":choice.rawValue,"enabled":enabled,"events":events,"idleCPUPercent":idlePercent,"burstInputCPUPercent":burstInputCPUPercent,"burstWindowCPUSeconds":burstWindowCPUSeconds,"burstWindowSeconds":burstWindowSeconds,"burstCPUPercent":burstCPUPercent,"burstDisplays":burstDisplays,"burstCommands":burstCommands,"burstSettled":burstSettled])
                     try write()
@@ -317,6 +321,26 @@ import Darwin
             fputs("Comparison live verification failed: \(error)\n",stderr);return 1
         }
     }
+    // A restored frame can have no diagnostic images of its own. The last
+    // stored job may even belong to a different scroll position.
+    private static func visibleComposite(frameID: UInt64) -> CGImage? {
+        func composite(in view: NSView) -> CGImage? {
+            guard !view.isHidden else { return nil }
+            if let mirror = view as? NativeTranslationMirrorView, mirror.showsCapturedImage,
+               mirror.frameSnapshot?.frameID == frameID {
+                return mirror.compositedImage()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }
+            for child in view.subviews {
+                if let image = composite(in: child) { return image }
+            }
+            return nil
+        }
+        for window in NSApplication.shared.windows where window.isVisible {
+            if let content = window.contentView, let image = composite(in: content) { return image }
+        }
+        return nil
+    }
+
     /// Audit against independent full recognition of the same final captured image.
     /// Model text differences are retained; this never corrects product output.
     private static func auditFinal(_ frame:MirrorFrame, provider:OCRProvider, scale:Double, output:URL) async throws {

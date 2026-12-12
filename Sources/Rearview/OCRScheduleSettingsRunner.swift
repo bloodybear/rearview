@@ -6,6 +6,7 @@ import AppKit
 @MainActor enum OCRScheduleSettingsRunner {
     private struct Failure: Error { let message: String }
     @MainActor private final class Confirmation { var clicked = false }
+    private static func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { views($0) } }
     static func run() -> Int32 {
         var controller: SettingsWindowController?
         defer {controller?.close()}
@@ -21,7 +22,6 @@ import AppKit
             let window=settings.window!
             window.orderFrontRegardless()
             func require(_ condition:Bool,_ message:String) throws {if !condition {throw Failure(message:message)}}
-            @MainActor func views(_ view:NSView)->[NSView] {[view]+view.subviews.flatMap(views)}
             func rootView() -> NSView {window.contentView!}
             func category(_ title:String) throws {
                 guard let button=views(rootView()).compactMap({$0 as? NSButton}).first(where:{$0.title == L10n.text(title)}) else {throw Failure(message:"Category missing: \(title)")}
@@ -40,10 +40,15 @@ import AppKit
                 guard let action=field.action else {throw Failure(message:"Missing field action")}
                 try require(field.sendAction(action,to:field.target),"Field action did not dispatch")
             }
-            func select(_ provider:OCRProvider) throws {
+            func enginePopup() throws -> NSPopUpButton {
                 guard let popup=views(rootView()).compactMap({$0 as? NSPopUpButton}).first(where:{$0.itemTitles == OCRProviderChoice.allCases.map(\.title)}) else {throw Failure(message:"Engine popup missing")}
-                popup.selectItem(at:provider == .vision ? 0:1)
+                return popup
+            }
+            func select(_ choice: OCRProviderChoice) throws {
+                let popup = try enginePopup()
+                popup.selectItem(withTitle: choice.title)
                 try require(popup.sendAction(popup.action!,to:popup.target),"Engine action did not dispatch")
+                try require(OCRProviderChoice.load() == choice, "OCR choice did not save")
             }
             try category("OCR")
             let defaults=UserDefaults.standard
@@ -64,6 +69,15 @@ import AppKit
                 try require(OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 260,"Yomi full setting did not save")
                 try require(OCRProviderSettings.partialInterval() == 0 && OCRPartialPreference.enabled(),"Yomi partial setting did not save")
                 result["visionPartialMS"]=350;result["visionFullMS"]=750;result["yomiFullMS"]=260;result["yomiPartialMS"]=0
+            } else if phase == "write-hybrid" || phase == "verify-hybrid" {
+                if phase == "write-hybrid" { try select(.hybrid) }
+                try require(OCRProviderChoice.load() == .hybrid && OCRProvider.load() == .vision, "Hybrid engine mapping failed")
+                try require(try enginePopup().titleOfSelectedItem == OCRProviderChoice.hybrid.title, "Hybrid was not selected")
+                try require(try field("전체 OCR 최소 간격").integerValue == 750, "Hybrid must edit the Vision full interval")
+                try require(try field("부분 OCR 최소 간격").integerValue == 350, "Hybrid must edit the Vision partial interval")
+                try require(OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds == 260 &&
+                            OCRProviderSettings.partialInterval(provider: .yomi) == 0, "Hybrid changed Yomi settings")
+                result["hybridVerified"] = true
             } else if phase == "verify-reset" {
                 try require(OCRProvider.load() == .yomi,"Engine did not survive app relaunch")
                 try require(try field("전체 OCR 최소 간격").integerValue == 260,"Full interval did not survive app relaunch")
@@ -93,7 +107,7 @@ import AppKit
                 reset.performClick(nil)
                 clickTimer.invalidate();timeoutTimer.invalidate()
                 try require(confirmation.clicked,"Reset confirmation was not clicked")
-                try require(OCRProvider.load() == .vision && OCRPartialPreference.enabled(),"Reset did not restore engine/shared defaults")
+                try require(OCRProviderChoice.load() == .vision && OCRPartialPreference.enabled(),"Reset did not restore engine/shared defaults")
                 try require(defaults.object(forKey:OCRProviderSettings.partialIntervalKey) == nil,"Reset retained the new partial setting")
                 try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 500 && OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 250,"Reset did not clear both engine intervals")
                 try require(defaults.object(forKey:OCRProviderSettings.visionPartialIntervalKey) == nil,"Reset retained Vision partial")
