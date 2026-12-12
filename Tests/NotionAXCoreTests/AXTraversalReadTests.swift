@@ -91,6 +91,50 @@ final class AXTraversalReadTests: XCTestCase {
         XCTAssertNil(read.title)
     }
 
+    func testBatchedReadPreservesCachedTimingCountersAndCancellation() throws {
+        let node = AXUIElementCreateApplication(111)
+        let previous = AXPartialReadStore()
+        var origin = CGPoint(x: 10, y: 20), size = CGSize(width: 80, height: 30)
+        let position = try XCTUnwrap(AXValueCreate(.cgPoint, &origin))
+        let extent = try XCTUnwrap(AXValueCreate(.cgSize, &size))
+        let geometry = AXPartialReadStore.Key(element: .init(value: node), name: "multiple:0",
+                                               argument: .init(value: AXTraversalRead.Layout.geometry.names as CFArray))
+        let observation = AXCoordinateObservation(request: "previous", startedNanoseconds: 20,
+                                                   endedNanoseconds: 50, provenance: "native")
+        previous.reads[geometry] = [position, extent] as CFArray
+        previous.coordinateObservations[geometry] = observation
+        let reads = AXPartialReads(previous: previous)
+        reads.reusable.insert(geometry.element)
+        let metrics = AXQueryDiagnostics()
+        let tracker = AXCoordinateTracking(request: UUID())
+        let cancellation = AXCancellation()
+        let dictionary = Thread.current.threadDictionary
+        let objects: [String: Any] = [AXPartialReads.threadKey: reads, AXCoordinateTracking.key: tracker,
+                                      "rearview.ax.diagnostics": metrics, "rearview.ax.cancellation": cancellation]
+        let saved = objects.keys.map { ($0, dictionary[$0]) }
+        for (key, object) in objects { dictionary[key] = object }
+        defer { for (key, value) in saved { dictionary[key] = value } }
+
+        let context = AXMultipleReadContext()
+        let read = try AXTraversalRead(node, context: context, layout: .geometry)
+        XCTAssertEqual(read.frame, CGRect(origin: origin, size: size))
+        XCTAssertEqual(reads.hits, 1)
+        XCTAssertEqual(reads.nativeReads, 0)
+        XCTAssertFalse(reads.lastReadWasCached)
+        XCTAssertTrue(metrics.counts.isEmpty)
+        XCTAssertEqual(tracker.last?.request, observation.request)
+        XCTAssertEqual(tracker.last?.startedNanoseconds, observation.startedNanoseconds)
+        XCTAssertEqual(tracker.last?.provenance, "cached")
+        XCTAssertEqual(reads.output.coordinateObservations[geometry], tracker.last)
+        cancellation.cancel()
+        XCTAssertThrowsError(try AXTraversalRead(node, context: context, layout: .geometry)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(reads.hits, 1)
+        dictionary[AXPartialReads.threadKey] = AXPartialReads(previous: nil)
+        XCTAssertFalse(AXMultipleReadContext().cache === reads)
+    }
+
     func testFailedSizeRetainsPositionTimingAndOtherValues() throws {
         let tracker = AXCoordinateTracking(request: UUID())
         Thread.current.threadDictionary[AXCoordinateTracking.key] = tracker

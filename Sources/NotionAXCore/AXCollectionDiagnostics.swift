@@ -79,13 +79,17 @@ package final class AXQueryDiagnostics {
     }
     func record(_ name:String,_ result:AXError) {
         let key="\(name):\(result.rawValue)"
-        if counts[key] != nil || counts.count<200 { counts[key,default:0]+=1 }
+        if counts.count < 200 || counts[key] != nil { counts[key,default:0]+=1 }
         else { counts["other",default:0]+=1 }
     }
 }
 package func recordAXResult(_ name:String,_ result:AXError) {
-    if let cache=AXPartialReads.current, cache.lastReadWasCached { cache.lastReadWasCached=false; return }
-    (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.record(name,result)
+    recordAXResult(name, result, cache: AXPartialReads.current,
+                   metrics: Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)
+}
+func recordAXResult(_ name: String, _ result: AXError, cache: AXPartialReads?, metrics: AXQueryDiagnostics?) {
+    if let cache, cache.lastReadWasCached { cache.lastReadWasCached = false; return }
+    metrics?.record(name, result)
 }
 package func enterAXStage(_ name:String) {
     (Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics)?.enter(name)
@@ -102,8 +106,8 @@ private func nativeAXParameter(_ element:AXUIElement,_ name:CFString,_ argument:
     let result = AXUIElementCopyParameterizedAttributeValue(element,name,argument,output)
     metrics.duration(name as String,started:start,result:result,element:element); return result
 }
-private func nativeAXMultiple(_ element:AXUIElement,_ names:CFArray,_ options:AXCopyMultipleAttributeOptions,_ output:UnsafeMutablePointer<CFArray?>) -> AXError {
-    guard let metrics = Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics, metrics.collectsTimings else { return AXUIElementCopyMultipleAttributeValues(element,names,options,output) }
+private func nativeAXMultiple(_ element:AXUIElement,_ names:CFArray,_ options:AXCopyMultipleAttributeOptions,_ output:UnsafeMutablePointer<CFArray?>, metrics: AXQueryDiagnostics?) -> AXError {
+    guard let metrics, metrics.collectsTimings else { return AXUIElementCopyMultipleAttributeValues(element,names,options,output) }
     let start = DispatchTime.now().uptimeNanoseconds
     let result = AXUIElementCopyMultipleAttributeValues(element,names,options,output)
     metrics.duration("AXMultipleAttributes",started:start,result:result,element:element); return result
@@ -137,30 +141,60 @@ package func timedAXTimeout(_ element:AXUIElement,_ timeout:Float) -> AXError {
 }
 
 package func timedAXAttribute(_ element: AXUIElement, _ name: CFString, _ output: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
-    return AXCoordinateTracking.read(element,name:name as String,argument:nil) {
-    guard let cache=AXPartialReads.current else { return nativeAXAttribute(element,name,output) }
-    let result=cache.read(element,name:name as String,argument:nil) {
-        var value:CFTypeRef?; let error=nativeAXAttribute(element,name,&value); return (error,value)
-    }
-    output.pointee=result.1; return result.0
-    }
-}
-package func timedAXParameter(_ element: AXUIElement, _ name: CFString, _ argument: CFTypeRef, _ output: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
-    return AXCoordinateTracking.read(element,name:name as String,argument:argument) {
-    guard let cache=AXPartialReads.current else { return nativeAXParameter(element,name,argument,output) }
-    let result=cache.read(element,name:name as String,argument:argument) {
-        var value:CFTypeRef?; let error=nativeAXParameter(element,name,argument,&value); return (error,value)
-    }
-    output.pointee=result.1; return result.0
+    let cache = AXPartialReads.current
+    return AXCoordinateTracking.read(element, name: name as String, argument: nil, cache: cache) {
+        guard let cache else { return nativeAXAttribute(element, name, output) }
+        let result = cache.read(element, name: name as String, argument: nil) {
+            var value: CFTypeRef?
+            let error = nativeAXAttribute(element, name, &value)
+            return (error, value)
+        }
+        output.pointee = result.1
+        return result.0
     }
 }
-package func timedAXMultiple(_ element: AXUIElement, _ names: CFArray, _ options: AXCopyMultipleAttributeOptions, _ output: UnsafeMutablePointer<CFArray?>,
-                             tracksGeometry: Bool = true) -> AXError {
-    return AXCoordinateTracking.read(element,name:"multiple:\(options.rawValue)",argument:names,tracksGeometry:tracksGeometry) {
-    guard let cache=AXPartialReads.current else { return nativeAXMultiple(element,names,options,output) }
-    let result=cache.read(element,name:"multiple:\(options.rawValue)",argument:names) {
-        var value:CFArray?; let error=nativeAXMultiple(element,names,options,&value); return (error,value)
+
+package func timedAXParameter(_ element: AXUIElement, _ name: CFString, _ argument: CFTypeRef,
+                              _ output: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+    let cache = AXPartialReads.current
+    return AXCoordinateTracking.read(element, name: name as String, argument: argument, cache: cache) {
+        guard let cache else { return nativeAXParameter(element, name, argument, output) }
+        let result = cache.read(element, name: name as String, argument: argument) {
+            var value: CFTypeRef?
+            let error = nativeAXParameter(element, name, argument, &value)
+            return (error, value)
+        }
+        output.pointee = result.1
+        return result.0
     }
-    output.pointee=result.1 as! CFArray?; return result.0
+}
+
+/// Resolve the queue's capture-local objects once per tree walk. A fallback
+/// collection installs a new read store and creates a new context.
+struct AXMultipleReadContext {
+    let cache = AXPartialReads.current
+    let tracker = AXCoordinateTracking.current
+    let metrics = Thread.current.threadDictionary["rearview.ax.diagnostics"] as? AXQueryDiagnostics
+    let cancellation = Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation
+
+    func read(_ element: AXUIElement, _ names: CFArray, _ options: AXCopyMultipleAttributeOptions,
+              _ output: UnsafeMutablePointer<CFArray?>, tracksGeometry: Bool) -> AXError {
+        let name = options.isEmpty ? "multiple:0" : "multiple:\(options.rawValue)"
+        return AXCoordinateTracking.read(element, name: name, argument: names, tracksGeometry: tracksGeometry,
+                                         tracker: tracker, cache: cache) {
+            guard let cache else { return nativeAXMultiple(element, names, options, output, metrics: metrics) }
+            let result = cache.read(element, name: name, argument: names) {
+                var value: CFArray?
+                let error = nativeAXMultiple(element, names, options, &value, metrics: metrics)
+                return (error, value)
+            }
+            output.pointee = result.1 as! CFArray?
+            return result.0
+        }
     }
+}
+
+package func timedAXMultiple(_ element: AXUIElement, _ names: CFArray, _ options: AXCopyMultipleAttributeOptions,
+                             _ output: UnsafeMutablePointer<CFArray?>, tracksGeometry: Bool = true) -> AXError {
+    AXMultipleReadContext().read(element, names, options, output, tracksGeometry: tracksGeometry)
 }

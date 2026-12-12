@@ -1,14 +1,35 @@
 import ApplicationServices
 import Foundation
 
+/// The shared CFArray is immutable and contains only immutable attribute
+/// names. No AX handles, observed values or capture state are shared.
+private struct TraversalAttributes: @unchecked Sendable {
+    let names: [String]
+    let attributes: CFArray
+    let diagnostic: String
+
+    init(_ names: [String]) {
+        self.names = names
+        attributes = names.map { $0 as NSString } as CFArray
+        diagnostic = names.joined(separator: "+")
+    }
+
+    static let identity = Self(["AXRole", "AXDOMClassList", "AXSubrole"])
+    static let collapsed = Self(["AXTitle", "AXValue"])
+    static let geometry = Self(["AXPosition", "AXSize"])
+    static let group = Self(geometry.names + ["AXChildren"])
+    static let text = Self(group.names + ["AXValue"])
+    static let titled = Self(text.names + ["AXTitle"])
+}
+
 private func traversalAttributes(
-    _ element: AXUIElement, _ names: [String], tracksGeometry: Bool = false
+    _ element: AXUIElement, _ batch: TraversalAttributes, context: AXMultipleReadContext, tracksGeometry: Bool = false
 ) throws -> [Any]? {
-    try (Thread.current.threadDictionary["rearview.ax.cancellation"] as? AXCancellation)?.check()
+    try context.cancellation?.check()
     var raw: CFArray?
-    let result = timedAXMultiple(element, names as CFArray, [], &raw, tracksGeometry: tracksGeometry)
-    recordAXResult(names.joined(separator: "+"), result)
-    guard result == .success, let values = raw as? [Any], values.count == names.count else { return nil }
+    let result = context.read(element, batch.attributes, [], &raw, tracksGeometry: tracksGeometry)
+    recordAXResult(batch.diagnostic, result, cache: context.cache, metrics: context.metrics)
+    guard result == .success, let values = raw as? [Any], values.count == batch.names.count else { return nil }
     return values
 }
 
@@ -33,20 +54,22 @@ struct AXTraversalRead {
             }
         }
 
-        var names: [String] {
+        var names: [String] { batch.names }
+        fileprivate var batch: TraversalAttributes {
             switch self {
-            case .geometry: return ["AXPosition", "AXSize"]
-            case .group: return ["AXPosition", "AXSize", "AXChildren"]
-            case .text: return ["AXPosition", "AXSize", "AXChildren", "AXValue"]
-            case .titled: return ["AXPosition", "AXSize", "AXChildren", "AXValue", "AXTitle"]
+            case .geometry: return .geometry
+            case .group: return .group
+            case .text: return .text
+            case .titled: return .titled
             }
         }
     }
 
     // Groups collapsed against a viewport edge retain their original title
     // and value observations even though they do not provide usable text.
-    static func collapsedGroupText(_ element: AXUIElement) throws -> (title: String?, value: String?) {
-        let fields = try traversalAttributes(element, ["AXTitle", "AXValue"])
+    static func collapsedGroupText(_ element: AXUIElement, context: AXMultipleReadContext) throws
+        -> (title: String?, value: String?) {
+        let fields = try traversalAttributes(element, .collapsed, context: context)
         return (fields?[0] as? String, fields?[1] as? String)
     }
 
@@ -55,15 +78,15 @@ struct AXTraversalRead {
     private(set) var value: String?
     private(set) var title: String?
 
-    init(_ element: AXUIElement, layout: Layout) throws {
-        let values = try traversalAttributes(element, layout.names, tracksGeometry: true)
-        self.init(layout: layout, values: values, observation: AXCoordinateTracking.current?.last) { get(element, $0) }
+    init(_ element: AXUIElement, context: AXMultipleReadContext, layout: Layout) throws {
+        let values = try traversalAttributes(element, layout.batch, context: context, tracksGeometry: true)
+        self.init(layout: layout, values: values, observation: context.tracker?.last, tracker: context.tracker) { get(element, $0) }
     }
 
     // AX can succeed for a list but return per-attribute errors. Retry only
     // missing parts, at the normal use site for title, text and descendants.
     init(layout: Layout, values: [Any]?, observation: AXCoordinateObservation?,
-         fallback: (String) -> CFTypeRef?) {
+         tracker: AXCoordinateTracking? = AXCoordinateTracking.current, fallback: (String) -> CFTypeRef?) {
         let fields = values?.count == layout.names.count ? values : nil
         if let fields {
             if fields.count > 2 { children = fields[2] as? [AXUIElement] }
@@ -77,9 +100,9 @@ struct AXTraversalRead {
         }
         let batched = attribute(fields?[0] as CFTypeRef?, .cgPoint)
         let position = batched ?? attribute(fallback("AXPosition"), .cgPoint)
-        let positionObservation = batched == nil ? AXCoordinateTracking.current?.last : observation
+        let positionObservation = batched == nil ? tracker?.last : observation
         let size = attribute(fields?[1] as CFTypeRef?, .cgSize) ?? attribute(fallback("AXSize"), .cgSize)
-        AXCoordinateTracking.current?.last = positionObservation
+        tracker?.last = positionObservation
         var point = CGPoint.zero, extent = CGSize.zero
         if let position, let size, AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) {
             frame = CGRect(origin: point, size: extent)
@@ -94,8 +117,8 @@ struct AXTraversalIdentity {
     let classes: [String]
     let subrole: String?
 
-    init(_ element: AXUIElement) throws {
-        let values = try traversalAttributes(element, ["AXRole", "AXDOMClassList", "AXSubrole"])
+    init(_ element: AXUIElement, context: AXMultipleReadContext) throws {
+        let values = try traversalAttributes(element, .identity, context: context)
         self.init(values: values) { get(element, $0) }
     }
 

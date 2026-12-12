@@ -80,6 +80,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
     let omitUnusedAttributes = !request.collectParentTextDiagnostics
     enterAXStage("tree")
     let traversalStarted = ContinuousClock.now
+    let traversalContext = AXMultipleReadContext()
     let controlRoles = ["AXButton", "AXPopUpButton", "AXRadioButton"]
     var deferredValues: [Int] = []
     var requiredTextOwners = Set<Int>()
@@ -96,7 +97,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         let (node,depth,parent,insideWebArea,inheritedScope,parentIsTiny) = entry
         guard seen.insert(.init(value: node)).inserted else { continue }
         let n = rows.count
-        let identity = try AXTraversalIdentity(node)
+        let identity = try AXTraversalIdentity(node, context: traversalContext)
         let role = identity.role
         let isWebArea = role == "AXWebArea"
         let needsTitle = !omitUnusedAttributes || isWebArea || controlRoles.contains(role)
@@ -104,7 +105,7 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         // control titles can travel with the geometry of the same element.
         var title = isWebArea ? get(node,"AXTitle") as? String ?? "" : ""
         let isRootDocument = isWebArea && !insideWebArea && title != "Tab Bar"
-        let rootDocumentFrame = isRootDocument ? try AXTraversalRead(node, layout: .geometry).frame : nil
+        let rootDocumentFrame = isRootDocument ? try AXTraversalRead(node, context: traversalContext, layout: .geometry).frame : nil
         if let rootDocumentFrame, isParkedNotionDocument(rootDocumentFrame, window: before) {
             parkedDocumentCount += 1
             continue
@@ -131,14 +132,14 @@ static func collect(_ request: AXExtractionRequest, window: AXUIElement, cancell
         // See AX_MATH_POLICY.md before changing this exclusion or migrating it.
         let excludedMath = row["mathOwner"] != nil
         let nodeClasses = identity.classes
-        let read = excludedMath || isRootDocument ? nil : try AXTraversalRead(node, layout: .select(
+        let read = excludedMath || isRootDocument ? nil : try AXTraversalRead(node, context: traversalContext, layout: .select(
             role: role, classes: nodeClasses, visibleFirst: request.visibleFirst,
             diagnostic: request.collectParentTextDiagnostics, parentIsTiny: parentIsTiny))
         let nodeFrame = isRootDocument ? rootDocumentFrame : read?.frame
-        if !isRootDocument, nodeFrame != nil, let observation=AXCoordinateTracking.current?.last { row["frameObservation"]=observation.json }
+        if !isRootDocument, nodeFrame != nil, let observation=traversalContext.tracker?.last { row["frameObservation"]=observation.json }
         let tinyFrame = nodeFrame.map(isTinyTextFrame) == true
         let collapsed = tinyFrame && role == "AXGroup" && read?.title == nil && read?.value == nil
-            ? try AXTraversalRead.collapsedGroupText(node) : nil
+            ? try AXTraversalRead.collapsedGroupText(node, context: traversalContext) : nil
         // Some control titles are used to group their visible text children.
         // Retain math observations and the original tiny-text classification.
         if !isWebArea && (needsTitle || excludedMath || tinyFrame) {

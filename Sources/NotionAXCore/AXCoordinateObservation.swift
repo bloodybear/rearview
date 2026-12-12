@@ -31,14 +31,16 @@ package final class AXCoordinateTracking {
     let request: String
     var last: AXCoordinateObservation?
     init(request: UUID) { self.request=request.uuidString }
-    static func read<T>(_ element: AXUIElement, name: String, argument: CFTypeRef?, tracksGeometry: Bool = true, _ body: () -> T) -> T {
-        guard let tracker=current else { return body() }
+    static func read<T>(_ element: AXUIElement, name: String, argument: CFTypeRef?, tracksGeometry: Bool = true,
+                        tracker: AXCoordinateTracking? = current, cache: AXPartialReads? = AXPartialReads.current,
+                        _ body: () -> T) -> T {
+        guard let tracker else { return body() }
         let geometry=["AXPosition","AXFrame","AXBoundsForRange","AXBoundsForTextMarkerRange"].contains(name) || name.hasPrefix("multiple:")
         guard tracksGeometry && geometry else { tracker.last=nil; return body() }
         let started=DispatchTime.now().uptimeNanoseconds
         let result=body()
         let key=AXPartialReadStore.Key(element:.init(value:element),name:name,argument:argument.map { .init(value:$0) })
-        if let cache=AXPartialReads.current, cache.lastReadWasCached {
+        if let cache, cache.lastReadWasCached {
             var observation=cache.previous?.coordinateObservations[key]
             let shift=cache.coordinateDisplacement(for:key.element)
             observation?.provenance=shift == 0 ? "cached" : "scroll_reused"
@@ -48,7 +50,7 @@ package final class AXCoordinateTracking {
             tracker.last=AXCoordinateObservation(request:tracker.request,startedNanoseconds:started,
                 endedNanoseconds:DispatchTime.now().uptimeNanoseconds,provenance:"native")
         }
-        if let cache=AXPartialReads.current,cache.output.reads[key] != nil,let observation=tracker.last {
+        if let cache,cache.output.reads[key] != nil,let observation=tracker.last {
             cache.output.coordinateObservations[key]=observation
         }
         return result
