@@ -1824,6 +1824,7 @@ struct MirrorFrame: Sendable {
     var diagnosticContext: DiagnosticFrameContext? = nil
     var axArtwork: AXRenderArtwork? = nil
     var axPreview: AXPreviewComposite? = nil
+    var isTransientOCR = false
     var onOCRDraw: (@MainActor @Sendable (Int) -> Void)? = nil
     var imageOCRLayers: [AXImageOCRLayer] = []
     let image: CGImage

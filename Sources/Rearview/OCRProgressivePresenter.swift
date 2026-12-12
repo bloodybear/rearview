@@ -5,20 +5,22 @@ import Foundation
 /// previously moved rectangle, or sample an overlay as the next OCR input.
 struct OCRLineProjection: Sendable {
     let tracking: AXPreviewTracking
+    let areas: [CGRect]
     let size: CGSize
 
     init(pixels: AXPreviewPixels, rects: [CGRect], scale: CGFloat) {
         let size = CGSize(width: pixels.width, height: pixels.height)
         self.size = size
         let bounds = CGRect(origin: .zero, size: size)
-        tracking = AXPreviewTracking(original: pixels, areas: rects.map {
+        areas = rects.map {
             let box = CGRect(x: $0.minX * size.width, y: $0.minY * size.height,
                              width: $0.width * size.width, height: $0.height * size.height)
             // Include the end of the word. An appended digit can otherwise
             // leave every pixel inside the old OCR box unchanged.
             return box.insetBy(dx: -max(3 * scale, box.height * 0.4), dy: -scale)
                 .integral.intersection(bounds)
-        })
+        }
+        tracking = AXPreviewTracking(original: pixels, areas: areas)
     }
 }
 
@@ -54,6 +56,13 @@ struct OCRPreviewResult: Sendable {
     var localEdit = false
     var exposedBand: CGRect?
     var hasCompleteMatch = false
+    var damage: OCRPreviewDamage?
+}
+
+struct OCRPreviewDamage: Sendable {
+    let reference: UInt64
+    let input: UInt64
+    let regions: [CGRect]
 }
 
 /// Owns the expensive pixel comparisons off the main actor. Committed OCR
@@ -140,6 +149,21 @@ actor OCRPreviewWorker {
                 history = Array(confirmed.prefix(update.complete && large ? 1 : 2)) + temporary.prefix(large ? 1 : 2)
             }
         }
+        // Returning to an identical confirmed screen is common when the
+        // user scrolls back or reopens a panel. Reuse its complete geometry,
+        // including untranslated selection and debug data, without promoting
+        // it to the comparison baseline.
+        if let exact = history.first(where: {
+            $0.complete && ($0.frame.frameID == capture.id || $0.pixels.data == pixels.data)
+        }) {
+            var frame = MirrorFrame(image: capture.image, translatedItems: exact.frame.translatedItems,
+                ocrDebugItems: exact.frame.ocrDebugItems, frameID: capture.id, ocrProvider: provider)
+            frame.isTransientOCR = exact.frame.frameID != capture.id
+            return OCRPreviewResult(frame: frame, canonicalID: exact.frame.frameID,
+                carried: exact.frame.frameID == capture.id ? 0 : exact.translated.count, moved: 0, changed: changed,
+                confirmedCount: exact.translated.count, confirmedVisible: exact.translated.count,
+                localEdit: localEdit, hasCompleteMatch: true)
+        }
         var items: [MirrorItem] = []
         var ids = Set<UUID>()
         var deferred: [MirrorItem] = []
@@ -148,7 +172,7 @@ actor OCRPreviewWorker {
         var canonical: UInt64?
         var confirmedCount = 0, confirmedVisible = 0
         var band: CGRect?
-        var completeMatch = false
+        var damage: OCRPreviewDamage?
         let reference = history.firstIndex { $0.final && !$0.provisional }
         for index in history.indices {
             guard !Task.isCancelled else { return nil }
@@ -157,13 +181,6 @@ actor OCRPreviewWorker {
             if index == 0 && exact && !history[index].provisional {
                 debug = frame.ocrDebugItems
                 canonical = frame.frameID
-                if history[index].complete {
-                    items = frame.translatedItems
-                    confirmedCount = history[index].translated.count
-                    confirmedVisible = confirmedCount
-                    completeMatch = true
-                    break
-                }
                 deferred = frame.translatedItems.filter { !$0.isTranslated }
             }
             let lines = history[index].translated
@@ -178,6 +195,21 @@ actor OCRPreviewWorker {
                 confirmedCount = lines.count
                 confirmedVisible = placements.count
                 band = Self.exposedBand(placements, lines: lines, height: pixels.height)
+                if placements.count < lines.count, placements.allSatisfy({ $0.dy == 0 }),
+                   let projection = history[index].projection {
+                    // Ambiguous or low-contrast anchors cannot justify moving
+                    // a mask. They are not evidence that a region changed.
+                    let retained = Set(placements.map(\.index))
+                    let original = history[index].pixels
+                    let regions = lines.indices.compactMap { i -> CGRect? in
+                        guard !retained.contains(i), !original.matches(projection.areas[i], in: pixels, dy: 0)
+                        else { return nil }
+                        return OCRPartialSnapshot.pixels(lines[i].normalizedRect, size: projection.size)
+                    }
+                    if !regions.isEmpty {
+                        damage = OCRPreviewDamage(reference: frame.frameID, input: capture.id, regions: regions)
+                    }
+                }
             }
             let size = CGSize(width: pixels.width, height: pixels.height)
             let higherPriority = items
@@ -195,11 +227,12 @@ actor OCRPreviewWorker {
         items += deferred.filter { item in
             !ids.contains(item.id) && !painted.contains { Self.overlaps($0.normalizedRect, item.normalizedRect) }
         }
-        let frame = MirrorFrame(image: capture.image, translatedItems: items, ocrDebugItems: debug,
+        var frame = MirrorFrame(image: capture.image, translatedItems: items, ocrDebugItems: debug,
                                 frameID: capture.id, ocrProvider: provider)
+        frame.isTransientOCR = true
         return OCRPreviewResult(frame: frame, canonicalID: canonical, carried: carried, moved: moved,
             changed: changed, confirmedCount: confirmedCount, confirmedVisible: confirmedVisible,
-            localEdit: localEdit, exposedBand: band, hasCompleteMatch: completeMatch)
+            localEdit: localEdit, exposedBand: band, damage: damage)
     }
 }
 

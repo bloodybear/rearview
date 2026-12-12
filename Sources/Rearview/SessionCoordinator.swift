@@ -492,6 +492,8 @@ final class SessionCoordinator {
             resetOCRPreview()
         }
     }
+    private var ocrPreviewDamage: OCRPreviewDamage?
+    private var lastSkippedComparison: UInt64?
     private var hybridOCR: HybridOCRSession?
     private var hybridInput: (frame: FrameEnvelope, scene: Bool)?
     private var hybridTarget: FrameEnvelope?
@@ -743,6 +745,8 @@ final class SessionCoordinator {
     }
 
     private func resetOCRPreview() {
+        ocrPreviewDamage = nil
+        lastSkippedComparison = nil
         hybridOCR?.invalidate()
         hybridOCR = nil
         hybridInput = nil
@@ -766,7 +770,7 @@ final class SessionCoordinator {
                 "carried": String(result.carried), "moved": String(result.moved),
                 "confirmedFrameID": result.canonicalID.map(String.init) ?? ""])
             self.display(result.frame, ocrPresentation: result)
-            self.observeHybridPreview(result)
+            self.observeOCRPreview(result)
         }
         if usesAutomaticHybrid {
             hybridOCR = HybridOCRSession(ocr: ocr, broker: broker, direction: translationDirection,
@@ -791,9 +795,22 @@ final class SessionCoordinator {
         cancelProcessingStatus()
     }
 
-    private func observeHybridPreview(_ result: OCRPreviewResult) {
-        guard usesAutomaticHybrid, result.changed, let input = hybridInput,
-              input.frame.id == result.frame.frameID, let hybridOCR else { return }
+    private func observeOCRPreview(_ result: OCRPreviewResult) {
+        guard result.changed, acceptingFrames, !paused, refreshMode == .automatic,
+              !captureSuspended, selectionSuspension == nil, !modeTransitionInProgress else { return }
+        ocrPreviewDamage = result.damage
+        if !usesAutomaticHybrid {
+            // The grid and pixel verification run independently. If the grid
+            // already skipped this input, recheck using the revoked boxes.
+            guard let damage = result.damage, let current = latestCapturedFrame,
+                  current.id == result.frame.frameID, damage.reference == partialSnapshot?.frameID,
+                  lastSkippedComparison == current.id, ocrTask == nil, comparisonTask == nil,
+                  ocrWakeTask == nil else { return }
+            lastSkippedComparison = nil
+            scheduleImageComparison(current)
+            return
+        }
+        guard let input = hybridInput, input.frame.id == result.frame.frameID, let hybridOCR else { return }
         // Use the first ID for a distinct capture. Repeated identical frames
         // must neither postpone settling nor cause a late result to be lost.
         hybridInput = nil
@@ -1883,6 +1900,7 @@ final class SessionCoordinator {
         latestCapturedFrame = captured
         if let captured, acceptingFrames, !paused, !modeTransitionInProgress {
             if usesAXExtraction { scheduleAX(captured, origin: .userAction) }
+            else if usesAutomaticHybrid { processMirrorFrame(captured) }
             else { scheduleOCR(captured, mode: .realtime, roi: nil) }
         }
     }
@@ -3632,7 +3650,15 @@ final class SessionCoordinator {
                 self.scheduleOCR(frame, mode: self.initialOCRMode(for: self.refinementOCRPolicy.automaticStrategy), roi: nil, allowPartial: false)
                 return
             }
-            if result.regions?.isEmpty == true && !self.usesAutomaticHybrid && !(self.usesPartialRefreshSchedule && self.fullComparisonAfterFrame != nil) {
+            let needsConfirmation = self.hybridOCR?.needsConfirmationForEmptyComparison == true
+            var regions = result.regions
+            if let damage = self.ocrPreviewDamage, damage.reference == snapshotFrame, damage.input <= frame.id,
+               scroll?.plan == nil, !needsScroll {
+                regions?.append(contentsOf: damage.regions)
+            }
+            if regions?.isEmpty == true && !needsConfirmation &&
+               !(self.usesPartialRefreshSchedule && self.fullComparisonAfterFrame != nil) {
+                self.lastSkippedComparison = frame.id
                 self.diagnostics.event("capture.skipped", ["frameID":String(frame.id),"reason":"comparison_unchanged"])
                 if !self.processPendingAutomaticFrameIfPossible() { self.scheduleIdleOCRRefinement(frame) }
                 return
@@ -3643,7 +3669,7 @@ final class SessionCoordinator {
             candidate.comparison = current
             // Exact source pixels may have revoked a translation that the
             // downscaled comparison missed. Never acknowledge an empty patch.
-            candidate.changedRegions = result.regions?.isEmpty == true ? nil : result.regions
+            candidate.changedRegions = regions?.isEmpty == true ? nil : regions
             candidate.scrollPlan = scroll?.plan; candidate.scrollPixels = scroll?.current
 #if !LST_EXCLUDE_DEBUG_FEATURES
             if let scroll {
@@ -3754,7 +3780,7 @@ final class SessionCoordinator {
         var appliedRegions: [CGRect]?
         var retainedTranslations: [UUID: String] = [:]
         var addedIDs: Set<UUID>?
-        let batch: OCRService.RecognitionBatch
+        var batch: OCRService.RecognitionBatch
         do {
             let prepared = planPartialOCR(frame, mode: mode, roi: roi, origin: origin,
                 allowPartial: allowPartial, key: key, context: context, diagnosticID: diagnosticID)
@@ -3824,6 +3850,7 @@ final class SessionCoordinator {
                     diagnosticID: diagnosticID, requestContext: context, requestSettings: requestSettings)
             }
         } catch {
+            guard !Task.isCancelled else { return }
             diagnostics.error(error,stage:"ocr",id:diagnosticID)
             logger.error("OCR failed: \(error.localizedDescription, privacy: .public)")
             if generation == activeGeneration, contentRevision == activeRevision {
@@ -3851,6 +3878,17 @@ final class SessionCoordinator {
               key == partialKey(frame, mode: mode) else { return }
         failureDeduplicator.succeeded(.ocr)
         hybridOCR?.visionRecognized(frameID: frame.id)
+        if let evidence = hybridOCR?.evidence, evidence.id == frame.id, context.provider == .vision,
+           origin == .automatic, mode == .realtime {
+            let result = HybridOCRReconciliation.merge(vision: batch, yomi: evidence.batch,
+                size: CGSize(width: frame.image.width, height: frame.image.height), regions: appliedRegions,
+                direction: translationDirection, includesEnglish: includesEnglish)
+            batch = result.batch
+            addedIDs?.subtract(result.replaced)
+            addedIDs?.formUnion(result.added)
+            diagnostics.event("ocr.hybrid.reconciled", frame: diagnosticID, ["frameID": String(frame.id),
+                "replaced": String(result.replaced.count), "filled": String(result.added.count - result.replaced.count)])
+        }
         let recognized = batch.lines
         if PresentationTrace.shared.enabled {
             PresentationTrace.shared.record("ocr.result", [

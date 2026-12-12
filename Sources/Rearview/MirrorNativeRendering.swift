@@ -136,11 +136,17 @@ private final class NativeMirrorRenderer {
         for provider in frame.translatedItems.compactMap(\.ocrProvider) where corrections[provider] == nil {
             corrections[provider] = correctionOverride ?? OCRFontCorrection.percent(provider)
         }
-        let fingerprint = fingerprint(for: frame)
+        let direct = frame.isTransientOCR && backgroundOpacity == 1 && frame.axArtwork == nil
+        let fingerprint = fingerprint(for: frame, direct: direct)
+        var canvas: CGContext?
         lastArtworkWasRebuilt = false
         lastCompositeWasRebuilt = false
-        if artwork == nil || artworkFingerprint != fingerprint {
-            artwork = buildArtwork(for: frame)
+        if artwork == nil || artworkFingerprint != fingerprint || (direct && compositeImage == nil) {
+            // Transient opaque OCR frames never need separate alpha layers.
+            // Paint masks before glyphs on the new capture, with no reference
+            // to the previous composite or its background pixels.
+            if direct { canvas = makeContext(width: frame.image.width, height: frame.image.height) }
+            artwork = buildArtwork(for: frame, canvas: canvas)
             artworkFingerprint = fingerprint
             lastArtworkWasRebuilt = true
             if PresentationTrace.shared.enabled {
@@ -173,7 +179,9 @@ private final class NativeMirrorRenderer {
         guard compositeImage == nil
             || compositeFingerprint != fingerprint
             || compositeOpacity != backgroundOpacity else { return }
-        if let preview = frame.axPreview, preview.opacity == backgroundOpacity, let image = preview.raster {
+        if let canvas {
+            compositeImage = canvas.makeImage()
+        } else if let preview = frame.axPreview, preview.opacity == backgroundOpacity, let image = preview.raster {
             compositeImage = image
         } else {
             compositeImage = compose(
@@ -187,9 +195,10 @@ private final class NativeMirrorRenderer {
         lastCompositeWasRebuilt = true
     }
 
-    private func fingerprint(for frame: MirrorFrame) -> Int {
+    private func fingerprint(for frame: MirrorFrame, direct: Bool) -> Int {
         var hasher = Hasher()
         hasher.combine(frame.frameID)
+        hasher.combine(direct)
         hasher.combine(fontCorrectionPercent)
         hasher.combine(frame.axArtwork?.identity)
         for layer in frame.imageOCRLayers {
@@ -232,7 +241,7 @@ private final class NativeMirrorRenderer {
         )
     }
 
-    private func buildArtwork(for frame: MirrorFrame) -> NativeMirrorArtwork? {
+    private func buildArtwork(for frame: MirrorFrame, canvas: CGContext? = nil) -> NativeMirrorArtwork? {
         artworkBuildCount += 1
         imageFullTextHover = []
         if let ax = frame.axArtwork {
@@ -280,17 +289,21 @@ private final class NativeMirrorRenderer {
         layoutCacheHits = 0
         layoutCacheMisses = 0
         let imageSize = CGSize(width: frame.image.width, height: frame.image.height)
-        guard let backgroundContext = makeContext(width: frame.image.width, height: frame.image.height),
-              let textContext = makeContext(width: frame.image.width, height: frame.image.height)
+        guard let backgroundContext = canvas ?? makeContext(width: frame.image.width, height: frame.image.height),
+              let textContext = canvas ?? makeContext(width: frame.image.width, height: frame.image.height)
         else { return nil }
 
         let pixelRect = CGRect(origin: .zero, size: imageSize)
-        backgroundContext.clear(pixelRect)
-        textContext.clear(pixelRect)
+        if let canvas {
+            canvas.setBlendMode(.copy)
+            canvas.draw(frame.image, in: pixelRect)
+            canvas.setBlendMode(.normal)
+        } else {
+            backgroundContext.clear(pixelRect)
+            textContext.clear(pixelRect)
+        }
         backgroundContext.setAllowsAntialiasing(false)
         backgroundContext.setShouldAntialias(false)
-        textContext.setAllowsFontSmoothing(true)
-        textContext.setShouldAntialias(true)
 
         let sourceRects = frame.translatedItems.map { item in
             mirrorPixelAlignedRect(
@@ -335,13 +348,20 @@ private final class NativeMirrorRenderer {
             backgroundContext.fill(layout.frame)
             textRects[item.id] = layout.frame
             layouts[item.id] = layout
+        }
+        textContext.setAllowsAntialiasing(true)
+        textContext.setAllowsFontSmoothing(true)
+        textContext.setShouldAntialias(true)
+        for index in orderedIndices {
+            let item = frame.translatedItems[index]
+            guard let layout = layouts[item.id] else { continue }
             fragments.append(contentsOf: draw(item: item, layout: layout, in: textContext))
         }
         return NativeMirrorArtwork(
             frameID: frame.frameID,
             imageSize: imageSize,
-            backgroundLayer: backgroundContext.makeImage(),
-            textLayer: textContext.makeImage(),
+            backgroundLayer: canvas == nil ? backgroundContext.makeImage() : nil,
+            textLayer: canvas == nil ? textContext.makeImage() : nil,
             textRects: textRects,
             layouts: layouts,
             fragments: fragments

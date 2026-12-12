@@ -8,16 +8,27 @@ struct HybridOCRPlan: Equatable {
     let budget: Int
     let roi: CGRect?
     let minimumConfidence: Float
+    let characterBudget = 320
 
-    init(_ observation: OCRPreviewResult, first: Bool, scene: Bool) {
+    init(_ observation: OCRPreviewResult, first: Bool, scene: Bool, continuous: Bool = false) {
         let local = !first && !scene && observation.localEdit && observation.moved == 0
         let covered = observation.confirmedCount > 0 &&
             observation.confirmedVisible * 4 >= observation.confirmedCount * 3
-        let immediate = first || scene || local
-        delay = immediate ? .zero : .milliseconds(320)
-        budget = local || covered ? 0 : (immediate ? 4 : 8)
+        // A single edit can use Vision immediately. During typing or a
+        // return scroll, starting Vision every 150 ms starves confirmation.
+        if first || (!continuous && (scene || local)) {
+            delay = .zero
+        } else if local || (covered && observation.exposedBand != nil) {
+            delay = .milliseconds(190)
+        } else {
+            delay = .milliseconds(320)
+        }
+        let sparse = observation.confirmedCount == 0 || observation.confirmedVisible * 2 < observation.confirmedCount
+        if local || covered { budget = 0 }
+        else if first || scene { budget = 4 }
+        else { budget = sparse ? 16 : 8 }
         roi = observation.exposedBand
-        minimumConfidence = immediate ? 0.90 : 0.70
+        minimumConfidence = first || scene ? 0.90 : 0.70
     }
 }
 
@@ -62,11 +73,12 @@ enum HybridOCRLines {
             if $0.normalizedRect.midY != $1.normalizedRect.midY { return $0.normalizedRect.midY > $1.normalizedRect.midY }
             return $0.normalizedRect.minX < $1.normalizedRect.minX
         }
-        var keys = cached, remaining = plan.budget
+        var keys = cached, remaining = plan.budget, characters = plan.characterBudget
         return candidates.filter { line in
             let key = HybridOCRText(line)
             if keys.contains(key) { return true }
-            guard remaining > 0 else { return false }
+            guard remaining > 0, line.sourceText.count <= characters else { return false }
+            characters -= line.sourceText.count
             remaining -= 1
             keys.insert(key)
             return true
@@ -123,9 +135,15 @@ enum HybridOCRLines {
     private var speculative: Task<Void, Never>?
     private var lastYomi: ContinuousClock.Instant?
     private var lastAttempt: UInt64?
+    private var previousChange: ContinuousClock.Instant?
     private var closed = false
     private var visionReady = false
     private var memo: [HybridOCRText: String] = [:]
+    var needsConfirmationForEmptyComparison: Bool {
+        guard let observation = latest?.preview else { return true }
+        return observation.confirmedCount == 0 || observation.confirmedVisible < observation.confirmedCount ||
+            observation.moved != 0 || evidence != nil
+    }
     private(set) var evidence: (id: UInt64, batch: OCRService.RecognitionBatch)?
     var busy: Bool { waiting != nil || speculative != nil }
 
@@ -155,14 +173,17 @@ enum HybridOCRLines {
 
     func observe(_ observation: OCRPreviewResult, scene: Bool) {
         guard !closed else { return }
-        let plan = HybridOCRPlan(observation, first: latest == nil, scene: scene)
+        let now = ContinuousClock.now
+        let continuous = previousChange.map { $0.duration(to: now) < .milliseconds(350) } ?? false
+        previousChange = now
+        let plan = HybridOCRPlan(observation, first: latest == nil, scene: scene, continuous: continuous)
         let input = Input(preview: observation, plan: plan)
         latest = input
         waiting?.cancel()
         waiting = nil
         evidence = nil
         visionReady = observation.hasCompleteMatch
-        if scene || visionReady { speculative?.cancel() }
+        if scene || visionReady || plan.budget == 0 { speculative?.cancel() }
         guard !visionReady else { return }
         event("plan", ["frameID": String(input.id), "budget": String(plan.budget),
                        "delay": String(describing: plan.delay), "band": String(plan.roi != nil),
@@ -206,7 +227,8 @@ enum HybridOCRLines {
             // Read the latest input *after* waking, so rapid movement never
             // builds an OCR queue. Respect the user's longer engine interval.
             if let lastYomi {
-                let interval = max(250, OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds)
+                let interval = max(250, OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds,
+                                   OCRProviderSettings.partialInterval(provider: .yomi))
                 let remaining = Duration.milliseconds(interval) - lastYomi.duration(to: .now)
                 if remaining > .zero {
                     do { try await Task.sleep(for: remaining) } catch { return }
@@ -257,8 +279,10 @@ enum HybridOCRLines {
     private func translate(_ requests: [HybridOCRText: RecognizedLine], selected: [RecognizedLine], target: Input) async {
         let frame = target.preview.frame
         var visible = selected.filter { memo[HybridOCRText($0)] != nil }
+        var submitted = 0
         func submit() {
-            guard !visible.isEmpty, !closed, !visionReady, !Task.isCancelled else { return }
+            guard visible.count > submitted, !closed, !visionReady, !Task.isCancelled else { return }
+            submitted = visible.count
             let translated = visible.compactMap { line in
                 memo[HybridOCRText(line)].map { MirrorTranslation(frameID: target.id, line: line, translatedText: $0) }
             }
@@ -285,6 +309,6 @@ enum HybridOCRLines {
                 if first { submit(); first = false }
             }
         }
-        if visible.count > 1 { submit() }
+        submit()
     }
 }
