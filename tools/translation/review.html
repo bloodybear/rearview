@@ -1,0 +1,99 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rearview · 일본어 번역 비교</title>
+<style>
+:root{font:15px/1.65 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif;color:#172335;background:#f3f5f7;letter-spacing:-.012em}
+*{box-sizing:border-box}body{margin:0}main{max-width:1140px;padding:24px;margin:auto}header{display:flex;align-items:end;justify-content:space-between;gap:18px;flex-wrap:wrap;padding:12px 0 18px}
+h1{margin:0;font-size:clamp(22px,4vw,34px);letter-spacing:-.04em}h2{font-size:19px;margin:0 0 10px}
+small,.sub,details{color:#546477}small{font-weight:600;letter-spacing:.04em}small.logo{color:#15665c}
+button,select,input,.action{font:inherit;line-height:1.4;background:white;border:1px solid #ced5df;color:#223448;border-radius:9px;padding:9px 13px;min-width:0;max-width:100%}button,select,.action,summary{cursor:pointer}button.on,button:hover,.action:hover{background:#126559;border-color:#126559;color:white}button:disabled{opacity:.45;pointer-events:none}
+section,.card{border-radius:15px;background:white;border:1px solid #dce2ea;padding:18px;margin-bottom:14px}p{margin:6px 0}nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+nav{margin-bottom:14px}input{flex:1 0 180px}.spread{justify-content:space-between}.table{overflow:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}td,th{padding:8px 12px;border-bottom:1px solid #e6eaf0}td:first-child,th:first-child{text-align:left;padding-left:0}th{color:#546477;font-size:13px}td:first-child{font-weight:600}
+.original{font-size:19px;line-height:1.65;margin:9px 0 16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(305px,100%),1fr));gap:10px}
+.card{background:#f7f9fb;margin:0;border:none;padding:14px;display:flex;flex-direction:column;min-width:0;gap:8px}
+.card p{white-space:pre-wrap;overflow-wrap:anywhere;flex:1;font-size:17px}.card b{color:#17665b}
+.card select{width:100%}.warn{color:#934921;font-size:14px}details{overflow-wrap:anywhere;margin-top:10px}#status{font-size:14px}
+[hidden]{display:none!important}#control{position:sticky;top:0;padding:10px 0;background:#f3f5f7;z-index:2;border-bottom:1px solid #dae0e5;margin-bottom:14px}
+@media(max-width:660px){main{padding:12px}section{padding:14px}.original{font-size:17px}button,select,input,.action{font-size:14px;padding:8px}#control{position:static}}
+</style>
+<main>
+<header><div><small class="logo">REARVIEW　 /　JA → KO</small><h1>번역 비교 실험</h1></div>
+<div class="row"><button id="reveal">모델 공개</button><button id="save">내 평가 저장</button><label class="action">평가 불러오기<input type="file" id="file" accept=".json" hidden></label></div></header>
+<section><h2>같은 원문, 다른 번역</h2>
+<p>각 문항에서 모델 순서를 섞었습니다. 원문의 의도를 유지하면 표현이 달라도 정상입니다. 어색한 표현은 경미, 의미 손실은 중대, 부정 반전 등 잘못된 행동을 유발할 오류는 치명으로 평가합니다. 결과를 이해하기 어렵거나 번역에 실패했다면 실패를 선택하세요.</p>
+<p class="sub">코드는 보호 구간을 제외한 번역 대상만 순서대로 보여 줍니다. OCR 입력은 실제 인식문을 기준으로 평가합니다. 모델을 공개하면 자동 경고와 측정 결과를 확인할 수 있습니다. 평가는 이 탭에서만 유지되므로 닫기 전에 저장하세요.</p>
+<div id="status" aria-live="polite"></div></section>
+<section id="metrics" hidden></section>
+<div id="control"><nav><select id="group"><option value="">모든 유형</option></select><select id="filter"><option value="">전체</option><option value="open">미평가</option><option value="done">평가 완료</option><option value="warn">규칙 경고</option><option value="sample">검토 표본</option></select><input id="query" placeholder="원문 또는 문항 검색" aria-label="검색"></nav>
+<div class="row spread"><b id="count"></b><div class="row"><button id="previous">이전</button><span id="page"></span><button id="next">다음</button></div></div></div>
+<div id="cards"></div></main>
+<script>
+const d=__DATA__, $=id=>document.getElementById(id)
+const kinds={ui:'메뉴·안내',table:'표·셀',prose:'본문',mixed:'혼합 언어',long:'긴 문단',code:'코드',vision:'Vision 인식문',yomi:'Yomi 인식문',scroll:'스크롤',sentence:'개별 문장'}
+const grades=['정상','경미','중대','치명','실패']
+let revealed=false, offset=0, ratings={}, size=4
+function el(parent,tag,text,cls){const x=document.createElement(tag);if(text!=null)x.textContent=text;if(cls)x.className=cls;parent.append(x);return x}
+function option(select,key,text){const item=el(select,'option',text);item.value=key}
+function table(title,headers,rows){const parent=$('metrics');el(parent,'h2',title);const t=el(el(parent,'div',null,'table'),'table');[headers,...rows].forEach((r,i)=>{let tr=el(t,'tr');r.forEach(x=>el(tr,i?'td':'th',x))})}
+function metrics(){
+ const box=$('metrics');box.replaceChildren();box.hidden=!revealed;if(!revealed)return
+ const rows=d.names.map(k=>{const s=d.stats[k].sizes[d.size];return [k,s.rounds,s.latency?.median??'—',s.latency?.p95??'—',s.duration.median,s.rate,s.cpuPercent,s.peakMB,s.failed]})
+ table('속도와 자원 사용량',['모델','회차','중앙값 ms','P95 ms','전체 ms','원문 자/초','CPU %','최대 RSS MB','미완료'],rows)
+ el(box,'p','배치당 요청 '+d.size+'개, 모델 준비 후 캐시 없이 측정했습니다. CPU와 메모리는 호출 프로세스 기준이며 Apple의 별도 번역 서비스는 포함하지 않습니다. 빈 결과와 오류는 완료 지연에서 제외하지만 전체 시간에는 포함합니다.','sub')
+ if(d.audit){
+   const counts=d.names.map(k=>{const v=d.audit.totals[k];return [k,v.n,...grades.map((_,i)=>v[i]||0),...['better','tie','worse'].map(t=>k==='Apple'?'—':v[t]||0)]})
+   table('별도 블라인드 검토 · '+d.audit.rows+'문항',['모델','표본',...grades,'Apple보다 우수','동등','열세'],counts)
+   el(box,'p',d.review.note,'sub')
+   const f=d.audit.flags
+   el(box,'p','규칙 경고와 중대 이상 판정 비교 · 적중 '+(f.truePositive||0)+' · 누락 '+(f.falseNegative||0)+' · 과잉 경고 '+(f.falsePositive||0)+' · 양쪽 모두 해당 없음 '+(f.trueNegative||0)+'. 규칙은 검토 위치를 찾는 데만 사용합니다.','sub')
+ }
+}
+function done(item){return ratings[item.id]?.filter(x=>Number.isInteger(x)).length===item.alternatives.length}
+function status(){ $('status').textContent='내 평가 '+d.entries.filter(done).length+' / '+d.entries.length+'문항 완료' }
+function show(){
+ const items=d.entries.filter(e=>{
+  const f=$('filter').value
+  return (!$('group').value||e.group===$('group').value)&&(e.source+' '+e.id).toLowerCase().includes($('query').value.toLowerCase())&&(!f||(f==='done'&&done(e))||(f==='open'&&!done(e))||(f==='warn'&&e.alternatives.some(x=>x.flags.length))||(f==='sample'&&d.review?.ratings[e.id]))
+ })
+ offset=Math.min(offset,Math.max(0,Math.floor((items.length-1)/size)*size))
+ $('count').textContent=items.length+'문항';$('page').textContent=items.length?(offset+1)+'–'+Math.min(items.length,offset+size):'0'
+ $('previous').disabled=offset===0;$('next').disabled=offset+size>=items.length
+ const root=$('cards');root.replaceChildren()
+ for(const e of items.slice(offset,offset+size)){
+   const s=el(root,'section')
+   el(s,'small',e.id+'　 /　'+(kinds[e.group]||e.group))
+   el(s,'div',e.source,'original').lang='ja'
+   if(e.code)el(s,'p','번역 대상　'+e.segments.join('  |  '),'sub')
+   if(e.clean&&e.clean!==e.source)el(s,'p','인식 전 비교 원문　'+e.clean,'sub')
+   const cards=el(s,'div',null,'cols')
+   e.alternatives.forEach((a,i)=>{
+    const c=el(cards,'article',null,'card'), label=String.fromCharCode(65+i)
+    el(c,'b',label+(revealed?'　'+a.model+' · '+a.ms.toFixed(1)+'ms':''))
+    el(c,'p',a.raw.map(x=>x||'〔빈 결과〕').join('  |  '))
+    if(revealed&&a.flags.length)el(c,'div',a.flags.join(' · '),'warn')
+    if(revealed&&d.review?.ratings[e.id])el(c,'small','별도 판정　'+grades[d.review.ratings[e.id][i]])
+    const sel=el(c,'select');sel.setAttribute('aria-label',e.id+' '+label+' 판정');option(sel,'','내 평가 선택');grades.forEach((g,j)=>option(sel,j,g))
+    sel.value=ratings[e.id]?.[i]??''
+    sel.onchange=()=>{ratings[e.id]??=Array(d.names.length).fill(null);ratings[e.id][i]=sel.value===''?null:+sel.value;status()}
+   })
+   const details=el(s,'details');el(details,'summary','입력과 처리 내역')
+   el(details,'p',e.origin+' · '+e.direction+' · 보호 '+(e.code?'켬':'끔'))
+   if(revealed){
+    for(const a of e.alternatives)if(a.errors.some(Boolean))el(details,'p',a.model+' '+a.errors.filter(Boolean).join(', '))
+    if(d.review?.comments?.[e.id])el(details,'p',d.review.comments[e.id])
+   }
+ }
+ status()
+}
+for(const g of new Set(d.entries.map(e=>e.group)))option($('group'),g,kinds[g]||g)
+for(const k of ['query','group','filter'])$(k).oninput=()=>{offset=0;show()}
+for(const [id,inc] of [['next',size],['previous',-size]])$(id).onclick=()=>{offset=Math.max(0,offset+inc);show();$('control').scrollIntoView()}
+$('reveal').onclick=()=>{revealed=!revealed;$('reveal').textContent=revealed?'모델 숨기기':'모델 공개';metrics();show()}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({token:d.token,ratings})],{type:'application/json'}));a.download='rearview-ratings.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+$('file').onchange=async()=>{try{
+ const r=JSON.parse(await $('file').files[0].text())
+ if(r.token!==d.token||!r.ratings||!Object.entries(r.ratings).every(([id,v])=>d.entries.some(e=>e.id===id)&&Array.isArray(v)&&v.length===d.names.length&&v.every(x=>x===null||(Number.isInteger(x)&&x>=0&&x<=4))))throw Error()
+ ratings=r.ratings;show()
+}catch{$('status').textContent='이 비교 결과와 일치하는 평가 파일을 선택하세요.'}}
+show()
+</script></html>

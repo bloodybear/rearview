@@ -1,0 +1,80 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from analysis import collect, engine_stats, flags, p95
+from quality import audit, prepare, page
+from corpus import select
+
+
+class TranslationLabTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.file = Path(self.tmp.name) / 'log.jsonl'
+        self.corpus = [dict(id='a', group='code', origin='test', source='保存("</script>") // 公開',
+                            segments=['保存', '公開'], code=True),
+                       dict(id='b', group='ui', origin='test', source='戻る', segments=['戻る'], code=False)]
+        self.records = [dict(event='startup', engine='test'),
+                        dict(event='batch', size=2, round=0, engine='test', ids=['a','b'],
+                             out=['저장','공개','뒤로'], elapsed=[10, 40, 30], cpu=22, ms=41, peakMB=23)]
+        self.write()
+
+    def write(self):
+        self.file.write_text(''.join(json.dumps(x)+'\n' for x in self.records))
+
+    def test_wait_for_all_segments(self):
+        report = engine_stats(self.corpus, self.file)['sizes'][2]
+        self.assertEqual(report['first']['median'], 30)
+        self.assertEqual(report['latency']['median'], 35)
+        self.assertEqual(report['latency']['p95'], 40)
+        self.assertEqual(p95(list(range(1,21))),19)
+
+    def test_retains_partial_failures(self):
+        batch = self.records[1]
+        batch.update(error='timeout', elapsed=[10,-1,30], out=['저장','','뒤로'])
+        self.write()
+        results = collect(self.corpus, self.file)[1][2,0][0]
+        self.assertEqual(results['a']['errors'], [None,'timeout'])
+        self.assertFalse(results['a']['complete'])
+        self.assertTrue(results['b']['complete'])
+        self.assertEqual(engine_stats(self.corpus, self.file)['sizes'][2]['failed'], 1)
+
+    def test_incomplete_or_reordered_log_rejected(self):
+        for key, value in [('ids',['b','a']), ('ids',['a']), ('elapsed',[10,20,42]), ('out',[])]:
+            original = self.records[1][key]
+            self.records[1][key] = value
+            self.write()
+            with self.assertRaises(ValueError):
+                collect(self.corpus, self.file)
+            self.records[1][key] = original
+
+    def test_blind_ratings_and_escaping(self):
+        data = prepare(self.corpus, {'Apple':self.file, 'Other':self.file}, 2)
+        self.assertNotIn('保存("</script>', page(data))
+        review = dict(token=data['token'], ratings={'a':[0,3]})
+        result = audit(data, review)
+        self.assertEqual(result['rows'],1)
+        self.assertEqual(result['flags']['falseNegative'],1)
+        self.assertEqual(sum(x['majorOrWorse'] for x in result['totals'].values()),1)
+        review['token'] = 'from a different comparison'
+        with self.assertRaises(ValueError):
+            audit(data, review)
+
+    def test_triage(self):
+        self.assertIn('부정 확인', flags('保存しないでください','저장하세요'))
+        self.assertIn('숫자 차이', flags('３０日', '3일'))
+        self.assertNotIn('숫자 차이', flags('1,024円', '1024엔'))
+        self.assertIn('원문 유지', flags('承認','承認'))
+        self.assertIn('빈 결과', flags('失敗', ''))
+        self.assertEqual(flags('保存せずに終了','저장하지 않고 닫기'), [])
+
+    def test_policy_and_selection(self):
+        a = self.corpus[0]
+        non_target = dict(self.corpus[1],segments=[])
+        b = dict(a,code=False)
+        self.assertEqual(len(select([a,a,b,non_target],True)), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

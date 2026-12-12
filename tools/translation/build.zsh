@@ -4,7 +4,7 @@ set -eu
 cd "${0:A:h:h:h}"
 d=${1:-.local/mt/product}
 mkdir -p "$d"
-if [[ ${2:-} != link ]]; then
+if [[ ${2:-} != link && ${2:-} != module ]]; then
   swift build -c release --product Rearview > "$d/build.log" 2>&1 || { tail -30 "$d/build.log"; exit 1; }
 fi
 b=$(swift build -c release --show-bin-path)

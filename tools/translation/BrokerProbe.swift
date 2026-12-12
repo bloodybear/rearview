@@ -9,6 +9,7 @@ import Foundation
 private final class Trial {
     let broker = TranslationBroker(direction: .japaneseToKorean, protectsNonSourceText: false)
     var calls = [[String: Any]]()
+    var submitted = [String: Double]()
     var issued = [String: Double]()
     var returned = [String: Double]()
     var start = 0.0
@@ -19,10 +20,13 @@ private final class Trial {
         worker = Task {
             await broker.runStreaming(prepare: {}, model: { texts, receive in
                 let submitted = ms()
+                for source in texts { self.submitted[source] = submitted }
                 var times = [Double]()
+                let slot = self.calls.count
+                self.calls.append([:])
                 defer {
-                    self.calls.append(["start":submitted-self.start,"end":ms()-self.start,
-                                       "characters":texts.map(\.count),"count":texts.count,"times":times])
+                    self.calls[slot] = ["start":submitted-self.start,"end":ms()-self.start,
+                                       "characters":texts.map(\.count),"count":texts.count,"times":times]
                 }
                 try await perform(texts, session: session) { index, value in
                     self.returned[texts[index]] = ms()
@@ -51,7 +55,10 @@ private final class Trial {
     }
 
     func report(_ name: String, _ round: Int, since: Double, at: Double, end: Double,
-                values: [String], extra: [String: Any] = [:]) throws {
+                values: [String], extra: [String: Any] = [:]) async throws {
+        // The final recipient may resume before the framework closes its stream.
+        // Preserve its timestamp, but wait for the model record before serializing.
+        while calls.last?.isEmpty == true { try await Task.sleep(for: .milliseconds(1)) }
         try emit(["event": "broker", "case":name, "round":round,
                   "since":since-start,"first":at-since,"total":end-since,"calls":calls,
                   "cpu":cpuMS()-cpu,"peakMB":peakMB(),"values":values,"details":extra])
@@ -66,13 +73,13 @@ private final class Trial {
                 let value = try await submit(text).value
                 let done = ms()
                 guard let sent = issued[text], let reply = returned[text], calls.count == i+1,
-                      let call = calls.last?["start"] as? Double else { throw LabError.missing }
-                waits.append(start+call-sent)
+                      let call = submitted[text] else { throw LabError.missing }
+                waits.append(call-sent)
                 latencies.append(done-sent)
                 assembly.append(done-reply)
                 values.append(value)
             }
-            try report(name, round, since:start, at:start+latencies[0], end:ms(), values:values,
+            try await report(name, round, since:start, at:start+latencies[0], end:ms(), values:values,
                        extra:["queue":waits,"latencies":latencies,"delivery":assembly])
         case "change", "burst", "followUp":
             var tasks = medium.prefix(24).map { submit($0) }
@@ -95,7 +102,7 @@ private final class Trial {
                 if name == "followUp" { _ = try await t.value }
                 else { _ = try? await t.value }
             }
-            try report(name,round,since:change,at:done,end:ms(),values:[value],
+            try await report(name,round,since:change,at:done,end:ms(),values:[value],
                        extra:["changes":changes,"modelReturn":(returned[key] ?? -1)-change])
         case "reuse":
             let first = "let label = \"\(short[0])\" // \(short[1])"
@@ -107,7 +114,7 @@ private final class Trial {
             let reused = try await submit(edited, code:true).value
             let shown = ms()
             let paragraph = try await inFlight.value
-            try report(name, round, since:changed, at:shown, end:ms(), values:[original,reused,paragraph])
+            try await report(name, round, since:changed, at:shown, end:ms(), values:[original,reused,paragraph])
         case "cache":
             let a = short[0], b = short[1], c = short[2]
             let original = "let label = \"\(a)\" // \(b)"
@@ -124,7 +131,7 @@ private final class Trial {
             let before = ms()
             let changed = try await submit(edit, code: true).value
             let end = ms()
-            try report(name, round, since:start, at:first, end:end, values:[value,changed],
+            try await report(name, round, since:start, at:first, end:end, values:[value,changed],
                        extra:["hits":warm, "edit":end-before])
         default:
             let texts: [String]
@@ -145,7 +152,7 @@ private final class Trial {
                 }
                 for try await (i, value, time) in group { values[i] = value; times[i] = time }
             }
-            try report(name,round,since:start,at:times.min()!,end:times.max()!,values:values,
+            try await report(name,round,since:start,at:times.min()!,end:times.max()!,values:values,
                        extra:["times":times.map { $0-start }])
         }
     }
