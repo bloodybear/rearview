@@ -81,12 +81,17 @@ struct TranslationLab {
         case "engine":
             let sizes = (args.count > 2 ? args[2] : "1,2,4,8,16,24").split(separator: ",").compactMap { Int($0) }
             let rounds = args.count > 3 ? Int(args[3])! : 1
+            guard !sizes.isEmpty, sizes.allSatisfy({ $0 > 0 }), rounds > 0 else { throw LabError.usage }
+            if ProcessInfo.processInfo.environment["REARVIEW_LAB_BARRIER"] == "1" {
+                guard readLine() == "start" else { throw LabError.invalid }
+            }
+            let origin = ms()
             for r in 0..<rounds {
                 for i in sizes.indices {
                     let size = sizes[(i+r) % sizes.count]
                     for start in stride(from: 0, to: units.count, by: size) {
                         let batch = Array(units[start..<min(start+size, units.count)])
-                        try await measure(batch, size: size, round: r, session: session)
+                        try await measure(batch, size: size, round: r, session: session, origin: origin)
                     }
                 }
             }
@@ -113,7 +118,7 @@ func perform(_ texts: [String], session: TranslationSession,
 
 @available(macOS 26.4, *)
 @MainActor
-func measure(_ batch: [Unit], size: Int, round: Int, session: TranslationSession) async throws {
+func measure(_ batch: [Unit], size: Int, round: Int, session: TranslationSession, origin: Double) async throws {
     let texts = batch.flatMap(\.segments)
     var outputs = Array(repeating: "", count: texts.count)
     var elapsed = Array(repeating: -1.0, count: texts.count)
@@ -128,7 +133,7 @@ func measure(_ batch: [Unit], size: Int, round: Int, session: TranslationSession
     let total = ms() - start
     var row: [String: Any] = ["event": "batch", "engine": "apple", "size": size, "round": round,
         "ids": batch.map(\.id), "out": outputs, "elapsed": elapsed, "ms": total,
-        "cpu": cpuMS() - cpu, "peakMB": peakMB()]
+        "cpu": cpuMS() - cpu, "peakMB": peakMB(), "offset": start-origin]
     if let failure { row["error"] = failure }
     try emit(row)
 }

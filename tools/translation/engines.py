@@ -155,7 +155,7 @@ class Hy:
                 receive(i, text, 'length_limit' if len(batch.token_ids[i]) >= limits[i] else None)
 
 
-def measure(engine, name, batch, size, r):
+def measure(engine, name, batch, size, r, origin):
     texts = [t for x in batch for t in x['segments']]
     outputs, times, errors = ['']*len(texts), [-1]*len(texts), {}
     cpu = time.process_time()
@@ -173,7 +173,7 @@ def measure(engine, name, batch, size, r):
     if -1 in times:
         raise ValueError('incomplete response')
     emit(event='batch', engine=name, size=size, round=r, ids=[e['id'] for e in batch], ms=total, out=outputs,
-         elapsed=times, cpu=(time.process_time()-cpu)*1000, peakMB=peak(), errors=errors)
+         elapsed=times, cpu=(time.process_time()-cpu)*1000, peakMB=peak(), errors=errors, offset=start-origin)
 
 
 if __name__ == '__main__':
@@ -196,6 +196,8 @@ if __name__ == '__main__':
     if not all(x['direction'] == 'ja-ko' and x['segments'] and x['eligible'] for x in rows):
         raise ValueError('use the product-filtered lab corpus')
     sizes = list(map(int, args.sizes.split(',')))
+    if not sizes or min(sizes) <= 0 or args.rounds <= 0:
+        p.error('positive sizes and rounds required')
     load_start = ms()
     engine = {'m2m': M2M, 'hy': Hy, 'aihub': AIHub, 'aihubq': AIHub}[args.engine](args)
     ready = ms()
@@ -204,8 +206,11 @@ if __name__ == '__main__':
     emit(event='startup', engine=args.engine, prepare=ready-load_start, first=ms()-ready, warm=warm, peakMB=peak(),
          threads=args.threads, device='mlx' if args.engine == 'hy' else args.device,
          compute=getattr(engine, 'actual', None), beam=args.beam, masked=getattr(engine, 'masked', None))
+    if os.getenv('REARVIEW_LAB_BARRIER') == '1' and input() != 'start':
+        raise ValueError('expected start signal')
+    origin = ms()
     for r in range(args.rounds):
         for offset in range(len(sizes)):
             size = sizes[(r + offset) % len(sizes)]
             for i in range(0, len(rows), size):
-                measure(engine, args.engine, rows[i:i+size], size, r)
+                measure(engine, args.engine, rows[i:i+size], size, r, origin)

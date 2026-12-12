@@ -6,6 +6,7 @@ from analysis import collect, engine_stats, flags, p95, replacement_times
 from quality import audit, prepare, page
 from corpus import select
 from compare_product import pages
+from routing import combine, partition
 
 
 class TranslationLabTest(unittest.TestCase):
@@ -58,6 +59,25 @@ class TranslationLabTest(unittest.TestCase):
         self.write()
         with self.assertRaises(ValueError):
             collect(self.corpus,self.file)
+
+    def test_preview_measures_first_result_and_later_replacement(self):
+        a, b = self.corpus
+        self.assertEqual(partition(self.corpus,'split',10), {'apple':[a], 'other':[b]})
+        def run(rows):
+            outputs = {k:dict(ms=t,complete=ok,raw=[v]) for k,t,ok,v in rows}
+            return {(1,0):(outputs,[dict(offset=10,ms=300,cpu=90,ids=list(outputs))])}
+        runs = {'apple':run([('a',80,True,'A'),('b',260,True,'B')]),
+                'other':run([('b',45,True,'b')])}
+        summary = combine(self.corpus,'preview',runs)
+        self.assertEqual(summary['replacements'],['b'])
+        self.assertEqual(summary['firstMS'],55)
+        self.assertEqual(summary['within200'],2)
+        self.assertEqual(summary['lastFinalMS'],270)
+        runs['other'] = run([('b',22,False,'')])
+        summary = combine(self.corpus,'preview',runs)
+        self.assertEqual(summary['within200'],1)
+        self.assertEqual(summary['secondaryFailures'],['b'])
+        self.assertEqual(summary['replacements'],[])
 
     def test_incomplete_or_reordered_log_rejected(self):
         for key, value in [('ids',['b','a']), ('ids',['a']), ('elapsed',[10,20,42]), ('out',[])]:
