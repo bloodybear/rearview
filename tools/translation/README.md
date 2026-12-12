@@ -61,22 +61,22 @@ python3 -B tools/partial-ocr/compare_hybrid.py "$d/cadence-200" --baseline "$new
 Python 3.11 가상환경 두 개를 사용했다. 모델은 설치 파일이나 저장소에 포함하지 않는다. 가중치·토크나이저만 공개 저장소에서 받고 시험 입력과 출력은 로컬에 보관한다. 재배포 여부는 원본 모델 및 학습 데이터 조건을 따로 확인해야 한다.
 
 ```bash
-python3.11 -m venv "$d/env"
-python3.11 -m venv "$d/mlx"
+py311=${PYTHON311:-python3.11}
+"$py311" -m venv "$d/env"
+"$py311" -m venv "$d/mlx"
 "$d/env/bin/python" -m pip install -r tools/translation/requirements.txt
 "$d/mlx/bin/python" -m pip install -r tools/translation/requirements-mlx.txt
 "$d/env/bin/python" tools/translation/fetch.py "$d/models" aihub m2m hy
 HF_HUB_OFFLINE=1 "$d/env/bin/ct2-transformers-converter" --model "$d/models/m2m" --output_dir "$d/models/ct2" --quantization float32
-for model in aihub aihubq; do
-  "$d/env/bin/python" tools/translation/engines.py "$model" "$d/pilot.json" > "$d/$model.jsonl"
-done
-"$d/env/bin/python" tools/translation/engines.py m2m "$d/pilot.json" --compute int8 > "$d/m2m.jsonl"
+"$d/env/bin/python" tools/translation/engines.py aihub "$d/pilot.json" > "$d/aihub.jsonl"
+"$d/env/bin/python" tools/translation/engines.py aihubq "$d/pilot.json" --threads 6 > "$d/aihubq.jsonl"
+"$d/env/bin/python" tools/translation/engines.py m2m "$d/pilot.json" --device mps --compute float16 > "$d/m2m.jsonl"
 "$d/mlx/bin/python" tools/translation/engines.py hy "$d/pilot.json" > "$d/hy.jsonl"
 ```
 
 - [AIHub](https://huggingface.co/sappho192/aihub-ja-ko-translator)는 제공된 ONNX FP32와 양자화 그래프를 사용한다. 일본어 MeCab/UniDic과 제공된 한국어 토크나이저, 첫 토큰 뒤부터 KV 캐시, greedy 디코딩을 사용한다. 디코더가 인코더 패딩 마스크를 받지 않을 때는 같은 입력 토큰 수끼리만 묶는다. 문맥을 임의로 자르지 않는다.
 - [M2M100](https://huggingface.co/facebook/m2m100_418M)은 CTranslate2 변환 후 언어쌍 토큰으로 일→한 직접 번역을 요청한다. [Hy-MT2](https://huggingface.co/mlx-community/Hy-MT2-1.8B-4bit)는 MLX 4비트와 모델 카드의 번역 지시 형식을 사용한다. 대표 비교는 greedy다. 생성 길이 한도와 비어 있는 결과는 미완료로 남긴다.
-- CLI의 `--limit`은 앞부분만 쓰는 별도 탐색용이다. 전체 평가 파일에 합치지 않는다. 시작 시간에는 Python 라이브러리 임포트나 로컬 그래프 최적화가 포함될 수 있다. 속도는 실제 입력 시점부터 토크나이즈, 추론, 디코드까지이며 Swift 앱에 포팅한 결과를 의미하지 않는다.
+- CLI의 `--limit`은 앞부분만 쓰는 별도 탐색용이다. 전체 평가 파일에 합치지 않는다. 시작 시간에는 Python 라이브러리 임포트나 로컬 그래프 최적화가 포함될 수 있다. 속도는 실제 입력 시점부터 토크나이즈, 추론, 디코드까지이며 Swift 앱에 포팅한 결과를 의미하지 않는다. CTranslate2의 Metal 실행은 실험적이다. CPU 대조군은 `--device cpu --compute int8`로 실행한다.
 
 ## 품질 검토
 

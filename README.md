@@ -202,6 +202,12 @@ Reset All Settings resets both engines and selects Vision.
 See the [hybrid OCR measurements and limitations](tools/partial-ocr/HYBRID_OCR.md)
 for the difference between a quick redraw and a newly translated line.
 
+The translation queue wakes when work arrives and sends short batches to
+Apple Translation. This helps a new screen get its first result sooner when
+the previous screen still has queued text. A long paragraph already submitted
+can still delay the next result. See the [Japanese-to-Korean measurements](tools/translation/RESULTS.md)
+and [local benchmark instructions](tools/translation/README.md).
+
 Building Yomi requires Go 1.27+ (`GO=/path/to/go` is supported). The build also
 checks Homebrew, `/usr/local/go`, and `~/.local/share/rearview/toolchains/go`
 when Go is absent from PATH, including GUI rebuilds. Run
