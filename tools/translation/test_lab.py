@@ -6,6 +6,7 @@ from analysis import collect, engine_stats, flags, p95, replacement_times
 from quality import audit, prepare, page
 from corpus import select
 from compare_product import pages
+from cadence import summarize as cadence
 from routing import combine, partition
 
 
@@ -117,6 +118,20 @@ class TranslationLabTest(unittest.TestCase):
         self.write()
         with self.assertRaises(ValueError):
             pages(self.file, self.corpus)
+
+    def test_cadence_requires_matching_outputs_before_both_deadlines(self):
+        reference = {k:['translated', k, ''] for k in 'abcdef'}
+        replies = [dict(id=k, tick=i//2, out=k, at=t, status='returned')
+                   for i,(k,t) in enumerate(zip('abcdef',[100,190,201,392,410,560]))]
+        replies[-2]['out'] = 'stale'
+        row = dict(width=2, period=200, arrivals=[0,190,400,600], replies=replies, drain=1)
+        result = cadence([row],reference)
+        self.assertEqual((result['ticks'],result['anyReady'],result['allReady']),(3,3,0))
+        self.assertEqual(result['late'],2)
+        self.assertEqual(result['mismatches'],['e'])
+        row['replies'][1]['id']='a'
+        with self.assertRaises(ValueError):
+            cadence([row],reference)
 
     def test_triage(self):
         self.assertIn('알 수 없는 토큰', flags('ファイル','<unk> 파일'))

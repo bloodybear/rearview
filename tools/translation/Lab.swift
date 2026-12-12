@@ -76,6 +76,7 @@ struct TranslationLab {
                   "warm": warm.targetText, "peakMB": peakMB()])
         switch args[0] {
         case "product": try await productProbe(units, session: session)
+        case "cadence": try await cadenceProbe(units, session: session)
         case "broker": try await brokerProbe(units, session: session, rounds: args.count > 2 ? Int(args[2])! : 3)
         case "apple": try await appleProbe(units, rounds: args.count > 2 ? Int(args[2])! : 3)
         case "engine":

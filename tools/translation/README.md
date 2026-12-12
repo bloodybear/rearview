@@ -1,5 +1,7 @@
 # 일→한 번역 실험
 
+[실제 측정 결과와 제품 반영 범위](RESULTS.md)
+
 macOS 26.4 이상, 설치된 일본어·한국어 Apple 번역 모델과 Xcode로 실행한다. 저장소 루트에서 실행한다. 빌드는 현재 Rearview 소스에서 테스트 가능한 모듈을 만들며 앱을 설치하거나 실행 중인 앱을 교체하지 않는다. 서명된 제품과 달리 계측용 CLI다.
 
 ```bash
@@ -24,14 +26,19 @@ python3 tools/translation/observe.py "$d/control-gpu.json" "$d/base/lab" broker 
 tools/translation/build.zsh "$d/final"
 for variant in base final; do
   python3 tools/translation/observe.py "$d/$variant-gpu.json" "$d/$variant/lab" product "$d/full.json" > "$d/$variant-product.jsonl"
+  "$d/$variant/lab" cadence "$d/full.json" > "$d/$variant-cadence.jsonl"
+  "$d/$variant/lab" broker "$d/full.json" 3 > "$d/finish-$variant-1.jsonl"
 done
 python3 -B tools/translation/compare_product.py "$d/full.json" "$d/base-product.jsonl" "$d/final-product.jsonl"
 python3 -B tools/translation/analysis.py "$d/control.jsonl"
 python3 -B tools/translation/analysis.py --pool-broker "$d"/finish-base-?.jsonl
+python3 -B tools/translation/cadence.py "$d/full.json" "$d/base-product.jsonl" "$d/final-cadence.jsonl"
 python3 -B -m unittest discover -s tools/translation
 ```
 
 `product`는 실제 Apple TranslationSession과 제품 TranslationBroker를 사용한다. OCR 표본은 OCR 요청으로 보낸다. 다른 원문은 AXParagraphTranslator를 통과시킨다. 코드의 일본어 구간과 나머지 구문을 제품 코드에서 조립한다. 한 번에 24개씩 동시에 요청하고 매 묶음을 즉시 재요청한다. 처음 처리할 때도 이전 묶음의 동일 구간이 캐시에 남을 수 있다. 문단별 최종 결과·상태·오류와 재요청의 차이를 확인한다. 화면에서의 첫 표시와 구분한다.
+
+`cadence`는 일반 문구 1·4개 또는 문장 1·4·24개를 200ms마다 20회씩 바꾼다. 각 사례는 빈 앱 캐시로 시작하고 같은 원문을 두 번 넣지 않는다. 직전 화면 요청의 대기자를 취소하며 다음 요청을 만든다. `cadence.py`는 한 빌드의 측정 파일 여러 개를 합칠 수 있다. 새 원문부터 200ms 또는 다음 입력까지 먼저 도달한 경계를 적용하고 제품의 기존 응답과 동일한 번역만 센다. 취소·지각·결과 불일치를 구별한다. `drain`은 마지막 교체 뒤 다른 문장 하나를 끝낼 때까지의 시간이다. OCR과 그리기는 제외된다.
 
 `build.zsh 디렉터리 link`는 해당 디렉터리에 보존된 제품 모듈을 다시 사용해 계측기만 갱신한다. `module`은 SwiftPM 의존성을 이미 빌드한 경우 현재 Rearview 소스의 테스트 모듈부터 다시 만든다. 서로 다른 제품 리비전을 비교하려면 양쪽에서 동일한 도구를 사용한다. 이전 제품에서 재현할 때는 이 디렉터리만 복사해 실행할 수 있다. `--pool-broker`는 같은 빌드·입력의 반복 측정 로그를 모을 때 쓴다. 화면 교체 후 새 요청을 실제 모델에 전달하기까지의 시간, 모델 응답, 호출자에게 전달하는 시간을 나눈다. 각 지표의 중앙값 합은 전체 중앙값과 다를 수 있다.
 
@@ -40,7 +47,12 @@ python3 -B -m unittest discover -s tools/translation
 ```bash
 python3 -B tools/partial-ocr/compare_hybrid.py "$d/overlay" --baseline "$old" --candidate "$new" \
   --variants vision hybrid --pair-builds --passes 2 --scenarios sentence scroll broad --audit-final --repeats 4
+
+python3 -B tools/partial-ocr/compare_hybrid.py "$d/cadence-200" --baseline "$new" --candidate "$new" \
+  --variants vision hybrid --passes 2 --scenarios sentence --audit-final --repeats 2 --burst-period-ms 200
 ```
+
+기존 개발 빌드와의 비교는 150ms 기본값을 사용한다. 두 번째 명령은 이번 개발 빌드만 사용한다. `--burst-period-ms`는 연속 입력 간격을 50~500ms로 지정하고, 매 입력에서 개정 번호가 OCR·번역에 모두 있고 제출 이후 가시 draw가 발생했는지 별도 기록한다. 500ms로 바꾼 대조 측정에는 새 출력 폴더를 쓴다. 번호를 확인할 수 없거나 다음 입력보다 늦으면 적시 완료로 세지 않는다. `revisionTimely`는 그중 200ms 미만의 건수다.
 
 검증된 Notion 표 재생의 가로 스크롤은 `tools/partial-ocr/drive_ax_scroll.py`의 기존 명령에 `--horizontal`을 추가한다. 여러 창이 있을 때는 현재 재생 대상의 `--window-id`를 명시한다. 기존과 동일하게 각 동작 후 실제 화면 변화와 draw 기록을 확인한다.
 

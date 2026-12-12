@@ -181,3 +181,63 @@ func brokerProbe(_ units: [Unit], session: TranslationSession, rounds: Int) asyn
         }
     }
 }
+
+/// A new group becomes visible every 200ms, independently of completion.
+/// No OCR, render costs, reused inputs, or delay between arriving requests.
+@available(macOS 26.4, *)
+@MainActor
+func cadenceProbe(_ units: [Unit], session: TranslationSession) async throws {
+    let plain = units.filter { !$0.code && $0.segments == [$0.source] &&
+        $0.source == $0.source.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let labels = plain.filter { (4...14).contains($0.source.count) }
+    let body = plain.filter { (20...65).contains($0.source.count) }
+    let ticks = 20, period = 200
+    struct Reply: Sendable { let id: String, status: String, text: String, at: Double }
+
+    for (name, pool, width) in [("label",labels,1), ("labels",labels,4),
+                                ("sentence",body,1), ("sentences",body,4), ("page",body,24)] {
+        guard Set(pool.map(\.source)).count == pool.count, pool.count > width*ticks else { throw LabError.missing }
+        let trial = Trial()
+        try await trial.begin(session)
+        do {
+            var waves = [[Task<Reply,Never>]](), arrivals = [Double]()
+            let clock = ContinuousClock(), origin = clock.now
+            for index in 0...ticks {
+                try await clock.sleep(until:origin + .milliseconds(index*period), tolerance:.zero)
+                arrivals.append(ms()-trial.start)
+                waves.last?.forEach { $0.cancel() }
+                guard index < ticks else { break }
+                let window = pool[(index*width)..<((index+1)*width)]
+                waves.append(window.map { unit in
+                    Task { @MainActor in
+                        do {
+                            let output = try await trial.broker.translate(unit.source)
+                            return Reply(id:unit.id, status:"returned", text:output, at:ms()-trial.start)
+                        } catch {
+                            return Reply(id:unit.id, status:error is CancellationError ? "cancelled" : String(describing:error),
+                                         text:"", at:ms()-trial.start)
+                        }
+                    }
+                })
+            }
+            let cpu = cpuMS()-trial.cpu
+            var replies = [[String:Any]]()
+            for (index, wave) in waves.enumerated() {
+                for task in wave {
+                    let reply = await task.value
+                    replies.append(["tick":index,"id":reply.id,"status":reply.status,"out":reply.text,"at":reply.at])
+                }
+            }
+            // Wait out any residual Apple work before starting another case.
+            let drain = ms()
+            _ = try await trial.submit(pool[width*ticks].source).value
+            let drainMS = ms()-drain
+            await trial.stop()
+            try emit(["event":"cadence","case":name,"arrivals":arrivals,"period":period,"width":width,
+                      "replies":replies,"cpu":cpu,"drain":drainMS])
+        } catch {
+            await trial.stop()
+            throw error
+        }
+    }
+}
