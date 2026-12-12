@@ -40,7 +40,8 @@ final class TranslationBroker: ObservableObject {
         let id: UUID
         let key: RequestKey
         let plan: TranslationPlan
-        let prefetch: TranslationPrefetch?
+        var prefetch: TranslationPrefetch?
+        let characters: Int
         let isFollowUp: Bool
         let enqueuedAt: UInt64
     }
@@ -51,6 +52,7 @@ final class TranslationBroker: ObservableObject {
     private var runningPrefetchIDs: Set<UUID> = []
     private var prefetchRequests: [RequestKey: TranslationPrefetch] = [:]
     private var queue: [Pending] = []
+    private var workAvailable: AsyncStream<Void>.Continuation?
     private var requests: [RequestKey: UUID] = [:]
     private var waiters: [UUID: [Waiter]] = [:]
     private var cache: [RequestKey: String] = [:]
@@ -82,8 +84,7 @@ final class TranslationBroker: ObservableObject {
         self.direction = direction
         direction.save()
         englishBroker?.setDirection(direction)
-        sessionGeneration += 1
-        sessionReady = false
+        invalidateWorker()
         preparationError = nil
         clearPolicy()
     }
@@ -99,12 +100,18 @@ final class TranslationBroker: ObservableObject {
             worker.diagnosticRecorder = diagnosticRecorder
             englishBroker = worker
         } else if !enabled, let worker = englishBroker {
-            worker.sessionGeneration += 1
-            worker.sessionReady = false
+            worker.invalidateWorker()
             worker.clearPolicy()
             englishBroker = nil
         }
     }
+    private func invalidateWorker() {
+        sessionGeneration += 1
+        workAvailable?.finish()
+        workAvailable = nil
+        sessionReady = false
+    }
+
     private func clearPolicy() {
         policyGeneration += 1
         cache.removeAll(); segmentCache.removeAll(); prefetchedKeys.removeAll()
@@ -171,6 +178,18 @@ final class TranslationBroker: ObservableObject {
         guard sessionReady else { throw TranslatorError.translationSessionUnavailable }
         let prefetch = TranslationPrefetch.current
         guard prefetch?.cancelled != true else { throw CancellationError() }
+        // A changed wrapper (e.g. code around a label) can be assembled while
+        // the model is busy. Never join segments from another policy or context.
+        func makePlan() -> TranslationPlan {
+            LanguageProtector.makeTranslationPlan(for: text, direction: direction,
+                protectNonSourceText: options.protectsNonSourceText, preserveCodeSyntax: options.preservesCodeSyntax)
+        }
+        let prepared = requests[key] == nil ? makePlan() : nil
+        if let prepared, let reused = reuse(prepared, key: key) {
+            metric(prepared.translatableCharacterCount > 0 ? "segment.cache_hit" : "preserved")
+            PerformanceProfiler.shared.increment("translation.completed")
+            return reused
+        }
         let waiterID = UUID()
         let result: String = try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -188,17 +207,22 @@ final class TranslationBroker: ObservableObject {
                     requestID = existing
                     if prefetch == nil, runningPrefetchIDs.contains(existing) {
                         PerformanceProfiler.shared.increment("translation.prefetchJoined")
+                    } else if prefetch == nil, prefetchRequests[key] != nil,
+                              let index = queue.firstIndex(where: { $0.id == existing }) {
+                        // The visible waiter must survive cancellation of the speculative read.
+                        queue[index].prefetch = nil
+                        prefetchRequests.removeValue(forKey: key)
                     }
                     PerformanceProfiler.shared.increment("translation.inFlightHit")
                 } else {
                     requestID = UUID()
                     requests[key] = requestID
                     prefetchRequests[key] = prefetch
+                    let plan = prepared ?? makePlan()
                     queue.append(Pending(diagnosticContext:DiagnosticTaskScope.context,id: requestID, key: key,
-                        plan: LanguageProtector.makeTranslationPlan(for: text, direction: direction,
-                            protectNonSourceText: options.protectsNonSourceText,
-                            preserveCodeSyntax: options.preservesCodeSyntax),
-                        prefetch: prefetch, isFollowUp: TranslationScheduling.isFollowUp, enqueuedAt: DispatchTime.now().uptimeNanoseconds))
+                        plan: plan, prefetch: prefetch, characters: plan.translatableCharacterCount,
+                        isFollowUp: TranslationScheduling.isFollowUp, enqueuedAt: DispatchTime.now().uptimeNanoseconds))
+                    if queue.count == 1 { workAvailable?.yield(()) }
                 }
                 waiters[requestID, default: []].append(Waiter(id: waiterID, continuation: continuation))
             }
@@ -208,6 +232,49 @@ final class TranslationBroker: ObservableObject {
         try Task.checkCancellation()
         return result
     }
+    private func reuse(_ plan: TranslationPlan, key: RequestKey) -> String? {
+        var output = ""
+        var hits = 0
+        for segment in plan.segments {
+            if segment.kind == .preserve {
+                output += segment.text
+            } else {
+                let part = RequestKey(source: segment.text, direction: key.direction, options: key.options)
+                guard let text = segmentCache.value(for: part) else { return nil }
+                output += text
+                hits += 1
+            }
+        }
+        if hits > 0 { PerformanceProfiler.shared.increment("translation.segmentCacheHit", by: hits) }
+        return output
+    }
+
+    /// Apple can keep processing a submitted batch after the caller leaves.
+    /// Keep the next cancellation / follow-up boundary close without cutting
+    /// a paragraph or changing its translation context.
+    private func nextBatch() -> [Pending] {
+        let visible = prefetchRequests.isEmpty ? queue : queue.filter { $0.prefetch == nil }
+        guard !visible.isEmpty else { return Array(queue.prefix(1)) }
+        let followUps = visible.filter(\.isFollowUp)
+        var candidates = followUps.isEmpty ? visible : followUps
+        // Give short visible labels one head start before a long paragraph.
+        // Age limits bypass even when short requests arrive continuously.
+        let characterBudget = 96
+        if followUps.isEmpty, let first = candidates.first, first.characters > characterBudget,
+           DispatchTime.now().uptimeNanoseconds - first.enqueuedAt < 100_000_000 {
+            let small = candidates.filter { $0.characters <= 32 }
+            if !small.isEmpty { candidates = small }
+        }
+        var batch = [Pending]()
+        var characters = 0
+        for item in candidates.prefix(4) {
+            if !batch.isEmpty && characters + item.characters > characterBudget { break }
+            characters += item.characters
+            batch.append(item)
+        }
+        return batch
+    }
+
     private func cancelWaiter(_ id: UUID, key: RequestKey) {
         guard let requestID = requests[key], var values = waiters[requestID],
               let index = values.firstIndex(where: { $0.id == id }) else { return }
@@ -246,7 +313,24 @@ final class TranslationBroker: ObservableObject {
     }
     func runStreaming(prepare: () async throws -> Void,
         model: @MainActor ([String], @MainActor (Int, String) throws -> Void) async throws -> Void) async {
+        // A new host may start before the previous translationTask unwinds.
+        // A late teardown must not close the new worker's wake-up stream.
+        guard !Task.isCancelled else { return }
+        if workAvailable != nil {
+            invalidateWorker()
+            failPending(TranslatorError.translationSessionUnavailable)
+        }
         let activeGeneration = sessionGeneration
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        workAvailable = signal
+        defer {
+            signal.finish()
+            if activeGeneration == sessionGeneration {
+                workAvailable = nil
+                sessionReady = false
+                failPending(TranslatorError.translationSessionUnavailable)
+            }
+        }
         preparationError = nil
         diagnosticRecorder?.event("translation.prepare.start")
         do { try await prepare() } catch {
@@ -258,22 +342,18 @@ final class TranslationBroker: ObservableObject {
             return
         }
         guard activeGeneration == sessionGeneration, !Task.isCancelled else { return }
+        var iterator = events.makeAsyncIterator()
         sessionReady = true
         diagnosticRecorder?.event("translation.prepare.ready")
-        defer {
-            if activeGeneration == sessionGeneration {
-                sessionReady = false
-                failPending(TranslatorError.translationSessionUnavailable)
-            }
-        }
         while !Task.isCancelled, activeGeneration == sessionGeneration {
-            if queue.isEmpty { try? await Task.sleep(for: .milliseconds(12)); continue }
+            if queue.isEmpty {
+                guard await iterator.next() != nil else { return }
+                continue
+            }
             let cancelled = queue.filter { $0.prefetch?.cancelled == true }
             for pending in cancelled { finish(pending, result: .failure(CancellationError())) }
             queue.removeAll { $0.prefetch?.cancelled == true }
-            let foreground = prefetchRequests.isEmpty ? queue : queue.filter { $0.prefetch == nil }
-            let prioritized = foreground.filter(\.isFollowUp) + foreground.filter { !$0.isFollowUp }
-            let batch = foreground.isEmpty ? Array(queue.prefix(1)) : Array(prioritized.prefix(24))
+            let batch = nextBatch()
             let ids = Set(batch.map(\.id))
             queue.removeAll { ids.contains($0.id) }
             guard !batch.isEmpty else { continue }
@@ -286,7 +366,7 @@ final class TranslationBroker: ObservableObject {
                 for pending in batch {
                     pending.diagnosticContext?.recorder?.event("translation.queue.finished",frame:pending.diagnosticContext?.id,["modelBatch":modelBatchID.uuidString,"seconds":String(Double(DispatchTime.now().uptimeNanoseconds-pending.enqueuedAt)/1e9),"kind":pending.prefetch != nil ? "prefetch" : pending.isFollowUp ? "followup" : "foreground"])
                     PerformanceProfiler.shared.recordElapsed(.translationQueue, startedAt: pending.enqueuedAt,
-                        itemCount: 1, characterCount: pending.plan.translatableCharacterCount)
+                        itemCount: 1, characterCount: pending.characters)
                     for segment in pending.plan.segments where segment.kind == .translate {
                         let key = RequestKey(source: segment.text, direction: pending.key.direction, options: pending.key.options)
                         if let cached = segmentCache.value(for: key) {
