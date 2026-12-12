@@ -1149,14 +1149,15 @@ private extension ScenarioRunner {
             try await wait { self.previewIdentity()?.mode == p.mode }
         }
         if let fraction = p.widthFraction, p.mode == "side" {
-            guard let peek = peekRoot(), let frame = ax.frame(peek), let page = ax.frame(web),
-                  let splitter = ax.nodes(peek).first(where: { ax.text($0, "AXRole") == "AXSplitter" }), let handle = ax.frame(splitter) else {
-                throw ScenarioFailure("unsupported", "Side peek does not expose a resize splitter")
+            guard let peek = peekRoot(), let frame = ax.frame(peek), let page = ax.frame(web) else {
+                throw ScenarioFailure("unsupported", "Side peek frame unavailable")
             }
             let desired = page.width * fraction
             if abs(frame.width - desired) > 2 {
-                try await ax.drag(from: CGPoint(x: handle.minX, y: handle.midY),
-                                  to: CGPoint(x: page.maxX - desired, y: handle.midY))
+                guard let splitter = ax.nodes(peek).first(where: { ax.text($0, "AXRole") == "AXSplitter" }) else {
+                    throw ScenarioFailure("unsupported", "Side peek does not expose a resize splitter")
+                }
+                try await ax.resize(splitter, in: frame, edge: frame.minX, deltaX: frame.width - desired)
                 try await pause()
                 if let current = peekRoot().flatMap({ ax.frame($0) }), abs(current.width - frame.width) < 0.5 {
                     throw ScenarioFailure("unsupported", "Requested peek width is outside Notion's observed resize range or the resize handle did not respond")
@@ -1214,14 +1215,21 @@ private extension ScenarioRunner {
             return self.sidebar()?.0 == (desired.mode == "pinned")
         }
         if let width = desired.width {
+            var previous: CGRect?
+            try await wait {
+                let current = (try? self.root("sidebar")).flatMap { self.ax.frame($0) }
+                defer { previous = current }
+                return current != nil && current == previous
+            }
             let source = try root("sidebar")
             guard let frame = ax.frame(source) else { throw ScenarioFailure("unsupported", "Sidebar frame unavailable") }
-            result.observedGeometry["sidebarBeforeResize"] = Rect(frame)
+            let key = result.observedGeometry["sidebarBeforeResize"] == nil ? "sidebarBeforeResize" : "sidebarBeforeSecondResize"
+            result.observedGeometry[key] = Rect(frame)
             if abs(frame.width - width) > 2 {
-                let handles = ax.nodes(source).filter { ax.text($0, "AXRole") == "AXSplitter" }
-                let handle = handles.first.flatMap { ax.frame($0) }
-                let origin = CGPoint(x: handle?.minX ?? (frame.maxX - 1), y: handle?.midY ?? frame.midY)
-                try await ax.drag(from: origin, to: CGPoint(x: frame.minX + width - 1, y: origin.y))
+                guard let splitter = ax.nodes(source).first(where: { ax.text($0, "AXRole") == "AXSplitter" }) else {
+                    throw ScenarioFailure("unsupported", "Sidebar does not expose a resize splitter; no drag was sent")
+                }
+                try await ax.resize(splitter, in: frame, edge: frame.maxX, deltaX: width - frame.width)
                 try await pause()
                 if let observed = try? root("sidebar"), let actual = ax.frame(observed), abs(actual.width - frame.width) < 0.5 {
                     result.observedGeometry["sidebarAfterResize"] = Rect(actual)

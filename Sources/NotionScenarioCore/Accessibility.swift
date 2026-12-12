@@ -253,18 +253,40 @@ final class Accessibility {
         CGWarpMouseCursorPosition(point)
         CGEvent(mouseEventSource: inputSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
     }
-    func drag(from: CGPoint, to: CGPoint) async throws {
+    // During a sidebar animation its geometric edge can land on a draggable
+    // page row. Never infer a resize handle from a pane's bounds alone.
+    nonisolated static func resizeOrigin(_ handle: CGRect, edge: CGFloat, pane: CGRect) -> CGPoint? {
+        guard handle.width > 0, handle.width <= 24, handle.height > handle.width,
+              abs(handle.midX - edge) <= 12, pane.minY <= handle.midY, handle.midY < pane.maxY else { return nil }
+        return CGPoint(x: handle.midX, y: handle.midY)
+    }
+    func resize(_ splitter: AXUIElement, in pane: CGRect, edge: CGFloat, deltaX: CGFloat) async throws {
+        guard text(splitter, "AXRole") == "AXSplitter", let handle = frame(splitter),
+              let from = Self.resizeOrigin(handle, edge: edge, pane: pane) else {
+            throw ScenarioFailure("unsupported", "No resize splitter at the requested pane edge")
+        }
+        let to = CGPoint(x: from.x + deltaX, y: from.y)
         move(from)
         try await Task.sleep(for: .milliseconds(60))
+        var hit: AXUIElement?
+        guard process.isActive, frame(splitter) == handle,
+              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(from.x), Float(from.y), &hit) == .success,
+              let hit, CFEqual(splitter, hit) else {
+            throw ScenarioFailure("target_occluded", "Resize splitter moved or failed hit testing; no drag was sent")
+        }
         CGEvent(mouseEventSource: inputSource, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left)?.post(tap: .cghidEventTap)
+        var last = from
+        defer {
+            CGEvent(mouseEventSource: inputSource, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left)?.post(tap: .cghidEventTap)
+        }
         try await Task.sleep(for: .milliseconds(60))
         for index in 1...12 {
             let fraction = Double(index) / 12
             let point = CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
             CGEvent(mouseEventSource: inputSource, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+            last = point
             try await Task.sleep(for: .milliseconds(16))
         }
-        CGEvent(mouseEventSource: inputSource, mouseType: .leftMouseUp, mouseCursorPosition: to, mouseButton: .left)?.post(tap: .cghidEventTap)
     }
     func menu(_ title: String) throws {
         guard let bar = get(app, "AXMenuBar"), CFGetTypeID(bar) == AXUIElementGetTypeID() else { throw ScenarioFailure("unsupported", "No application menu") }

@@ -2,6 +2,15 @@ import XCTest
 @testable import NotionScenarioCore
 
 final class ScenarioTests: XCTestCase {
+    func testResizeRequiresNarrowVerticalHandleAtTheCurrentPaneEdge() {
+        let pane = CGRect(x: 0, y: 60, width: 270, height: 800)
+        let handle = CGRect(x: 267, y: 60, width: 6, height: 800)
+        XCTAssertEqual(Accessibility.resizeOrigin(handle, edge: pane.maxX, pane: pane), CGPoint(x: 270, y: 460))
+        for rect in [pane, CGRect(x: 12, y: 440, width: 258, height: 40), handle.offsetBy(dx: -55, dy: 0),
+                     handle.offsetBy(dx: 0, dy: 800), .zero] {
+            XCTAssertNil(Accessibility.resizeOrigin(rect, edge: pane.maxX, pane: pane))
+        }
+    }
     private func step(_ item: String, _ status: String) -> StepResult {
         StepResult(item: item, status: status, detail: "test", durationMs: 1)
     }
