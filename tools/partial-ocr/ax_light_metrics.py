@@ -21,6 +21,17 @@ def profile_cpu(samples):
     return round(total / previous, 1) if previous else None
 
 
+def change_response_metrics(waits, count):
+    """Don't bias latency toward fast changes when the recording ends early."""
+    complete = bool(waits) and len(waits) == count
+    return dict(
+        changeCount=count, changeResponseCount=len(waits),
+        changeWithin200MS=sum(round(ms, 6) <= 200 for ms in waits) if complete else None,
+        changeMedianMS=round(statistics.median(waits), 1) if complete else None,
+        changeP95MS=round(sorted(waits)[math.ceil(count * .95) - 1], 1) if complete else None,
+    )
+
+
 def draw_metrics(events, start, end, *, include_samples=False):
     if end <= start:
         raise ValueError("Expected an input window with positive duration")
@@ -29,12 +40,15 @@ def draw_metrics(events, start, end, *, include_samples=False):
     settled = None
     changes = []
     complete = bool(events) and events[0]["uptime"] <= start and events[-1]["uptime"] >= end
+    continuous_through = math.inf
     previous = None
     for r in events:
-        if (previous is not None and previous["uptime"] < end and r["uptime"] >= start
+        if (previous is not None and r["uptime"] >= start
                 and "sequence" in r and "sequence" in previous
                 and r["sequence"] != previous["sequence"] + 1):
-            complete = False
+            continuous_through = min(continuous_through, previous["uptime"])
+            if previous["uptime"] < end:
+                complete = False
         previous = r
         f = r["fields"]
         if r["name"] == "capture.received":
@@ -74,15 +88,26 @@ def draw_metrics(events, start, end, *, include_samples=False):
     visible_times = sorted(times + untimed)
     ages = sorted((t - c) * 1000 for t, c in active)
 
-    # The last changed capture can precede the end of the scroll command.
-    # Keep the stricter post-input capture metric separate from that response.
-    last = max((t for t in changes if start <= t < end), default=None)
-    covering = min((t for k, t in draws.items() if last is not None and captures[k] >= last), default=None)
+    # A single draw can cover several coalesced changes, including frames
+    # that never drew themselves. Count those waits separately from FPS.
+    # A draw after input ends is usable up to the first break in the log.
+    changed = sorted(t for t in changes if start <= t < end)
+    waits = []
+    covering = None
+    if complete:
+        for frame, drawn in draws.items():
+            if drawn > continuous_through:
+                break
+            while len(waits) < len(changed) and changed[len(waits)] <= captures[frame]:
+                waits.append((drawn - changed[len(waits)]) * 1000)
+                if len(waits) == len(changed):
+                    covering = drawn
+    last = changed[-1] if changed else None
     post = min((t for k, t in draws.items() if captures[k] >= end and t >= end), default=None)
     metrics = dict(
         completeWindow=complete,
         inputSeconds=end - start,
-        changeCount=sum(start <= c < end for c in changes),
+        **change_response_metrics(waits, len(changed)),
         firstMedianMS=round(statistics.median(ages), 1) if ages else None,
         firstP95MS=round(ages[math.ceil(len(ages) * .95) - 1], 1) if ages else None,
         drawCount=len(active), drawFPS=round(len(active) / (end - start), 2),
@@ -97,6 +122,7 @@ def draw_metrics(events, start, end, *, include_samples=False):
     )
     if include_samples:
         metrics["ages"] = ages
+        metrics["changeWaits"] = waits
     return metrics
 
 
@@ -137,6 +163,8 @@ def pool(runs):
             raise ValueError(f"Failed, unchanged or incomplete measurement: {run['run']}")
 
     ages = sorted(age for run in runs for age in run["ages"])
+    waits = [wait for run in runs for wait in run["changeWaits"]]
+    changes = sum(r["changeCount"] for r in runs)
     seconds = sum(r["inputSeconds"] for r in runs)
     duration = sum(r["profileSeconds"] for r in runs)
     stills = sum(r["untimedSettleCount"] for r in runs)
@@ -147,7 +175,8 @@ def pool(runs):
         firstP95MS=round(ages[math.ceil(len(ages) * .95) - 1], 1) if ages else None,
         drawFPS=round(len(ages) / seconds, 2), visibleFPS=round((len(ages) + stills) / seconds, 2),
         latestFPS=round(sum(r["latestCount"] for r in runs) / seconds, 2),
-        changesPerSecond=round(sum(r["changeCount"] for r in runs) / seconds, 2),
+        changesPerSecond=round(changes / seconds, 2),
+        **change_response_metrics(waits, changes),
         profileCPU=round(sum(r["profileCPU"] * r["profileSeconds"] for r in runs) / duration, 1),
     )
     for key in ("visibleMaxGapMS", "lastInputChangeToDrawMS", "firstPostInputMS", "firstSettledDrawMS"):

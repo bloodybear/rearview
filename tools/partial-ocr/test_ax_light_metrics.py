@@ -22,10 +22,11 @@ class LightMetricsTests(unittest.TestCase):
         settings = dict(updateStyle="progressive", axIntervalMilliseconds="250")
         a = dict(run="a", phaseFailed=False, commandStatus="0", settings=settings, directions=["down"],
                  profileCPU=40, profileSeconds=2, completeWindow=True, inputSeconds=1,
-                 ages=[10, 20, 30], changeCount=3, latestCount=2, untimedSettleCount=1,
+                 ages=[10, 20, 30], changeCount=3, changeWaits=[100, 110, 300],
+                 latestCount=2, untimedSettleCount=1,
                  visibleMaxGapMS=500, lastInputChangeToDrawMS=20, firstPostInputMS=None, firstSettledDrawMS=250)
         b = dict(a, run="b", profileCPU=60, profileSeconds=6, inputSeconds=3, ages=[50],
-                 latestCount=1, changeCount=1, untimedSettleCount=0, firstPostInputMS=350)
+                 latestCount=1, changeCount=1, changeWaits=[200], untimedSettleCount=0, firstPostInputMS=350)
         result = pool([a, b])
         self.assertEqual(result["profileCPU"], 55)
         self.assertEqual(result["firstMedianMS"], 25)
@@ -33,11 +34,44 @@ class LightMetricsTests(unittest.TestCase):
         self.assertEqual(result["drawFPS"], 1)
         self.assertEqual(result["visibleFPS"], 1.25)
         self.assertEqual(result["latestFPS"], .75)
+        self.assertEqual(result["changeMedianMS"], 155)
+        self.assertEqual(result["changeP95MS"], 300)
+        self.assertEqual(result["changeWithin200MS"], 3)
+        self.assertIsNone(pool([a, dict(b, changeWaits=[])])["changeMedianMS"])
         self.assertEqual(result["firstPostInputMS"], {"samples": 1, "median": 350})
         for invalid in (a, dict(b, commandStatus="1"), dict(b, phaseFailed=True), dict(b, completeWindow=False),
                         dict(b, settings={}), dict(b, directions=["up"]), dict(b, changeCount=0)):
             with self.assertRaises(ValueError):
                 pool([a, invalid])
+
+    def test_changes_can_share_a_later_draw_without_inflating_fps(self):
+        events = [
+            capture("old", .9), capture("a", 1.1), change("a", 1.11),
+            capture("b", 1.2), change("b", 1.21), draw("old", 1.22),
+            draw("b", 1.4), draw("b", 1.42), draw("a", 1.5),
+            capture("c", 1.95), change("c", 1.96), capture("new", 2.02), draw("new", 2.05),
+        ]
+        result = draw_metrics(events, 1, 2)
+        self.assertEqual(result["drawCount"], 3)
+        self.assertEqual(result["changeResponseCount"], 3)
+        self.assertEqual(result["changeWithin200MS"], 2)
+        self.assertEqual(result["changeMedianMS"], 200)
+        self.assertEqual(result["changeP95MS"], 300)
+        self.assertEqual(result["lastInputChangeToDrawMS"], 100)
+
+    def test_truncated_response_does_not_hide_slow_changes(self):
+        events = [dict(e, sequence=i) for i, e in enumerate([
+            capture("a", .9), capture("b", 1.1), change("b", 1.11), draw("b", 1.2),
+            capture("c", 1.85), change("c", 1.86), capture("post", 2.01), draw("post", 2.4),
+        ])]
+        events[-1]["sequence"] += 1
+        for sequence in (events, events[:-1]):
+            result = draw_metrics(sequence, 1, 2)
+            self.assertTrue(result["completeWindow"])
+            self.assertEqual(result["changeCount"], 2)
+            self.assertEqual(result["changeResponseCount"], 1)
+            for key in ("changeWithin200MS", "changeMedianMS", "changeP95MS", "lastInputChangeToDrawMS"):
+                self.assertIsNone(result[key])
 
     def test_cpu_uses_elapsed_intervals_and_profiler_denominator(self):
         self.assertEqual(profile_cpu([
