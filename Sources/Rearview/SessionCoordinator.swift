@@ -2157,17 +2157,19 @@ final class SessionCoordinator {
         mirror?.setDockPreviewColor(regionPresentationColor(for: state))
     }
 
-    func translateImmediately() {
-        guard selectedScreen != nil else { return }
-        processLatestFrameImmediately(strategy: refinementOCRPolicy.manualStrategy)
+    @discardableResult
+    func translateImmediately() -> Bool {
+        guard selectedScreen != nil else { return false }
+        return processLatestFrameImmediately(strategy: refinementOCRPolicy.manualStrategy)
     }
 
     func activateMirrorWindow() {
         mirror?.activateFromGlobalHotKey()
     }
 
-    private func processLatestFrameImmediately(strategy: OCRExecutionStrategy) {
-        guard !captureSuspended, let frame = latestCapturedFrame, ocrTask == nil else { return }
+    @discardableResult
+    private func processLatestFrameImmediately(strategy: OCRExecutionStrategy) -> Bool {
+        guard !captureSuspended, let frame = latestCapturedFrame, ocrTask == nil else { return false }
         hybridOCR?.cancelAutomaticRequests()
         hybridInput = nil
         hybridTarget = nil
@@ -2187,6 +2189,7 @@ final class SessionCoordinator {
             followWithRefinement: strategy == .realtimeThenRefinement,
             origin: .userAction
         )
+        return true
     }
 
     private func recordDebugCaptureText(

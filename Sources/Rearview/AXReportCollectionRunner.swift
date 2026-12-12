@@ -124,6 +124,7 @@ import NotionAXReportSupport
             var samples: [[String:Any]] = []
             var translated: SessionCoordinator.AXTranslatedFrame?
             var finishedCount = 0
+            var repeatDeferrals = 0
             var translationSamples: [[String:Any]] = []
             var translationStartedAt = Date()
             var presentations: [[String:Any]] = []
@@ -269,6 +270,7 @@ import NotionAXReportSupport
                 metadata["translationPreparationError"] = broker.preparationError
                 metadata["translationPreparationTimedOut"] = !skip && !broker.isReadyForTranslation && broker.preparationError == nil
                 metadata["translationTimedOut"] = timedOut
+                metadata["repeatDeferrals"] = repeatDeferrals
                 metadata["translationSessionReady"] = broker.isReadyForTranslation
                 metadata["translationSamples"] = translationSamples
                 if !skip {
@@ -283,6 +285,7 @@ import NotionAXReportSupport
             }
             var lastOutput: URL?, allOutputs: [URL]=[], anyFailure=false
             for (phase,name) in phaseNames.enumerated() {
+                repeatDeferrals = 0
                 var targetCount=repeatCount
                 if let control {
                     if measureAutoScroll { targetCount = phase + 1 }
@@ -302,16 +305,24 @@ import NotionAXReportSupport
                         failure=nil;collected=nil;translated=nil;samples=[];translationSamples=[]
                         targetCount=finishedCount+repeatCount
                         fputs("AX sequence phase \(phase): completed=\(finishedCount), target=\(targetCount)\n",stderr)
-                        coordinator.translateImmediately()
                     }
                 }
                 let deadline=ContinuousClock.now + .seconds(skip ? 60 : 540)
-                var requestedRepeat=finishedCount
+                // In a manual sequence the first capture also needs a request.
+                // Standalone runs start automatically, including when start()
+                // has already delivered the first result.
+                var requestedRepeat = control == nil ? 0 : finishedCount - 1
                 while finishedCount < targetCount && failure == nil && ContinuousClock.now < deadline {
-                    try await Task.sleep(for:.milliseconds(50))
-                    if !measureAutoScroll && finishedCount > requestedRepeat && finishedCount < targetCount {
-                        requestedRepeat=finishedCount;coordinator.translateImmediately()
+                    if !measureAutoScroll && finishedCount > requestedRepeat {
+                        // The translation callback can precede commitCollection
+                        // and task cleanup. A manual request while busy is ignored.
+                        if coordinator.translateImmediately() {
+                            requestedRepeat = finishedCount
+                        } else {
+                            repeatDeferrals += 1
+                        }
                     }
+                    try await Task.sleep(for:.milliseconds(50))
                 }
                 let (folder,failed)=try exportPhase(targetCount:targetCount)
 

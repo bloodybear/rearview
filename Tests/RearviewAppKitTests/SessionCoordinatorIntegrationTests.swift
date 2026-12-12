@@ -401,8 +401,15 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         let commits=await ax.commits
         XCTAssertEqual(commits.count,3)
         let manual=expectation(description:"manual full")
-        coordinator.onAXExtraction = { _,_,_ in manual.fulfill() }
-        coordinator.translateImmediately()
+        coordinator.onAXExtraction = { [weak coordinator] _,_,_ in
+            XCTAssertEqual(coordinator?.translateImmediately(), false,
+                           "A callback before task cleanup cannot start another manual capture")
+            manual.fulfill()
+        }
+        while !coordinator.automaticOCRSettled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(coordinator.translateImmediately())
         await fulfillment(of:[manual],timeout:2)
         let last=await ax.lastRequest
         XCTAssertNil(last?.partialReference,"Manual refresh must collect the whole tree")
