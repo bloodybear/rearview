@@ -873,6 +873,7 @@ final class SessionCoordinator {
 
     private func presentAX(_ frame: MirrorFrame, value: AXTranslatedFrame,
                            presenter: AXProgressivePresenter?, task: UInt64, final: Bool) async {
+        guard final || presenter != nil else { return }
         latestAXRenderedFrame = frame
         if let presenter {
             // A terminal failure is still recorded as such. Its missing
@@ -1093,7 +1094,7 @@ final class SessionCoordinator {
                     self.display(MirrorFrame(image:frame.image,translatedItems:[],frameID:frame.id))
                 }
                 self.onAXExtraction?(result, frame.image, frame.id)
-                if self.translatesAXParagraphs, retainedBody != nil, let captured=self.latestAXFrame {
+                if presenter != nil, self.translatesAXParagraphs, retainedBody != nil, let captured=self.latestAXFrame {
                     let visible=AXTranslatedFrame(frame:captured,entries:[],retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic)
                     let artwork=await AXLineRendering.render(visible)
                     guard !Task.isCancelled, self.generation == activeGeneration,self.contentRevision == activeRevision,self.ocrTaskSequence == sequence else { return }
@@ -1188,14 +1189,14 @@ final class SessionCoordinator {
                             if let captured = self.latestAXFrame {
                                 let allParagraphs = completed.count == result.paragraphUnits.count
                                 let entries = completed.sorted { $0.0 < $1.0 }.map { $0.1 }
-                                let visibleEntries = presenter != nil || allParagraphs ? entries : []
                                 if isProgress {
                                     let progress = AXTranslatedFrame(frame:captured,entries:entries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
                                     self.recordAXTranslationDiagnostic(progress,id:diagnosticID)
                                     self.onAXTranslationProgress?(progress)
                                     self.showProcessingStatus(.translating(completed:finished,total:total),frameID:frame.id,origin:origin)
                                 }
-                                if presenter != nil, painted, !imageCompleted, !allParagraphs,
+                                guard presenter != nil, finished < total else { continue }
+                                if painted, !imageCompleted, !allParagraphs,
                                    let deadline = lastPresentation?.advanced(by: .milliseconds(50)), deadline > .now {
                                     // A burst followed by a slow paragraph needs a trailing
                                     // presentation even when the producer sends no more events.
@@ -1208,18 +1209,18 @@ final class SessionCoordinator {
                                     }
                                     continue
                                 }
-                                if allParagraphs || (presenter == nil ? imageCompleted : painted) {
+                                if allParagraphs || painted {
                                     flush?.cancel()
                                     flush = nil
-                                    let visible = AXTranslatedFrame(frame:captured,entries:visibleEntries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
-                                    if artwork == nil || renderedParagraphs != visibleEntries.count {
+                                    let visible = AXTranslatedFrame(frame:captured,entries:entries,retainedBody:retainedBody,bodyReuseDiagnostic:reuseDiagnostic,imageOCR:imageOCR)
+                                    if artwork == nil || renderedParagraphs != entries.count {
                                         artwork = await rendering.render(visible)
-                                        renderedParagraphs = visibleEntries.count
+                                        renderedParagraphs = entries.count
                                     }
                                     try Task.checkCancellation()
                                     guard self.generation == activeGeneration, self.contentRevision == activeRevision,
                                           self.ocrTaskSequence == sequence else { throw CancellationError() }
-                                    if finished < total, let artwork {
+                                    if let artwork {
                                         let presentation = self.axPresentation(visible,artwork:artwork)
                                         await self.presentAX(presentation, value: visible, presenter: presenter, task: sequence, final: false)
                                         try Task.checkCancellation()
@@ -1229,7 +1230,7 @@ final class SessionCoordinator {
                             }
                         }
                         try await producers.waitForAll()
-                        completedArtwork = artwork
+                        if renderedParagraphs == completed.count { completedArtwork = artwork }
                         return completed.sorted { $0.0 < $1.0 }.map { $0.1 }
                     }
                     guard !Task.isCancelled, self.generation == activeGeneration,

@@ -1010,13 +1010,13 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     func testImageOCRDoesNotBlockAXProgressAndLateImageIsDiscarded() async throws {
         for invalidate in ["stop","mode","target","region"] {
             let gate=TestGate(),capture=TestCaptureProvider(),output=TestOutputSink()
-            let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,
+            let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:["日本語":"한국어"]),capture:capture,
                 targetResolver:TestTargetResolver(),ocr:TestOCRProvider(batch:makeBatch(lines:[makeLine(sourceText:"設定")]),gate:gate),
-                ax:TestAXProvider(snapshot:try translatedAXFixture(),images:true),outputSink:output,createsOutputWindow:false)
+                ax:TestAXProvider(snapshot:try renderableAXFixture(),images:true),outputSink:output,createsOutputWindow:false)
             coordinatorsUnderTest.append(coordinator)
             let (screen,selection)=try makeScreenAndSelection()
             await coordinator.setTextExtractionMode(.ax)
-            try await coordinator.start(screen:screen,selection:selection,mirrorUpdateStyle:.atomic,captureTarget:.application(
+            try await coordinator.start(screen:screen,selection:selection,mirrorUpdateStyle:.progressive,captureTarget:.application(
                 CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
             coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
             let visible=expectation(description:"AX displayed while OCR waits")
@@ -1071,6 +1071,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 XCTAssertFalse(coordinator.latestAXRenderedFrame?.axArtwork?.items.isEmpty ?? true)
                 if phase == 2 || phase == 3 {
                     XCTAssertEqual(broker.calls.count,1)
+                    if style == .atomic { XCTAssertEqual(output.frames.count - before, 1) }
                     XCTAssertTrue(output.frames.dropFirst(before).allSatisfy { $0.axArtwork != nil },"Reused body must not flash the source")
                 }
             }
@@ -1087,10 +1088,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
              "lineRanges":[["text":"日本語","rangeStart":0,"rangeLength":3,"box":box]],
              "isCodeBlock":false,"protectNonSourceText":false]],metadata:["status":"complete"])
     }
-    func testEachImagePublishesBeforeSlowImageAndRetainsAX() async throws {
+    func testAXAndFastImagePublishBeforeSlowImageOnlyInProgressiveStyle() async throws {
         for style in [MirrorUpdateStyle.atomic,.progressive] {
             let gate=TestGate(),capture=TestCaptureProvider(),output=TestOutputSink()
-            let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:["設定":"설정"]),capture:capture,
+            let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:["設定":"설정","日本語":"한국어"]),capture:capture,
                 targetResolver:TestTargetResolver(),ocr:TestOCRProvider(batch:makeBatch(lines:[makeLine(sourceText:"設定")]),gate:gate,gatedWidth:160),
                 ax:TestAXProvider(snapshot:try renderableAXFixture(),images:true,imageCount:2),outputSink:output,createsOutputWindow:false)
             coordinatorsUnderTest.append(coordinator)
@@ -1099,7 +1100,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             try await coordinator.start(screen:screen,selection:selection,mirrorUpdateStyle:style,captureTarget:.application(
                 CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
             coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
-            let first=expectation(description:"fast image and AX visible"),last=expectation(description:"both images complete")
+            let first=XCTestExpectation(description:"fast image and AX visible"),last=expectation(description:"both images complete")
+            let progress=expectation(description:"paragraph and one image processed")
+            coordinator.onAXTranslationProgress = { value in
+                if value.imageOCR.layers.count == 1, !value.entries.isEmpty { progress.fulfill() }
+            }
             var observed=false
             output.onDisplay = { frame in
                 if !observed,frame.imageOCRLayers.count == 1,frame.axArtwork?.items.isEmpty == false {
@@ -1111,10 +1116,15 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             }
             capture.emit(makeImage(width:320,height:200,gray:40),frameID:61)
             await gate.waitUntilStarted()
-            await fulfillment(of:[first],timeout:2)
+            await fulfillment(of:[progress],timeout:2)
+            if style == .progressive { await fulfillment(of:[first],timeout:2) }
+            else { XCTAssertTrue(output.frames.isEmpty) }
             await gate.release()
             await fulfillment(of:[last],timeout:2)
             XCTAssertEqual(output.frames.last?.imageOCRLayers.count,2)
+            XCTAssertFalse(output.frames.last?.axArtwork?.items.isEmpty ?? true)
+            if style == .atomic { XCTAssertEqual(output.frames.count,1) }
+            await coordinator.stop()
         }
     }
     func testAtomicRetainsAXBatchBoundaryWhileProgressivePublishesParagraph() async throws {
@@ -1269,30 +1279,40 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         }
     }
 
-    func testImageBeforeAXRemainsVisibleWhenAXCompletes() async throws {
-        let gate=TestGate(),capture=TestCaptureProvider(),output=TestOutputSink()
-        let coordinator=SessionCoordinator(broker:TestTranslationProvider(translations:[:],gate:gate),capture:capture,
-            targetResolver:TestTargetResolver(),ocr:TestOCRProvider(batch:makeBatch(lines:[])),
-            ax:TestAXProvider(snapshot:try renderableAXFixture(),images:true),outputSink:output,createsOutputWindow:false)
-        coordinatorsUnderTest.append(coordinator)
-        let (screen,selection)=try makeScreenAndSelection()
-        await coordinator.setTextExtractionMode(.ax)
-        try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
-            CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
-        coordinator.setRefreshMode(.automatic);coordinator.setPaused(false)
-        let image=expectation(description:"image visible before AX"),finished=expectation(description:"AX finished")
-        var seen=false
-        output.onDisplay = { frame in
-            if !seen,!frame.imageOCRLayers.isEmpty { seen=true;XCTAssertTrue(frame.axArtwork?.items.isEmpty == true);image.fulfill() }
+    func testAXSlowParagraphKeepsFastImageVisibleOnlyInProgressiveStyle() async throws {
+        for style in [MirrorUpdateStyle.atomic, .progressive] {
+            let gate = TestGate(), capture = TestCaptureProvider(), output = TestOutputSink()
+            let broker = TestTranslationProvider(translations: ["設定":"설정", "日本語":"한국어"])
+            broker.sourceGates["日本語"] = gate
+            let coordinator = SessionCoordinator(broker: broker, capture: capture,
+                targetResolver: TestTargetResolver(), ocr: TestOCRProvider(batch: makeBatch(lines:[makeLine(sourceText:"設定")])),
+                ax: TestAXProvider(snapshot: try renderableAXFixture(), images:true), outputSink:output, createsOutputWindow:false)
+            coordinatorsUnderTest.append(coordinator)
+            let (screen,selection) = try makeScreenAndSelection()
+            await coordinator.setTextExtractionMode(.ax)
+            try await coordinator.start(screen:screen, selection:selection, mirrorUpdateStyle:style, captureTarget:.application(
+                CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
+            coordinator.setRefreshMode(.automatic)
+            coordinator.setPaused(false)
+            let image = expectation(description:"image complete before AX"), finished = expectation(description:"AX finished")
+            coordinator.onAXTranslationProgress = { value in
+                if !value.imageOCR.layers.isEmpty, value.entries.isEmpty { image.fulfill() }
+            }
+            coordinator.onAXTranslation = { _ in finished.fulfill() }
+            capture.emit(makeImage(width:320,height:200,gray:40),frameID:62)
+            await gate.waitUntilStarted()
+            await fulfillment(of:[image],timeout:2)
+            if style == .progressive {
+                try await waitFor { output.frames.last?.imageOCRLayers.count == 1 }
+                XCTAssertTrue(output.frames.last?.axArtwork?.items.isEmpty == true)
+            } else { XCTAssertTrue(output.frames.isEmpty) }
+            await gate.release()
+            await fulfillment(of:[finished],timeout:2)
+            XCTAssertEqual(output.frames.last?.imageOCRLayers.count,1)
+            XCTAssertFalse(output.frames.last?.axArtwork?.items.isEmpty ?? true)
+            if style == .atomic { XCTAssertEqual(output.frames.count,1) }
+            await coordinator.stop()
         }
-        coordinator.onAXTranslation = { _ in finished.fulfill() }
-        capture.emit(makeImage(width:320,height:200,gray:40),frameID:62)
-        await gate.waitUntilStarted()
-        await fulfillment(of:[image],timeout:2)
-        await gate.release()
-        await fulfillment(of:[finished],timeout:2)
-        XCTAssertEqual(output.frames.last?.imageOCRLayers.count,1)
-        XCTAssertFalse(output.frames.last?.axArtwork?.items.isEmpty ?? true)
     }
 
     func testImageOCRPublishesAlongsideAXAndNewestPendingFrameRuns() async throws {
@@ -1971,6 +1991,114 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         coordinator.setPaused(false)
         try await run(coordinator, capture, output)
         await coordinator.stop()
+    }
+
+    func testAdmissionIsIndependentOfEngineAndPresentation() async throws {
+        typealias Page = PreviewTestPage
+        let defaults = UserDefaults.standard
+        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key, AXPartialPreference.key,
+                    AXCoordinateCorrection.enabledKey, RefreshMode.defaultsKey, RefinementOCRPolicy.automaticStrategyKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(false, forKey: AXCoordinateCorrection.enabledKey)
+        defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue, forKey: RefinementOCRPolicy.automaticStrategyKey)
+        let (screen, selection) = try makeScreenAndSelection()
+        let target = CaptureTarget.application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame))
+        let lines = zip(Page.sources, Page.boxes).map { source, box in
+            RecognizedLine(sourceText: source, normalizedRect: OCRPartialSnapshot.normalized(box, size: Page.bounds.size),
+                           confidence: 0.98, background: .lightBackground, foreground: .darkText)
+        }
+        for partial in [true, false] {
+            defaults.set(partial, forKey: OCRPartialPreference.key)
+            defaults.set(partial, forKey: AXPartialPreference.key)
+            for choice in [nil, .vision, .yomi, .hybrid] as [OCRProviderChoice?] {
+                (choice ?? .vision).save()
+                for style in MirrorUpdateStyle.allCases {
+                    let label = "\(choice?.rawValue ?? "AX") \(style) partial=\(partial)"
+                    let capture = TestCaptureProvider(), output = TestOutputSink()
+                    let ocr = TestOCRProvider(batch: makeBatch(lines: lines))
+                    let ax = PreviewAXProvider(dy: 0, after: [0,1,2,3])
+                    let broker = TestTranslationProvider(translations: Dictionary(uniqueKeysWithValues: zip(Page.sources, Page.translated)))
+                    let coordinator = SessionCoordinator(broker: broker, capture: capture,
+                        targetResolver: TestTargetResolver(), ocr: ocr, ax: ax, outputSink: output,
+                        createsOutputWindow: false, initialTextExtractionMode: choice == nil ? .ax : .ocr)
+                    coordinatorsUnderTest.append(coordinator)
+                    try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: style,
+                                                captureTarget: choice == nil ? target : .allContent)
+                    await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 12, realtimeOCRIntervalMilliseconds: 100,
+                        axRefreshIntervalMilliseconds: 150, axPartialIntervalMilliseconds: 50, axSettleMilliseconds: 400))
+                    coordinator.setRefreshMode(.automatic)
+                    coordinator.setPaused(false)
+                    capture.emit(Page.image(), frameID: 1, scale: 1)
+                    try await waitFor { output.frames.last?.translatedItems.count == 4 && coordinator.automaticOCRSettled }
+                    let initial = (output.frames.count, ocr.contexts.count, broker.calls.count)
+                    if style == .atomic { XCTAssertEqual(initial.0, 1, label) }
+                    for id in 2...5 {
+                        capture.emit(Page.image(caret: id.isMultiple(of: 2)), frameID: UInt64(id), scale: 1)
+                        try await waitFor {
+                            coordinator.diagnosticSnapshot().events.contains {
+                                $0.name == "change.analyzed" && $0.fields["frameID"] == String(id)
+                            }
+                        }
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                    XCTAssertEqual(output.frames.count, initial.0, label)
+                    XCTAssertEqual(ocr.contexts.count, initial.1, label)
+                    XCTAssertEqual(broker.calls.count, initial.2, label)
+                    XCTAssertFalse(coordinator.diagnosticSnapshot().events.contains { $0.name == "ax.settle.armed" }, label)
+                    capture.emit(Page.image(edit: 1), frameID: 6, scale: 1)
+                    try await waitFor { output.frames.last?.frameID == 6 && coordinator.automaticOCRSettled }
+                    let decisions = coordinator.diagnosticSnapshot().events.filter { $0.name == "change.analyzed" }
+                    XCTAssertEqual(decisions.compactMap { $0.fields["kind"] },
+                        ["initial","unchanged","unchanged","unchanged","unchanged","localOrScroll"], label)
+                    if style == .atomic { XCTAssertEqual(output.frames.count, 2, label) }
+                    if choice == nil { XCTAssertTrue(ocr.contexts.isEmpty, label) }
+                    if !partial {
+                        XCTAssertTrue(ocr.regions.allSatisfy { $0 == nil }, label)
+                        XCTAssertFalse(coordinator.diagnosticSnapshot().events.contains {
+                            $0.name == "ax.partial.comparison"
+                        }, label)
+                    }
+                    await coordinator.stop()
+                }
+            }
+        }
+    }
+
+    func testPermanentStrokeIsProcessedWithoutAnotherCapture() async throws {
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
+        let coordinator = try await makeCoordinator(capture: capture, ocr: ocr,
+            translator: TestTranslationProvider(translations: ["設定": "설정"]), output: output)
+        capture.emit(PreviewTestPage.image(), frameID: 1, scale: 1)
+        try await waitFor { output.frames.last?.frameID == 1 && coordinator.automaticOCRSettled }
+        capture.emit(PreviewTestPage.image(caret: true), frameID: 2, scale: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(output.frames.last?.frameID, 1)
+        try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
+    }
+
+    func testHybridStyleChangeDropsOldPreviewAndRespectsPause() async throws {
+        let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
+        let translator = TestTranslationProvider(translations: [:])
+        try await withHybridCoordinator(ocr: ocr, translator: translator, style: .progressive) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.translatedItems.count == 3 }
+            coordinator.setPaused(true)
+            let count = output.frames.count
+            await coordinator.setMirrorUpdateStyle(.atomic)
+            try await Task.sleep(for: .milliseconds(160))
+            XCTAssertEqual(output.frames.count, count)
+            coordinator.setPaused(false)
+            try await waitFor { coordinator.automaticOCRSettled && output.frames.count > count }
+            XCTAssertEqual(output.frames.count, count + 1)
+            capture.emit(OCRPreviewFixture.capture(2, edited: 1).image, frameID: 2)
+            try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.frameID == 2 }
+            XCTAssertEqual(output.frames.count, count + 2)
+            await coordinator.setMirrorUpdateStyle(.progressive)
+            try await waitFor { coordinator.automaticOCRSettled && output.frames.count > count + 2 }
+        }
     }
 
     func testHybridAtomicWaitsForVisionWithoutRequestingProvisionalTranslations() async throws {

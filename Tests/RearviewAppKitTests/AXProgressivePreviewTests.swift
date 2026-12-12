@@ -18,7 +18,7 @@ enum PreviewTestPage {
     }
 
     static func image(dy: Int = 0, edit: Int? = nil, repeating: Bool = false, hide: Set<Int> = [],
-                      scrollbar: Bool = false) -> CGImage {
+                      scrollbar: Bool = false, caret: Bool = false) -> CGImage {
         let context = CGContext(data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 1280,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
@@ -37,6 +37,9 @@ enum PreviewTestPage {
             if edit == row {
                 context.fill(CGRect(x: box.minX + 47, y: box.minY + 5, width: 4, height: 5))
             }
+        }
+        if caret {
+            context.fill(CGRect(x: 165, y: 121, width: 2, height: 18))
         }
         return context.makeImage()!
     }
