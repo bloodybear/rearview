@@ -896,7 +896,7 @@ final class SessionCoordinator {
         let collectionEpoch = stabilityEpoch
         let fullEpoch = axFullCollectionEpoch
         let partialKey = comparisonKey(frame)
-        let diagnosticID = beginDiagnosticFrame(frame, task:sequence)
+        let diagnosticID = beginDiagnosticFrame(frame, task:sequence, origin:origin, settled:settled)
         let diagnosticContext=diagnosticID.map { DiagnosticFrameContext(diagnostics,id:$0) }
         ocrTaskRevision = activeRevision
         showProcessingStatus(.recognizing, frameID:frame.id, origin:origin)
@@ -983,7 +983,7 @@ final class SessionCoordinator {
                             "reason":motion.plan != nil ? "validated" : (compatible && (!eligible || broad) ? "unresolved_motion":"no_motion_or_baseline")])
                     }
                     if eligible, dirty?.isEmpty == true, yomiScroll == nil {
-                        self.diagnostics.event("capture.skipped", ["frameID": String(frame.id), "reason": "comparison_unchanged"])
+                        self.diagnostics.event("capture.skipped", frame: diagnosticID, ["frameID": String(frame.id), "reason": "comparison_unchanged"])
                         return
                     }
                     if compatible, let baseline { yomiPlan = .init(reference:baseline.image.frameID,dirty:dirty,scroll:yomiScroll) }
@@ -2293,9 +2293,18 @@ final class SessionCoordinator {
         "x86_64"
 #endif
     }
-    private func beginDiagnosticFrame(_ frame:FrameEnvelope,task:UInt64) -> UUID? {
+    private func beginDiagnosticFrame(_ frame: FrameEnvelope, task: UInt64, origin: MirrorStatusOrigin,
+                                      settled: Bool = false, refinement: Bool = false) -> UUID? {
         diagnostics.update(["generation":String(generation),"revision":String(contentRevision),"task":String(task)])
         let id=diagnostics.startFrame(image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt,generation:generation,revision:contentRevision,task:task,mode:usesAXExtraction ? "ax":"ocr")
+        if diagnostics.enabled {
+            let trigger = settled ? "ax_settle" : refinement ? "refinement" : origin == .userAction ? "user" :
+                usesAutomaticHybrid ? "hybrid_confirmation" : "automatic"
+            diagnostics.event("refresh.request", frame: id, [
+                "frameID": String(frame.id), "trigger": trigger, "style": mirrorUpdateStyle.rawValue,
+                "mode": usesAXExtraction ? "ax" : "ocr", "provider": selectedOCRName
+            ])
+        }
         diagnostics.mark("frame.geometry",id:id,["selection":String(describing:selection),"screenFrame":String(describing:selectedScreen?.frame),"screenScale":String(describing:selectedScreen?.backingScaleFactor),"targetBundleID":captureTarget.application?.bundleIdentifier ?? "all","targetProcessID":String(captureTarget.application?.processID ?? 0),"targetWindowID":String(captureTarget.application?.anchorWindowID ?? 0)])
         return id
     }
@@ -3039,7 +3048,10 @@ final class SessionCoordinator {
         }
         RefreshTrace.shared.capture(image, id: frameID, session:diagnostics.session, generation:generation,
             stream:"\(captureEpoch):\(String(describing:stamp))", fields:["scale":String(captureScale),
-                "mode":usesAXExtraction ? "ax":"ocr", "provider":selectedOCRName, "selection":String(describing:selection)])
+                "mode":usesAXExtraction ? "ax":"ocr", "provider":selectedOCRName, "selection":String(describing:selection),
+                "style": mirrorUpdateStyle.rawValue, "refreshMode":String(describing:refreshMode),
+                "partial":String(usesAXExtraction ? axPartialUpdatesEnabled : OCRPartialPreference.enabled()),
+                "scroll":String(usesAXExtraction ? AXScrollPreference.enabled() : OCRScrollPreference.enabled())])
 #endif
         let enabled = OCRPartialPreference.enabled()
         if lastPartialPreference != enabled || lastScrollPreference != OCRScrollPreference.enabled() {
@@ -3237,6 +3249,13 @@ final class SessionCoordinator {
         fields["shiftY"] = String(change.motion.shift.y)
         fields["residual"] = String(change.motion.residual)
         diagnostics.event("change.analyzed", fields)
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        if trace.isRecording, !change.damage.isEmpty || change.heldCaret != nil {
+            var boxes = change.damage.map { RefreshTraceBox($0, kind:"detail", label:"원본 픽셀 변화") }
+            if let bar = change.heldCaret { boxes.append(RefreshTraceBox(bar, kind:"caret", label:"커서 후보 보류")) }
+            trace.detail("change.regions", frame:id, fields:["reason":change.reason], boxes:boxes)
+        }
+#endif
         PerformanceProfiler.shared.increment("change.tilesPercent", by: Int(change.changedRatio * 100))
         if change.changedRatio > 0 {
             lastMotion = .now
@@ -3371,7 +3390,7 @@ final class SessionCoordinator {
         let activeRevision = contentRevision
         ocrTaskSequence &+= 1
         let taskSequence = ocrTaskSequence
-        let diagnosticID = beginDiagnosticFrame(frame,task:taskSequence)
+        let diagnosticID = beginDiagnosticFrame(frame, task:taskSequence, origin:origin, refinement:mode == .refinement)
         PresentationTrace.shared.record("schedule", [
             "frame": frame.id, "mode": mode.rawValue,
             "origin": String(describing: origin), "generation": activeGeneration,

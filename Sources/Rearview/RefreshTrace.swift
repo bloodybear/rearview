@@ -262,6 +262,7 @@ final class RefreshTraceStore: @unchecked Sendable {
         if let id {
             if name == "processing.phase", fields["phase"] == "completed", taskResults[id] != "failed" { taskResults[id] = "completed" }
             if name == "failure" { taskResults[id] = "failed" }
+            if name == "capture.skipped" { taskResults[id] = "skipped" }
             if name == "processing.cancelled" { taskResults[id] = "cancelled" }
             if name == "result.discarded" { taskResults[id] = "discarded" }
         }

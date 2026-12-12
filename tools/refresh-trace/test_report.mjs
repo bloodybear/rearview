@@ -51,4 +51,23 @@ test('settle marker belongs only to the first task started after settle',()=>{
  const m=summary(es);assert.equal(timelineMarkers(m,m.attempts.find(t=>t.id==='t')).settled,false);assert.equal(timelineMarkers(m,m.attempts.find(t=>t.id==='settle')).settled,true);assert.equal(timelineMarkers(m,m.attempts.find(t=>t.id==='later')).settled,false);
  const ready=summary([...task('full'),row('ax.settle.ready',.5,{},null)]);assert.equal(timelineMarkers(ready).settled,false);
 });
+test('a deferred stroke can be accepted later without another capture',()=>{
+ const m=summary([capture,row('change.analyzed',.01,{kind:'unchanged',reason:'caret_candidate'},null),
+  row('capture.skipped',.01,{reason:'unchanged'},null),row('change.analyzed',.81,{kind:'localOrScroll',reason:'persistent_bar'},null),
+  row('task.started',.82),row('task.ended',.9,{outcome:'completed'})]);
+ assert.equal(m.change,'localOrScroll');assert.equal(m.decision,'persistent_bar');
+ assert.equal(m.status,'completed');assert.equal(isUnchanged(m),false);assert.equal(summaryReason(m),'');
+});
+test('submission, draw with no paint, and translated progressive draw are distinct',()=>{
+ const m=summary([capture,row('ocr.preview.submitted',.01,{},null),row('ocr.preview.drawn',.02,{painted:'0'},null),
+  row('ocr.preview.submitted',.03,{},null),row('ocr.preview.drawn',.04,{painted:'2'},null),
+  row('ocr.preview.submitted',.05,{},null)]);
+ assert.equal(m.preview.submitted,3);assert.equal(m.preview.drawn,2);assert.equal(m.preview.painted,1);
+ assert.equal(m.first,null);assert.equal(m.final,null);
+});
+test('an explicit AX settle request belongs to its own task',()=>{
+ const m=summary([capture,row('refresh.request',.01,{trigger:'ax_settle'}),row('task.started',.02),
+  row('task.ended',.4,{outcome:'completed'}),row('task.started',.6,{},'next')]);
+ assert.equal(timelineMarkers(m,m.attempts[0]).settled,true);assert.equal(timelineMarkers(m,m.attempts[1]).settled,false);
+});
 console.log(checks+' report model checks passed');

@@ -30,6 +30,7 @@ struct FrameChange: Sendable {
     /// Sub-cell damage in original, top-down pixels. Empty for broad motion.
     var damage: [CGRect] = []
     var reason: String = "grid"
+    var heldCaret: CGRect?
 }
 
 func classifyFrameMotion(
@@ -205,7 +206,9 @@ final class ChangeDetector {
                     // Keep the accepted reference while the caret is visible.
                     // A permanent bar (a real edit) must eventually be admitted.
                     if let deadline = candidateDeadline, now < deadline {
-                        return unchanged(blink == bar ? "caret_blink" : "caret_candidate")
+                        var held = unchanged(blink == bar ? "caret_blink" : "caret_candidate")
+                        held.heldCaret = bar
+                        return held
                     }
                     reason = "persistent_bar"
                 } else if cells.isEmpty {
