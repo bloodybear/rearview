@@ -516,6 +516,7 @@ final class SessionCoordinator {
     private var lastRealtimeOCR = ContinuousClock.now - .seconds(2)
     private var axSettleTask: Task<Void, Never>?
     private var axSettleEpoch: UInt64?
+    private var deferredAtomicAX: MirrorFrame?
     private var axSettleMotionTime: UInt64 = 0
     private var axSettleFrameTime: UInt64 {
         axSettleMotionTime + UInt64(capturePolicy.axSettleMilliseconds) * 1_000_000
@@ -885,6 +886,7 @@ final class SessionCoordinator {
     private func presentAX(_ frame: MirrorFrame, value: AXTranslatedFrame,
                            presenter: AXProgressivePresenter?, task: UInt64, final: Bool) async {
         guard final || presenter != nil else { return }
+        deferredAtomicAX = nil
         latestAXRenderedFrame = frame
         if let presenter {
             // A terminal failure is still recorded as such. Its missing
@@ -1266,7 +1268,20 @@ final class SessionCoordinator {
                             ["count": String(work.withdrawnCount)])
                         return
                     }
-                    await self.presentAX(rendered, value: translated, presenter: presenter, task: sequence, final: true)
+                    // While scrolling, AX can return translated paragraphs whose
+                    // lines have all moved outside the capture. In atomic mode
+                    // keep the previous whole screen until the next result or
+                    // the already scheduled native settle. A genuinely empty
+                    // screen, a new scene and manual requests still commit.
+                    if self.mirrorUpdateStyle == .atomic, origin == .automatic, !settled,
+                       self.axSettleEpoch != nil, frame.receivedAt < self.axSettleFrameTime,
+                       rendered.axPaintCount == 0, (self.latestAXRenderedFrame?.axPaintCount ?? 0) > 0,
+                       entries.contains(where: { $0.status == "translated" }) {
+                        if self.axSettleEpoch == collectionEpoch { self.deferredAtomicAX = rendered }
+                        self.diagnostics.event("ax.atomic.deferred", frame: diagnosticID, ["frameID": String(frame.id)])
+                    } else {
+                        await self.presentAX(rendered, value: translated, presenter: presenter, task: sequence, final: true)
+                    }
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
                     self.bodyRetention.store(value:translated,artwork:artwork,scope:bodyScope)
@@ -3152,6 +3167,7 @@ final class SessionCoordinator {
 
     private func clearAXSettle(reason: String = #function) {
         if axSettleEpoch != nil { diagnostics.event("ax.settle.cleared", ["reason": reason]) }
+        deferredAtomicAX = nil
         axSettleEpoch = nil
         axSettleTask?.cancel()
         axSettleTask = nil
@@ -3197,9 +3213,15 @@ final class SessionCoordinator {
                 frame = newer
             }
             self.axSettleEpoch = nil
+            let deferred = self.deferredAtomicAX
+            self.deferredAtomicAX = nil
             self.pendingAutomaticFrame.clear()
             guard let frame else {
                 self.diagnostics.event("ax.settle.capture_failed", [:])
+                // A failed still capture must not leave an older screen frozen.
+                if let deferred, let value = self.latestAXTranslation, value.frame.frameID == deferred.frameID {
+                    await self.presentAX(deferred, value: value, presenter: nil, task: self.ocrTaskSequence, final: true)
+                }
                 return
             }
             if self.latestCapturedFrame.map({ $0.id < frame.id }) ?? true { self.latestCapturedFrame = frame }

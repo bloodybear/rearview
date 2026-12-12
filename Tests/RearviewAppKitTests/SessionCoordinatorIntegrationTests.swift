@@ -936,6 +936,53 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.latestAXTranslation?.frame.frameID, 100)
     }
 
+    func testAtomicAXWaitsForStableGeometryOnlyWhenTranslationsCouldNotBeDrawn() async throws {
+        typealias Page = PreviewTestPage
+        let defaults = UserDefaults.standard
+        let keys = [AXCoordinateCorrection.enabledKey, AXPartialPreference.key, RefreshMode.defaultsKey]
+        let old = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, old) { defaults.set(value, forKey: key) } }
+        defaults.set(false, forKey: AXCoordinateCorrection.enabledKey)
+        defaults.set(false, forKey: AXPartialPreference.key)
+        let (screen, selection) = try makeScreenAndSelection()
+        for (hasTargets, canCaptureStill) in [(true, true), (false, true), (true, false)] {
+            let changed = Page.image(edit: 1)
+            let capture = TestCaptureProvider(stillImage: canCaptureStill ? changed : nil)
+            let output = TestOutputSink()
+            // Mid-scroll AX has already moved these translated rows out of the capture.
+            // A genuinely empty selection must still replace the previous result.
+            let ax = PreviewAXProvider(dy: 500, after: hasTargets ? [1,2] : [])
+            let broker = TestTranslationProvider(translations: Dictionary(uniqueKeysWithValues: zip(Page.sources, Page.translated)))
+            let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+                ocr: TestOCRProvider(batch: makeBatch(lines: [])), ax: ax, outputSink: output, createsOutputWindow: false,
+                initialTextExtractionMode: .ax)
+            coordinatorsUnderTest.append(coordinator)
+            try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .atomic,
+                captureTarget: .application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+                    bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
+            await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 4, axRefreshIntervalMilliseconds: 100, axSettleMilliseconds: 400))
+            coordinator.setRefreshMode(.automatic)
+            coordinator.setPaused(false)
+            capture.emit(Page.image(), frameID: 1, scale: 2)
+            try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 1 }
+            XCTAssertGreaterThan(output.frames.last?.axPaintCount ?? 0, 0)
+            capture.emit(changed, frameID: 2, scale: 2)
+            try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 2 }
+            XCTAssertEqual(coordinator.latestAXTranslation?.entries.contains { $0.status == "translated" }, hasTargets)
+            XCTAssertEqual(output.frames.last?.frameID, hasTargets ? 1 : 2)
+            if canCaptureStill {
+                try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 100 }
+                XCTAssertEqual(output.frames.map(\.frameID), hasTargets ? [1,100] : [1,2,100])
+            } else {
+                try await waitFor { output.frames.last?.frameID == 2 }
+                XCTAssertTrue(coordinator.diagnostics.events.contains { $0.name == "ax.settle.capture_failed" })
+                XCTAssertEqual(output.frames.map(\.frameID), [1,2])
+            }
+            XCTAssertEqual(output.frames.last?.axPaintCount, 0)
+            await coordinator.stop()
+        }
+    }
+
     func testAXSettlePrefersRecentConfirmedStreamAndDoesNotPreviewAnUnverifiedStill() async throws {
         typealias Page = PreviewTestPage
         let defaults = UserDefaults.standard
