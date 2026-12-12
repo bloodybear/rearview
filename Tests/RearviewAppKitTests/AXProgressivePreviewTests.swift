@@ -17,12 +17,17 @@ enum PreviewTestPage {
         boxes[row].offsetBy(dx: 0, dy: row == 0 ? 0 : CGFloat(dy))
     }
 
-    static func image(dy: Int = 0, edit: Int? = nil, repeating: Bool = false, hide: Set<Int> = []) -> CGImage {
+    static func image(dy: Int = 0, edit: Int? = nil, repeating: Bool = false, hide: Set<Int> = [],
+                      scrollbar: Bool = false) -> CGImage {
         let context = CGContext(data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 1280,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(bounds)
+        if scrollbar {
+            context.setFillColor(gray: 0.5, alpha: 1)
+            context.fill(CGRect(x: 314, y: 40, width: 4, height: 80))
+        }
         for row in boxes.indices where !hide.contains(row) {
             let box = area(row, dy: dy)
             context.setFillColor(gray: 0, alpha: 1)
@@ -36,7 +41,8 @@ enum PreviewTestPage {
         return context.makeImage()!
     }
 
-    static func snapshot(dy: Int = 0, selection: CGRect = bounds, rows: [Int] = [0, 1, 2, 3]) throws -> AXExtractionSnapshot {
+    static func snapshot(dy: Int = 0, selection: CGRect = bounds, rows: [Int] = [0, 1, 2, 3],
+                         lineOffset: [Int: CGFloat] = [:]) throws -> AXExtractionSnapshot {
         func rect(_ box: CGRect) -> [String: Double] {
             ["x":box.minX, "y":box.minY, "width":box.width, "height":box.height]
         }
@@ -45,9 +51,11 @@ enum PreviewTestPage {
             let box = rect(CGRect(x: selection.minX + position.minX, y: selection.minY + bounds.height - position.maxY,
                                   width: position.width, height: position.height))
             let text = sources[row]
+            var line = box
+            line["y"]! += lineOffset[row, default: 0]
             return ["node": row + 1, "text": text, "box": box, "lineSourceText": text,
                     "lineRangeStatus": "complete_unverified", "members": [row + 1],
-                    "lineRanges": [["text": text, "rangeStart": 0, "rangeLength": text.utf16.count, "box": box]],
+                    "lineRanges": [["text": text, "rangeStart": 0, "rangeLength": text.utf16.count, "box": line]],
                     "isCodeBlock": false, "protectNonSourceText": false]
         }
         return try AXExtractionSnapshot(nodes: [], selected: [], paragraphs: paragraphs,
@@ -55,14 +63,14 @@ enum PreviewTestPage {
     }
 
     static func frame(_ id: UInt64, dy: Int = 0, image: CGImage? = nil,
-                      rows: [Int] = [0, 1, 2, 3], suffix: String = "") throws -> MirrorFrame {
+                      rows: [Int] = [0, 1, 2, 3], suffix: String = "", lineOffset: [Int: CGFloat] = [:]) throws -> MirrorFrame {
         let source = image ?? self.image(dy: dy)
         let entries = rows.map { i in
             AXParagraphTranslation(node: i + 1, source: sources[i], sourceLanguage: "ja", targetLanguage: "ko",
                 protectNonSourceText: false, parts: nil, mathPolicy: nil, sourceLanguageEligible: true,
                 status: "translated", translation: translated[i] + suffix)
         }
-        let input = SessionCoordinator.AXTranslatedFrame(frame: .init(snapshot: try snapshot(dy: dy),
+        let input = SessionCoordinator.AXTranslatedFrame(frame: .init(snapshot: try snapshot(dy: dy, lineOffset: lineOffset),
             image: source, frameID: id, receivedAt: id), entries: entries)
         let art = AXLineRendering.build(input, trackPreview: true)
         var frame = MirrorFrame(image: source, translatedItems: art.items, frameID: id)
@@ -295,6 +303,46 @@ final class AXProgressivePreviewTests: XCTestCase {
         XCTAssertEqual(output.frames.last?.axPaintCount, 4)
         await presenter.submit(none, task: 3, final: true)
         XCTAssertEqual(output.frames.last?.axPaintCount, 0)
+    }
+
+    func testSettledCollectionWithDisjointLineBoxesCannotEraseTheVisibleTable() async throws {
+        let first = try Page.frame(1)
+        let output = Output(), presenter = make(first, output)
+        await presenter.submit(first, task: 1, final: true)
+        let misaligned = try Page.frame(1, image: first.image, lineOffset: [0: 18, 1: 38, 2: 38, 3: 38])
+        XCTAssertTrue(misaligned.axArtwork?.diagnostics.contains { $0.backgroundFailureDetail == "no_line_clip_pixels" } == true)
+        let published = await presenter.submit(misaligned, task: 2, final: true)
+        XCTAssertFalse(published)
+        XCTAssertEqual(output.frames.last?.axPaintCount, 4)
+        presenter.receive(Page.capture(2, Page.image(scrollbar: true)), gridChanged: false)
+        try await waitFor { output.frames.last?.frameID == 2 }
+        XCTAssertEqual(output.frames.last?.axPaintCount, 4)
+        XCTAssertTrue(output.changes.isEmpty)
+        presenter.receive(Page.capture(3, Page.image(edit: 2)), gridChanged: false)
+        try await waitFor { output.frames.last?.frameID == 3 }
+        XCTAssertEqual(output.frames.last?.axPaintCount, 3)
+        XCTAssertEqual(output.changes.first?.0, 3)
+    }
+
+    func testPartlyUsableFinalReplacesOnlyTheLinesItCanDraw() async throws {
+        let first = try Page.frame(1)
+        let output = Output(), presenter = make(first, output)
+        await presenter.submit(first, task: 1, final: true)
+        let partial = try Page.frame(1, image: first.image, suffix: "!", lineOffset: [1: 38, 2: 38, 3: 38])
+        await presenter.submit(partial, task: 2, final: true)
+        let visible = try XCTUnwrap(output.frames.last)
+        XCTAssertEqual(visible.axPreview?.carried, 3)
+        XCTAssertEqual(Set(visible.translatedItems.map(\.translatedText)), ["검색!", "설정", "설명", "변경"])
+    }
+
+    func testUnchangedPaintWithLowContrastClipsDoesNotRequestAXForScrollbarAnimation() async throws {
+        let first = try Page.frame(1, image: Page.image(hide: [2]))
+        let output = Output(), presenter = make(first, output)
+        await presenter.submit(first, task: 1, final: true)
+        presenter.receive(Page.capture(2, Page.image(hide: [2], scrollbar: true)), gridChanged: false)
+        try await waitFor { output.frames.last?.frameID == 2 }
+        XCTAssertEqual(output.frames.last?.axPreview?.carried, 4)
+        XCTAssertTrue(output.changes.isEmpty)
     }
 
     func testImageCropAndItsDisplayMaskMoveTogetherAndAreDroppedOnEdit() async throws {

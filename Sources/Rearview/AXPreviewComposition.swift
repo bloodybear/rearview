@@ -82,8 +82,23 @@ struct AXPreviewSource: Sendable {
     let frame: MirrorFrame
     let task: UInt64
     let final: Bool
-    var complete = true
-    var replacesAll: Bool { final && complete }
+    let replacesAll: Bool
+
+    init(frame: MirrorFrame, task: UInt64, final: Bool, complete: Bool = true) {
+        self.frame = frame
+        self.task = task
+        self.final = final
+        // AX can finish while line bounds and the viewport still describe
+        // different scroll positions. A failed visible layout cannot revoke
+        // verified paint. Explicitly excluded regions remain authoritative.
+        replacesAll = final && complete && frame.axArtwork?.diagnostics.contains {
+            switch $0.status {
+            case "background_sample_unavailable": return $0.backgroundFailureDetail != "no_display_region"
+            case "line_unavailable", "insufficient_line_height", "measurement_failed", "code_geometry_unavailable": return true
+            default: return false
+            }
+        } != true
+    }
 
     var areas: [CGRect] {
         (frame.axArtwork?.previewLines.map(\.clip) ?? []) + frame.imageOCRLayers.map(\.pixelBox)

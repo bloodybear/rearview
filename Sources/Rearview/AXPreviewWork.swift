@@ -36,7 +36,7 @@ import NotionAXCore
             let lines = paragraph.inlineContent?.flatMap { $0.lineRanges ?? [] } ?? paragraph.lineRanges
             let areas = lines.flatMap { line -> [CGRect] in
                 let box = AXBodyRetention.pixel(line.box.cgRect, scope: scope)
-                return clips.map { box.intersection($0) }.filter { $0.width >= 5 && $0.height >= 4 }
+                return clips.map { box.intersection($0) }.filter(AXPreviewPixels.canSample)
             }
             if !areas.isEmpty { regions[.paragraph(paragraph.node)] = areas }
         }

@@ -180,6 +180,12 @@ import Foundation
         guard !invalidated, !Task.isCancelled, task >= documentTask, frame.frameID <= live.id else { return false }
         let incoming = AXPreviewSource(frame: frame, task: task, final: final, complete: complete)
         guard final || incoming.hasPaint else { return false }
+        // A mismatched layout can leave only a sliver at a viewport edge.
+        // Publishing it as a new source both flashes that sliver and triggers
+        // another AX request when the first non-identical capture drops it.
+        if lastCount > 0, excluded.isEmpty, !incoming.replacesAll, incoming.hasPaint,
+           frame.axArtwork?.clipRects.contains(where: AXPreviewPixels.canSample) != true,
+           !frame.imageOCRLayers.contains(where: \.hasTranslationPaint) { return false }
         if let latest {
             guard latest.task < task || (latest.task == task && !latest.final) else { return false }
             if latest.task != task {

@@ -23,6 +23,8 @@ struct AXPreviewPixels: Sendable {
     let data: Data
     private static let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
 
+    static func canSample(_ box: CGRect) -> Bool { box.width >= 5 && box.height >= 4 }
+
     init?(_ image: CGImage) {
         let w = image.width, h = image.height
         guard w > 0, h > 0, w <= Int.max / h / 4 else { return nil }
@@ -70,7 +72,7 @@ struct AXPreviewPixels: Sendable {
 
     func anchor(for area: CGRect) -> Anchor? {
         let box = rows(area)
-        guard box.width >= 5, box.height >= 4,
+        guard Self.canSample(box),
               CGRect(x: 0, y: 0, width: width, height: height).contains(box) else { return nil }
         return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Anchor? in
             var edge = 39
@@ -140,6 +142,15 @@ struct AXPreviewTracking: Sendable {
     func placements(in next: AXPreviewPixels, allowScroll: Bool) -> [Placement] {
         guard original.compatible(next) else { return [] }
         if original.data == next.data { return samples.indices.map { .init(index: $0, dy: 0) } }
+        // A scrollbar may fade outside the translated area. If every painted
+        // pixel is stationary and distinct rows still identify the content,
+        // even a short, low-contrast clip can stay with the group. A change
+        // to any one clip goes through individual verification below.
+        if samples.allSatisfy({ original.matches($0.area, in: next, dy: 0) }),
+           let first = samples.first(where: { $0.unique }),
+           samples.contains(where: { $0.unique && abs($0.area.minY - first.area.minY) >= 1 }) {
+            return samples.indices.map { .init(index: $0, dy: 0) }
+        }
         var votes: [Int: Set<Int>] = [:]
         if allowScroll {
             for sample in samples {
