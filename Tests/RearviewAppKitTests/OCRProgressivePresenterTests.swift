@@ -8,7 +8,7 @@ struct OCRPreviewFixture {
                         CGRect(x: 40, y: 160, width: 100, height: 20),
                         CGRect(x: 40, y: 80, width: 100, height: 20)]
     static func capture(_ id: UInt64, shift: Int = 0, edited: Int? = nil,
-                        dx: Int = 0, blank: Bool = false, repeating: Bool = false) -> AXPreviewCapture {
+                        dx: Int = 0, blank: Bool = false, repeating: Bool = false, tiny: Bool = false) -> AXPreviewCapture {
         let context = CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 1600,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
@@ -23,7 +23,7 @@ struct OCRPreviewFixture {
                                         width: repeating ? 4 : CGFloat(2 + i * 2), height: rect.height))
                 }
                 if edited == i {
-                    context.fill(CGRect(x: rect.maxX + 2, y: rect.minY, width: 3, height: 15))
+                    context.fill(CGRect(x: rect.maxX + 2, y: rect.minY, width: tiny ? 1 : 3, height: tiny ? 1 : 15))
                 }
             }
         }
@@ -61,6 +61,9 @@ struct OCRPreviewFixture {
         let result = await worker.compose(next, update: nil, allowScroll: true, provider: .vision)
         let output = try XCTUnwrap(result)
         XCTAssertEqual(output.moved, 2)
+        let band = try XCTUnwrap(output.exposedBand)
+        XCTAssertEqual(band.minY, 0)
+        XCTAssertGreaterThan(band.height, 31.0 / 300)
         XCTAssertEqual(output.carried, 3)
         XCTAssertTrue(output.frame.image === next.image)
         XCTAssertNil(output.canonicalID)
@@ -83,6 +86,9 @@ struct OCRPreviewFixture {
                                  allowScroll: true, provider: .vision)
         let edit = await worker.compose(Fixture.capture(2, edited: 2), update: nil, allowScroll: true, provider: .vision)
         XCTAssertEqual(edit?.frame.translatedItems.map(\.id), Array(lines.prefix(2).map(\.id)))
+        XCTAssertEqual(edit?.damage?.reference, 1)
+        XCTAssertEqual(edit?.damage?.input, 2)
+        XCTAssertEqual(edit?.damage?.regions.count, 1)
         let moved = await worker.compose(Fixture.capture(3, dx: 25), update: nil, allowScroll: true, provider: .vision)
         XCTAssertEqual(moved?.frame.translatedItems.count, 0)
         let blank = Fixture.capture(4, blank: true)

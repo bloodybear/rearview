@@ -69,6 +69,19 @@ import XCTest
         XCTAssertTrue(HybridOCRLines.select(eligible, occupied: [box], plan: plan, cached: []).isEmpty)
     }
 
+    func testSparseScrollLimitsBothShortLabelsAndLongProse() {
+        var input = preview(moved: 2)
+        input.confirmedCount = 9
+        input.confirmedVisible = 4
+        let plan = HybridOCRPlan(input, first: false, scene: false)
+        let labels = (0..<21).map { line("列\($0)", 0.81) }
+        XCTAssertEqual(HybridOCRLines.select(labels, occupied: [], plan: plan, cached: []).count, 16)
+        let prose = labels.map { line(String(repeating: "確認", count: 30) + $0.sourceText, 0.91) }
+        let selected = HybridOCRLines.select(prose, occupied: [], plan: plan, cached: [])
+        XCTAssertEqual(selected.count, 5)
+        XCTAssertLessThanOrEqual(selected.reduce(0) { $0 + $1.sourceText.count }, 320)
+    }
+
     func testArbitrationRetainsConfidentVisionAndRequiresUniqueGeometry() {
         let weak = line("参照先が変更", 0.6), certain = line("参照先を変更", 0.95)
         let fix = line("参照先を変更する", 0.97, box.insetBy(dx: 0.01, dy: 0.01))

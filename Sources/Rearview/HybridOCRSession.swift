@@ -135,6 +135,7 @@ enum HybridOCRLines {
     private var speculative: Task<Void, Never>?
     private var lastYomi: ContinuousClock.Instant?
     private var lastAttempt: UInt64?
+    private var retriedVision: UInt64?
     private var previousChange: ContinuousClock.Instant?
     private var closed = false
     private var visionReady = false
@@ -164,11 +165,20 @@ enum HybridOCRLines {
 
     func invalidate() {
         closed = true
+        cancelAutomaticRequests()
+        memo.removeAll()
+    }
+
+    /// An explicit refresh owns its result even if an idle timer was armed
+    /// for an earlier ID with identical pixels. Preserve displayed geometry.
+    func cancelAutomaticRequests() {
         waiting?.cancel()
+        waiting = nil
         speculative?.cancel()
         latest = nil
+        previousChange = nil
         evidence = nil
-        memo.removeAll()
+        visionReady = true
     }
 
     func observe(_ observation: OCRPreviewResult, scene: Bool) {
@@ -189,14 +199,27 @@ enum HybridOCRLines {
                        "delay": String(describing: plan.delay), "band": String(plan.roi != nil),
                        "visible": String(observation.confirmedVisible), "baseline": String(observation.confirmedCount)])
         scheduleYomi()
-        if plan.delay == .zero {
-            confirm(input.id)
+        scheduleConfirmation(input.id, delay: plan.delay)
+    }
+
+    /// Identical captures do not rearm the idle timer. Give a temporary
+    /// recognition failure one more attempt while that screen is current.
+    func visionFailed(frameID: UInt64) {
+        guard !closed, !visionReady, latest?.id == frameID, retriedVision != frameID else { return }
+        retriedVision = frameID
+        event("retry", ["frameID": String(frameID)])
+        scheduleConfirmation(frameID, delay: .milliseconds(500))
+    }
+
+    private func scheduleConfirmation(_ id: UInt64, delay: Duration) {
+        if delay == .zero {
+            confirm(id)
         } else {
             waiting = Task { [weak self] in
-                do { try await Task.sleep(for: plan.delay) } catch { return }
-                guard let self, !closed, latest?.id == input.id else { return }
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self, !Task.isCancelled, !closed, latest?.id == id else { return }
                 waiting = nil
-                confirm(input.id)
+                confirm(id)
             }
         }
     }

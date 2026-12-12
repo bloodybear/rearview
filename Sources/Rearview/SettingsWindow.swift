@@ -1182,7 +1182,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             item.separator.isHidden = item.row.isHidden || !item.preceding.contains { !$0.isHidden }
         }
         switch choice {
-        case .hybrid: engineInfo?.stringValue = L10n.text("자동 OCR은 Yomi로 먼저 표시하고 화면이 멈추면 Vision으로 확인합니다. 수동 OCR과 아래 설정은 Vision을 사용합니다. Yomi 설정은 Yomi를 선택해 조절하세요.")
+        case .hybrid: engineInfo?.stringValue = L10n.text("자동 갱신은 항상 번역을 점진적으로 표시합니다. 필요할 때 Yomi로 빈 곳을 채우고 Vision으로 확인합니다. 수동 갱신과 아래 설정은 Vision용입니다. Yomi 설정은 Yomi를 선택해 조절하세요.")
         case .vision: engineInfo?.stringValue = L10n.text("전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.")
         case .yomi: engineInfo?.stringValue = L10n.text("전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.")
         }

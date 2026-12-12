@@ -1909,7 +1909,9 @@ final class SessionCoordinator {
         guard ocrSettings[mode] != settings else { return }
         ocrSettings[mode] = settings
         settings.save(mode: mode)
-        if mode == .realtime, usesAXExtraction {
+        if mode == .realtime, usesAutomaticHybrid {
+            ocrProviderChanged()
+        } else if mode == .realtime, usesAXExtraction {
             let captured = latestCapturedFrame
             invalidateCapturedContent()
             if let captured, acceptingFrames, !paused {
@@ -2166,6 +2168,9 @@ final class SessionCoordinator {
 
     private func processLatestFrameImmediately(strategy: OCRExecutionStrategy) {
         guard !captureSuspended, let frame = latestCapturedFrame, ocrTask == nil else { return }
+        hybridOCR?.cancelAutomaticRequests()
+        hybridInput = nil
+        hybridTarget = nil
         cancelOCRWake()
         comparisonTask?.cancel(); comparisonTask = nil; comparisonSequence &+= 1
         latestFrame = nil
@@ -3856,6 +3861,7 @@ final class SessionCoordinator {
             if generation == activeGeneration, contentRevision == activeRevision {
                 if !(error is CancellationError) {
                     reportFailure(error, stage: .ocr, userInitiated: origin == .userAction, frameID: frame.id)
+                    if origin == .automatic { hybridOCR?.visionFailed(frameID: frame.id) }
                 }
             }
             return

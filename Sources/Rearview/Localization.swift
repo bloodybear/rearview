@@ -312,7 +312,7 @@ OCR 최소 간격	Minimum OCR Interval	OCRの最小間隔
 한 번에	All at Once	まとめて
 점진 표시	Progressive	順次表示
 하이브리드 (Yomi + Vision)	Hybrid (Yomi + Vision)	ハイブリッド (Yomi + Vision)
-자동 OCR은 Yomi로 먼저 표시하고 화면이 멈추면 Vision으로 확인합니다. 수동 OCR과 아래 설정은 Vision을 사용합니다. Yomi 설정은 Yomi를 선택해 조절하세요.	Automatic OCR previews with Yomi and checks with Vision when the screen settles. Manual OCR and the settings below use Vision. Select Yomi to adjust its settings.	自動OCRではYomiで先に表示し、画面が止まるとVisionで確認します。手動OCRと以下の設定はVision用です。Yomiの設定はYomiを選んで調整できます。
+자동 갱신은 항상 번역을 점진적으로 표시합니다. 필요할 때 Yomi로 빈 곳을 채우고 Vision으로 확인합니다. 수동 갱신과 아래 설정은 Vision용입니다. Yomi 설정은 Yomi를 선택해 조절하세요.	Automatic refresh always displays translations progressively. Yomi fills gaps as needed and Vision checks the result. Manual refresh and the settings below use Vision. Select Yomi to adjust its settings.	自動更新では常に翻訳を順次表示します。必要に応じてYomiで空白を補い、Visionで確認します。手動更新と以下の設定はVision用です。Yomiの設定はYomiを選んで調整できます。
 OCR 실행 방식	OCR Execution	OCR実行方式
 본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 수집합니다.	Collect only newly exposed or changed areas after identifying vertical body scrolling.	本文の縦スクロールを確認すると、新しく表示された領域や変更された領域だけを収集します。
 스크롤 시 기존 결과 재사용	Reuse Results While Scrolling	スクロール時に既存の結果を再利用
