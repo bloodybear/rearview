@@ -61,6 +61,7 @@ def flags(source, result, error=None):
 
 def collect(corpus, path):
     records = load(path)
+    require(records and corpus, 'empty input')
     startup = records[0]
     require(startup['event'] == 'startup', 'missing startup')
     by_id = {r['id']: r for r in corpus}
@@ -68,8 +69,12 @@ def collect(corpus, path):
     groups = defaultdict(list)
     for record in records[1:]:
         require(record['event'] == 'batch' and record['engine'] == startup['engine'], 'wrong engine')
+        require(record['size'] > 0 and record['round'] >= 0, 'invalid batch or round')
         groups[record['size'],record['round']].append(record)
     require(groups, 'empty benchmark')
+    sizes = {n for n, _ in groups}
+    rounds = max(r for _, r in groups) + 1
+    require(len(groups) == len(sizes) * rounds, 'missing round or batch size')
     output = {}
     for (size, r), batches in groups.items():
         ids = [i for b in batches for i in b['ids']]
@@ -79,7 +84,7 @@ def collect(corpus, path):
         for b in batches:
             n = sum(len(by_id[i]['segments']) for i in b['ids'])
             require(len(b['out']) == len(b['elapsed']) == n, 'missing output')
-            require(b['ms'] > 0 and all(-1 <= v <= b['ms']+.001 for v in b['elapsed']), 'invalid times')
+            require(b['ms'] > 0 and all(v == -1 or 0 <= v <= b['ms']+.001 for v in b['elapsed']), 'invalid times')
             at = 0
             for i in b['ids']:
                 unit = by_id[i]
@@ -116,31 +121,67 @@ def engine_stats(corpus, path):
                     changed.append(min(changed_rows))
             successes.extend(r['ms'] for r in results.values() if r['complete'])
         duration = [sum(b['ms'] for b in bs) for _,bs in runs]
-        warnings = Counter(w for r in runs[0][0].values() for w in r['flags'])
+        warnings = Counter(w for results, _ in runs for r in results.values() for w in r['flags'])
+        by_group = defaultdict(list)
+        for results, _ in runs:
+            for u in corpus:
+                by_group[u['group']].append(results[u['id']])
+        group_latency = {g:dict(latency=distribution([r['ms'] for r in rs if r['complete']]),
+                                failed=sum(not r['complete'] for r in rs)) for g,rs in by_group.items()}
         stats_by_size[size] = dict(rounds=len(runs), units=len(corpus), characters=chars,
             batchCount=len(batches), first=distribution(first), changedFirst=distribution(changed),
             duration=distribution(duration), rate=round(chars*1000/stats.median(duration),1),
             latency=distribution(successes), batch=distribution([b['ms'] for b in batches]),
-            failed=len(corpus)*len(runs)-len(successes), warnings=warnings,
+            failed=len(corpus)*len(runs)-len(successes), warnings=warnings, groups=group_latency,
             cpuPercent=round(100*sum(b['cpu'] for b in batches)/sum(duration),1),
             peakMB=round(max(b['peakMB'] for b in batches),1))
     return dict(startup=startup, sizes=stats_by_size)
 
 
-def broker_stats(path):
+def broker_cases(path):
     records = load(path)
-    require(records[0]['event']=='startup', 'missing startup')
+    require(records and records[0]['event']=='startup', 'missing startup')
+    expected = dict(idle=24, table=24, body=24, mix=9, change=1, burst=1, followUp=1, cache=2, reuse=3)
     cases = defaultdict(list)
     for row in records[1:]:
-        require(row['event']=='broker' and all(row['values']), 'bad broker result')
+        require(row['event']=='broker' and len(row['values']) == expected.get(row['case'])
+                and all(row['values']), 'bad broker result')
+        require(0 <= row['first'] <= row['total'] and row['calls'], 'invalid broker timing')
+        for call in row['calls']:
+            require(call and call['count'] == len(call['times']) == len(call['characters'])
+                    and all(call['start'] <= t <= call['end'] for t in call['times']), 'missing model response')
         cases[row['case']].append(row)
-    require(set(cases) == {'table','body','mix','change','burst','cache','reuse','idle','followUp'}, 'missing case')
+    require(set(cases) == set(expected), 'missing case')
     count = len(cases['table'])
+    for rows in cases.values():
+        require(count and [r['round'] for r in rows]==list(range(count)), 'incomplete rounds')
+    return cases
+
+
+def replacement_times(row):
+    # A follow-up can arrive in the middle of the run, before the initial
+    # foreground group drains. Use its recorded callback, not the last call.
+    reply = row['since'] + row['details']['modelReturn']
+    calls = [c for c in row['calls'] if c['start'] <= reply <= c['end']]
+    require(len(calls) == 1 and row['since'] <= calls[0]['start'] <= reply, 'missing replacement call')
+    return (calls[0]['start'] - row['since'], reply - calls[0]['start'],
+            row['first'] - row['details']['modelReturn'])
+
+
+def broker_stats(*paths):
+    cases = defaultdict(list)
+    for path in paths:
+        for name, rows in broker_cases(path).items():
+            cases[name].extend(rows)
     result = {}
     for name, rows in cases.items():
-        require(count and [r['round'] for r in rows]==list(range(count)), 'incomplete rounds')
         result[name] = {k:distribution([r[k] for r in rows]) for k in ('first','total','cpu')}
         result[name]['calls'] = distribution([len(r['calls']) for r in rows])
+        result[name]['submitted'] = distribution([sum(c['count'] for c in r['calls']) for r in rows])
+        if name in ('change','burst','followUp'):
+            timings = list(zip(*(replacement_times(r) for r in rows)))
+            for key, values in zip(('untilSubmitted','model','delivery'), timings):
+                result[name][key] = distribution(values)
         for k in ('queue','latencies','delivery','hits','edit'):
             if k in rows[0]['details']:
                 result[name][k] = distribution([v for r in rows for v in
@@ -153,7 +194,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('files', type=Path, nargs='+')
     parser.add_argument('--corpus', type=Path, help='Engine input file. Omit for broker logs.')
+    parser.add_argument('--pool-broker', action='store_true', help='Pool repetitions from a single build.')
     args = parser.parse_args()
-    data = json.loads(args.corpus.read_text()) if args.corpus else None
-    results = {str(f): engine_stats(data,f) if data else broker_stats(f) for f in args.files}
+    if args.pool_broker:
+        if args.corpus:
+            parser.error('pooling requires broker logs')
+        results = broker_stats(*args.files)
+    else:
+        data = json.loads(args.corpus.read_text()) if args.corpus else None
+        results = {str(f): engine_stats(data,f) if data is not None else broker_stats(f) for f in args.files}
     print(json.dumps(results, ensure_ascii=False, indent=2))

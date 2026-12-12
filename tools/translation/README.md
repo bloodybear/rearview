@@ -17,3 +17,63 @@ python3 tools/translation/observe.py "$d/control-gpu.json" "$d/base/lab" broker 
 - `apple`은 1,150자 문단의 분리·순서 변경과 요청 후 약 70ms에 발생하는 화면 교체를 재현한다. task는 호출자 취소, abandon은 다음 응답에서 탈출, session은 세션 취소 후 재생성, slice는 이미 제출한 소배치만 마무리한다. 기존 호출 반환과 새 번역 완료를 구분한다. 후속 응답은 동일 원문 워밍업 결과와 비교한다.
 - `broker`는 준비된 Apple 세션과 실제 TranslationBroker.runStreaming을 사용한다. 각 시나리오마다 새 브로커를 만든다. 모델 콜백의 입력·응답 및 요청 완료를 기록한다. change는 70ms 후 교체, burst는 150ms 간격 4회 교체, followUp은 표식 실패 후 우선 요청을 모의한다. cache는 전체 적중과 한 구간 편집, reuse는 긴 작업 중 이미 번역한 두 구간의 주변 코드만 바뀐 경우다. 호출 프로세스 CPU와 최대 RSS에 Apple 시스템 서비스는 포함되지 않는다. observe.py의 GPU는 다른 앱도 포함한 전체 기기 표본이다.
 - 두 리비전 비교 시 이전 실행 파일과 입력 파일을 보존하고 새 디렉터리에 빌드한다. 실험 중 다른 무거운 작업을 겹치지 않는다. 원문·번역이 포함된 로그, 모델, 캡처, 보고서는 로컬에만 둔다.
+
+## 제품 경로 검증
+
+```bash
+tools/translation/build.zsh "$d/final"
+for variant in base final; do
+  python3 tools/translation/observe.py "$d/$variant-gpu.json" "$d/$variant/lab" product "$d/full.json" > "$d/$variant-product.jsonl"
+done
+python3 -B tools/translation/compare_product.py "$d/full.json" "$d/base-product.jsonl" "$d/final-product.jsonl"
+python3 -B tools/translation/analysis.py "$d/control.jsonl"
+python3 -B tools/translation/analysis.py --pool-broker "$d"/finish-base-?.jsonl
+python3 -B -m unittest discover -s tools/translation
+```
+
+`product`는 실제 Apple TranslationSession과 제품 TranslationBroker를 사용한다. OCR 표본은 OCR 요청으로 보낸다. 다른 원문은 AXParagraphTranslator를 통과시킨다. 코드의 일본어 구간과 나머지 구문을 제품 코드에서 조립한다. 한 번에 24개씩 동시에 요청하고 매 묶음을 즉시 재요청한다. 처음 처리할 때도 이전 묶음의 동일 구간이 캐시에 남을 수 있다. 문단별 최종 결과·상태·오류와 재요청의 차이를 확인한다. 화면에서의 첫 표시와 구분한다.
+
+`build.zsh 디렉터리 link`는 해당 디렉터리에 보존된 제품 모듈을 다시 사용해 계측기만 갱신한다. `module`은 SwiftPM 의존성을 이미 빌드한 경우 현재 Rearview 소스의 테스트 모듈부터 다시 만든다. 서로 다른 제품 리비전을 비교하려면 양쪽에서 동일한 도구를 사용한다. 이전 제품에서 재현할 때는 이 디렉터리만 복사해 실행할 수 있다. `--pool-broker`는 같은 빌드·입력의 반복 측정 로그를 모을 때 쓴다. 화면 교체 후 새 요청을 실제 모델에 전달하기까지의 시간, 모델 응답, 호출자에게 전달하는 시간을 나눈다. 각 지표의 중앙값 합은 전체 중앙값과 다를 수 있다.
+
+서명된 두 개발 앱에서 같은 OCR 설정을 비교하려면 다음과 같이 실행한다. 새 측정 폴더가 필요하다. 로컬 전용 테스트 창을 연다.
+
+```bash
+python3 -B tools/partial-ocr/compare_hybrid.py "$d/overlay" --baseline "$old" --candidate "$new" \
+  --variants vision hybrid --pair-builds --passes 2 --scenarios sentence scroll broad --audit-final --repeats 4
+```
+
+검증된 Notion 표 재생의 가로 스크롤은 `tools/partial-ocr/drive_ax_scroll.py`의 기존 명령에 `--horizontal`을 추가한다. 여러 창이 있을 때는 현재 재생 대상의 `--window-id`를 명시한다. 기존과 동일하게 각 동작 후 실제 화면 변화와 draw 기록을 확인한다.
+
+## 로컬 후보 모델
+
+Python 3.11 가상환경 두 개를 사용했다. 모델은 설치 파일이나 저장소에 포함하지 않는다. 가중치·토크나이저만 공개 저장소에서 받고 시험 입력과 출력은 로컬에 보관한다. 재배포 여부는 원본 모델 및 학습 데이터 조건을 따로 확인해야 한다.
+
+```bash
+python3.11 -m venv "$d/env"
+python3.11 -m venv "$d/mlx"
+"$d/env/bin/python" -m pip install -r tools/translation/requirements.txt
+"$d/mlx/bin/python" -m pip install -r tools/translation/requirements-mlx.txt
+"$d/env/bin/python" tools/translation/fetch.py "$d/models" aihub m2m hy
+HF_HUB_OFFLINE=1 "$d/env/bin/ct2-transformers-converter" --model "$d/models/m2m" --output_dir "$d/models/ct2" --quantization float32
+for model in aihub aihubq; do
+  "$d/env/bin/python" tools/translation/engines.py "$model" "$d/pilot.json" > "$d/$model.jsonl"
+done
+"$d/env/bin/python" tools/translation/engines.py m2m "$d/pilot.json" --compute int8 > "$d/m2m.jsonl"
+"$d/mlx/bin/python" tools/translation/engines.py hy "$d/pilot.json" > "$d/hy.jsonl"
+```
+
+- [AIHub](https://huggingface.co/sappho192/aihub-ja-ko-translator)는 제공된 ONNX FP32와 양자화 그래프를 사용한다. 일본어 MeCab/UniDic과 제공된 한국어 토크나이저, 첫 토큰 뒤부터 KV 캐시, greedy 디코딩을 사용한다. 디코더가 인코더 패딩 마스크를 받지 않을 때는 같은 입력 토큰 수끼리만 묶는다. 문맥을 임의로 자르지 않는다.
+- [M2M100](https://huggingface.co/facebook/m2m100_418M)은 CTranslate2 변환 후 언어쌍 토큰으로 일→한 직접 번역을 요청한다. [Hy-MT2](https://huggingface.co/mlx-community/Hy-MT2-1.8B-4bit)는 MLX 4비트와 모델 카드의 번역 지시 형식을 사용한다. 대표 비교는 greedy다. 생성 길이 한도와 비어 있는 결과는 미완료로 남긴다.
+- CLI의 `--limit`은 앞부분만 쓰는 별도 탐색용이다. 전체 평가 파일에 합치지 않는다. 시작 시간에는 Python 라이브러리 임포트나 로컬 그래프 최적화가 포함될 수 있다. 속도는 실제 입력 시점부터 토크나이즈, 추론, 디코드까지이며 Swift 앱에 포팅한 결과를 의미하지 않는다.
+
+## 품질 검토
+
+```bash
+python3 -B tools/translation/analysis.py --corpus "$d/pilot.json" "$d/apple.jsonl" "$d/aihub.jsonl"
+python3 -B tools/translation/quality.py "$d/pilot.json" "$d/review.html" \
+  Apple="$d/apple.jsonl" FP32="$d/aihub.jsonl" INT8="$d/aihubq.jsonl" M2M="$d/m2m.jsonl" Hy="$d/hy.jsonl"
+```
+
+순서가 같은 전체 모델 결과가 필요하다. 기본 비교는 한 번에 한 요청을 보낸 첫 회차다. 화면에 처음에는 모델명과 경고를 숨기며 원문마다 순서를 다시 섞는다. 정답 문자열을 가정하지 않는다. 자동 검사는 숫자·부정·잔류 원문 등 검토할 대상을 좁힌다. 같은 표현이나 경고 유무만으로 오역 여부를 단정하지 않는다. 화면 파일에는 모델명과 원문이 모두 들어 있으므로 공개용 익명 데이터가 아니다.
+
+`review.blind.txt`는 별도 검토용으로 오류 경고를 보기 전 유형별 순환 표본을 보여준다. HTML에서 모든 모델을 채점한 문항을 저장하고 동일 명령에 `--review 저장한파일.json`을 추가하면 중대 이상 판정에 대한 경고 혼동행렬과 모델별 등급을 볼 수 있다. 점수는 0 정상, 1 경미, 2 중대, 3 치명, 4 실패다. 원문·모델·응답·배열 순서가 달라진 평가표는 거부한다.

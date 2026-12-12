@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from analysis import collect, engine_stats, flags, p95
+from analysis import collect, engine_stats, flags, p95, replacement_times
 from quality import audit, prepare, page
 from corpus import select
 from compare_product import pages
@@ -40,6 +40,24 @@ class TranslationLabTest(unittest.TestCase):
         self.assertFalse(results['a']['complete'])
         self.assertTrue(results['b']['complete'])
         self.assertEqual(engine_stats(self.corpus, self.file)['sizes'][2]['failed'], 1)
+
+    def test_follow_up_precedes_end_of_main_queue(self):
+        row = dict(since=70, first=56, details=dict(modelReturn=55),
+                   calls=[dict(start=5,end=98),dict(start=99,end=126),dict(start=128,end=200)])
+        self.assertEqual(replacement_times(row),(29,26,1))
+        del row['calls'][1]
+        with self.assertRaises(ValueError):
+            replacement_times(row)
+
+    def test_group_timings_and_missing_round(self):
+        self.write()
+        groups = engine_stats(self.corpus, self.file)['sizes'][2]['groups']
+        self.assertEqual(groups['code']['latency']['median'],40)
+        self.assertEqual(groups['ui']['latency']['median'],30)
+        self.records[1]['round'] = 1
+        self.write()
+        with self.assertRaises(ValueError):
+            collect(self.corpus,self.file)
 
     def test_incomplete_or_reordered_log_rejected(self):
         for key, value in [('ids',['b','a']), ('ids',['a']), ('elapsed',[10,20,42]), ('out',[])]:
