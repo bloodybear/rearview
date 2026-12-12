@@ -64,8 +64,10 @@ import Darwin
             for mode in [OCRMode.realtime, .refinement] { OCRSettings.defaultProfile(for: mode).save(mode: mode) }
             let fps = min(CapturePolicy.targetFPSRange.upperBound, max(CapturePolicy.targetFPSRange.lowerBound, option("--capture-fps", 12)))
             let overlay = args.contains("--overlay")
+            let hybrid = args.contains("--hybrid-only")
+            let progressive = hybrid || args.contains("--progressive")
             defaults.set(fps,forKey:CapturePolicy.targetFPSKey)
-            defaults.set(interval,forKey:"realtimeOCRIntervalMilliseconds");defaults.set(interval,forKey:"ocr.yomi.minimumIntervalMilliseconds")
+            defaults.set(interval,forKey:"realtimeOCRIntervalMilliseconds");defaults.set(hybrid ? option("--yomi-interval",250) : interval,forKey:"ocr.yomi.minimumIntervalMilliseconds")
             defaults.set(OCRExecutionStrategy.realtimeImmediately.rawValue,forKey:RefinementOCRPolicy.automaticStrategyKey)
             if document { defaults.set(false,forKey:MirrorFollowsSelectionSize.defaultsKey) }
             var serial=Int(Date().timeIntervalSince1970)*1000, rows:[[String:Any]]=[], runs:[[String:Any]]=[]
@@ -85,14 +87,15 @@ import Darwin
                 return start
             }
             func write() throws {
-                try JSONSerialization.data(withJSONObject:["rows":rows,"runs":runs,"nativeTranslation":native,
+                try JSONSerialization.data(withJSONObject:["rows":rows,"runs":runs,"nativeTranslation":native,"progressive":progressive,
                     "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":fps,"overlay":overlay,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
                     "profile":"\(FrameComparisonProfile.divisor):\(FrameComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
             }
             for provider in OCRProvider.allCases where !args.contains("--yomi-only") || provider == .yomi {
-                if args.contains("--vision-only") && provider != .vision { continue }
+                if (args.contains("--vision-only") || hybrid) && provider != .vision { continue }
+                let choice = hybrid ? OCRProviderChoice.hybrid : (provider == .vision ? .vision : .yomi)
                 for enabled in (args.contains("--only-enabled") ? [true] : [false,true]) {
-                    provider.save();defaults.set(enabled,forKey:OCRPartialPreference.key)
+                    choice.save();defaults.set(enabled,forKey:OCRPartialPreference.key)
                     _ = try await command(false)
                     try await Task.sleep(for:.milliseconds(250))
                     let broker: any SessionTranslationProvider
@@ -114,7 +117,7 @@ import Darwin
                         initialTranslationDirection:.japaneseToKorean,initialTextExtractionMode:.ocr)
                     coordinator=c
                     NSApplication.shared.setActivationPolicy(.regular)
-                    try await c.start(screen:screen,selection:appKitSelectionRect(for:window.frame,screenFrame:screen.frame,displayBounds:CGDisplayBounds(display)),initialDockingState:document ? .undocked : nil, initialDisplayMode:overlay ? .overlay : (document ? .mirror : nil), mirrorUpdateStyle:.atomic,
+                    try await c.start(screen:screen,selection:appKitSelectionRect(for:window.frame,screenFrame:screen.frame,displayBounds:CGDisplayBounds(display)),initialDockingState:document ? .undocked : nil, initialDisplayMode:overlay ? .overlay : (document ? .mirror : nil), mirrorUpdateStyle:progressive ? .progressive : .atomic,
                         captureTarget:.application(.init(processID:pid,bundleIdentifier:window.owningApplication?.bundleIdentifier ?? "fixture",name:"Comparison Fixture",anchorWindowID:window.windowID,anchorWindowFrame:window.frame)))
                     if document && !overlay {
                         c.setMirrorFollowsSelectionSize(false)
@@ -124,7 +127,7 @@ import Darwin
                     }
                     c.setRefreshMode(.automatic);c.setPaused(false)
                     let startDeadline=ContinuousClock.now + .seconds(15)
-                    while output.current==nil,ContinuousClock.now<startDeadline {try await Task.sleep(for:.milliseconds(20))}
+                    while output.current == nil || (progressive && !c.automaticOCRSettled), ContinuousClock.now < startDeadline {try await Task.sleep(for:.milliseconds(20))}
                     guard output.current != nil else {throw CocoaError(.coderValueNotFound)}
                     func cpu() -> Double {
                         var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
@@ -151,9 +154,9 @@ import Darwin
                         var drawnAt:Double?, frameID:UInt64?, submittedAt:Double?
                         while ContinuousClock.now<deadline {
                             if let frame=output.current,frame.frameID>before,
-                               frame.ocrDebugItems.contains(where:{target.intersects($0.normalizedRect) && ($0.rawText?.filter { !$0.isWhitespace }.contains(changed ? "変更":(document ? "設計":"設定")) == true)}) {
+                               frame.ocrDebugItems.contains(where:{(!progressive || $0.status == .success) && target.intersects($0.normalizedRect) && ($0.rawText?.filter { !$0.isWhitespace }.contains(changed ? "変更":(document ? "設計":"設定")) == true)}) {
                                 if submittedAt==nil {submittedAt=Double(DispatchTime.now().uptimeNanoseconds)/1e9}
-                                if let event=c.diagnosticEventsForMeasurement.first(where:{$0.name=="display.drawn" && $0.fields["processingFrameID"]==String(frame.frameID) && $0.fields["hasComposite"]=="true" && $0.fields["windowVisible"]=="true"}) {
+                                if let event=c.diagnosticEventsForMeasurement.first(where:{$0.name=="display.drawn" && ($0.fields["shownCaptureID"] ?? $0.fields["processingFrameID"])==String(frame.frameID) && $0.fields["hasComposite"]=="true" && $0.fields["windowVisible"]=="true"}) {
                                     drawnAt=event.uptime;frameID=frame.frameID;break
                                 }
                             }
@@ -161,7 +164,7 @@ import Darwin
                         }
                         if iteration>=0 {
                             let startSeconds = Double(started)/1e9
-                            var row: [String: Any] = ["provider":provider.rawValue,"enabled":enabled,"repeat":iteration,"changed":changed]
+                            var row: [String: Any] = ["provider":choice.rawValue,"enabled":enabled,"repeat":iteration,"changed":changed]
                             row["cpuTimeMS"] = (cpu()-inputCPUStart)*1000
                             row["serial"] = serial
                             row["inputStarted"] = Double(started)/1e9
@@ -210,7 +213,14 @@ import Darwin
                             guard event.uptime >= Double(burstStart)/1e9 else {continue}
                             let fields = event.fields, id = fields["processingFrameID"] ?? ""
                             if event.name == "ocr.request" {eligibleFrames.insert(id)}
-                            if event.name == "display.drawn", fields["hasComposite"] == "true", fields["windowVisible"] == "true", eligibleFrames.contains(id), seenDraws.insert(id).inserted {
+                            if progressive, event.name == "ocr.preview.drawn", let shown = fields["frameID"],
+                               (Int(fields["painted"] ?? "") ?? 0) > 0, seenDraws.insert(shown).inserted {
+                                var draw: [String: Any] = ["frameID":shown,"uptime":event.uptime,"painted":fields["painted"] ?? "0",
+                                    "carried":fields["carried"] ?? "0","moved":fields["moved"] ?? "0","confirmed":fields["confirmed"] ?? "false"]
+                                draw["targetChanged"] = targetStates[shown]
+                                burstDisplays.append(draw)
+                            }
+                            if !progressive, event.name == "display.drawn", fields["hasComposite"] == "true", fields["windowVisible"] == "true", eligibleFrames.contains(id), seenDraws.insert(id).inserted {
                                 var draw: [String: Any] = ["frameID":id,"uptime":event.uptime]
                                 draw["targetChanged"] = targetStates[id]
                                 burstDisplays.append(draw)
@@ -279,7 +289,7 @@ import Darwin
                         try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: root.appendingPathComponent("\(provider.rawValue)-\(enabled)-composite.png"))
                     }
                     let events=try JSONSerialization.jsonObject(with:JSONEncoder().encode(snapshot.events))
-                    runs.append(["provider":provider.rawValue,"enabled":enabled,"events":events,"idleCPUPercent":idlePercent,"burstInputCPUPercent":burstInputCPUPercent,"burstWindowCPUSeconds":burstWindowCPUSeconds,"burstWindowSeconds":burstWindowSeconds,"burstCPUPercent":burstCPUPercent,"burstDisplays":burstDisplays,"burstCommands":burstCommands,"burstSettled":burstSettled])
+                    runs.append(["provider":choice.rawValue,"enabled":enabled,"events":events,"idleCPUPercent":idlePercent,"burstInputCPUPercent":burstInputCPUPercent,"burstWindowCPUSeconds":burstWindowCPUSeconds,"burstWindowSeconds":burstWindowSeconds,"burstCPUPercent":burstCPUPercent,"burstDisplays":burstDisplays,"burstCommands":burstCommands,"burstSettled":burstSettled])
                     try write()
                     guard burstSettled else { throw CocoaError(.coderValueNotFound) }
                     await c.stop();c.disposeOutputWindows();coordinator=nil
