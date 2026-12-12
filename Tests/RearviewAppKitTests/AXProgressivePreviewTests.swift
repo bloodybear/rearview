@@ -105,14 +105,14 @@ final class AXProgressivePreviewTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
-    private func pixels(_ frame: MirrorFrame, opacity: CGFloat = 1) throws -> AXPreviewPixels {
+    private func pixels(_ frame: MirrorFrame, opacity: CGFloat = 1) throws -> FramePixels {
         let view = NativeTranslationMirrorView(frame: Page.bounds)
         view.showsCapturedImage = true
         view.setRenderingActive(true)
         view.backgroundOpacity = opacity
         view.frameSnapshot = frame
         let image = try XCTUnwrap(view.compositedImage()?.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        return try XCTUnwrap(AXPreviewPixels(image))
+        return try XCTUnwrap(FramePixels(image))
     }
 
     func testScrollMovesOnlyVerifiedRowsAndNativeSelectionAndMasks() async throws {
@@ -372,19 +372,19 @@ final class AXProgressivePreviewTests: XCTestCase {
     }
 
     func testUniformPatchCannotProveContentOnANewPage() throws {
-        let original = try XCTUnwrap(AXPreviewPixels(Page.image(hide: [1])))
-        let changed = try XCTUnwrap(AXPreviewPixels(Page.image(hide: [0, 1, 2, 3])))
+        let original = try XCTUnwrap(FramePixels(Page.image(hide: [1])))
+        let changed = try XCTUnwrap(FramePixels(Page.image(hide: [0, 1, 2, 3])))
         let tracker = AXPreviewTracking(original: original, areas: Page.boxes)
         XCTAssertTrue(tracker.placements(in: changed, allowScroll: true).isEmpty)
     }
 
     func testRepeatedRowsAndDisabledScrollDoNotGuessMovement() throws {
-        let repeated = try XCTUnwrap(AXPreviewPixels(Page.image(repeating: true)))
-        let moved = try XCTUnwrap(AXPreviewPixels(Page.image(dy: 14, repeating: true)))
+        let repeated = try XCTUnwrap(FramePixels(Page.image(repeating: true)))
+        let moved = try XCTUnwrap(FramePixels(Page.image(dy: 14, repeating: true)))
         let tracker = AXPreviewTracking(original: repeated, areas: Page.boxes)
         XCTAssertEqual(tracker.placements(in: moved, allowScroll: true), [.init(index: 0, dy: 0)])
-        let original = try XCTUnwrap(AXPreviewPixels(Page.image()))
-        let shifted = try XCTUnwrap(AXPreviewPixels(Page.image(dy: 14)))
+        let original = try XCTUnwrap(FramePixels(Page.image()))
+        let shifted = try XCTUnwrap(FramePixels(Page.image(dy: 14)))
         let full = AXPreviewTracking(original: original, areas: Page.boxes)
         XCTAssertEqual(full.placements(in: shifted, allowScroll: false), [.init(index: 0, dy: 0)])
         let single = AXPreviewTracking(original: original, areas: [Page.boxes[1]])

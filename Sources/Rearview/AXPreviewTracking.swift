@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// One drawable part of a translated line. All artwork uses bottom-left image
-/// pixels. Only AXPreviewPixels converts to top-down bitmap row indices.
+/// pixels. Only FramePixels converts to top-down bitmap row indices.
 struct AXPreviewLine: Sendable {
     let itemID: UUID
     let clip: CGRect
@@ -17,41 +17,8 @@ struct AXPreviewLine: Sendable {
     }
 }
 
-struct AXPreviewPixels: Sendable {
-    let width: Int
-    let height: Int
-    let data: Data
-    private static let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-
+extension FramePixels {
     static func canSample(_ box: CGRect) -> Bool { box.width >= 5 && box.height >= 4 }
-
-    init?(_ image: CGImage) {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0, w <= Int.max / h / 4 else { return nil }
-        width = w
-        height = h
-        // CaptureImageRenderer already owns a tightly packed sRGB BGRA buffer.
-        // A still image or a test capture may use a different format or stride.
-        if image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bytesPerRow == w * 4,
-           image.bitmapInfo.rawValue == Self.format, image.colorSpace?.name == CGColorSpace.sRGB,
-           let bytes = image.dataProvider?.data, CFDataGetLength(bytes) == w * h * 4 {
-            data = Data(referencing: bytes as NSData)
-            return
-        }
-        var pixels = Data(count: w * h * 4)
-        let ok = pixels.withUnsafeMutableBytes { bytes in
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8,
-                                          bytesPerRow: w * 4, space: space, bitmapInfo: Self.format) else { return false }
-            context.setBlendMode(.copy)
-            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
-        }
-        guard ok else { return nil }
-        data = pixels
-    }
-
-    func compatible(_ other: Self) -> Bool { width == other.width && height == other.height }
 
     private func rows(_ area: CGRect) -> CGRect {
         CGRect(x: area.minX, y: CGFloat(height) - area.maxY, width: area.width, height: area.height).integral
@@ -123,14 +90,14 @@ struct AXPreviewTracking: Sendable {
 
     private struct Sample: Sendable {
         let area: CGRect
-        let anchor: AXPreviewPixels.Anchor?
+        let anchor: FramePixels.Anchor?
         let unique: Bool
     }
 
     private let samples: [Sample]
-    let original: AXPreviewPixels
+    let original: FramePixels
 
-    init(original: AXPreviewPixels, areas: [CGRect]) {
+    init(original: FramePixels, areas: [CGRect]) {
         self.original = original
         samples = areas.map { area in
             let anchor = original.anchor(for: area)
@@ -139,7 +106,7 @@ struct AXPreviewTracking: Sendable {
         }
     }
 
-    func placements(in next: AXPreviewPixels, allowScroll: Bool) -> [Placement] {
+    func placements(in next: FramePixels, allowScroll: Bool) -> [Placement] {
         guard original.compatible(next) else { return [] }
         if original.data == next.data { return samples.indices.map { .init(index: $0, dy: 0) } }
         // A scrollbar may fade outside the translated area. If every painted

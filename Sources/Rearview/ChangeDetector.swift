@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 enum FrameChangeKind: Sendable, Equatable {
     case initial
@@ -26,6 +27,9 @@ struct FrameChange: Sendable {
     let changedRatio: Double
     let fingerprint: UInt64
     let motion: FrameMotionEstimate
+    /// Sub-cell damage in original, top-down pixels. Empty for broad motion.
+    var damage: [CGRect] = []
+    var reason: String = "grid"
 }
 
 func classifyFrameMotion(
@@ -94,72 +98,149 @@ func classifyFrameMotion(
     )
 }
 
-final class ChangeDetector: @unchecked Sendable {
+/// The single admission point for automatic content changes. Sampling luminance
+/// gives us motion cheaply. Resolve small changes inside the same grid before
+/// updating its reference, including changes missed by the luminance samples.
+final class ChangeDetector {
     private let columns = 32
     private let rows = 24
     private var previous: [UInt8]?
+    private var reference: CGImage?
+    private var referencePixels: FramePixels?
+    private var previousHash: UInt64 = 0
+    private var candidate: CGRect?
+    private(set) var candidateDeadline: UInt64?
+    private var blink: CGRect?
 
-    func reset() { previous = nil }
+    func reset() {
+        previous = nil
+        reference = nil
+        referencePixels = nil
+        clearCaret()
+        blink = nil
+    }
 
-    func analyze(_ image: CGImage, observation: (([UInt8], [UInt8]?) -> Void)? = nil) -> FrameChange {
+    private func clearCaret() {
+        candidate = nil
+        candidateDeadline = nil
+    }
+
+    func analyze(_ image: CGImage, scale: Double = 1,
+                 now: UInt64 = DispatchTime.now().uptimeNanoseconds,
+                 observation: (([UInt8], [UInt8]?) -> Void)? = nil) -> FrameChange {
+        // The capture path already owns packed BGRA. A byte-identical frame
+        // needs neither a color conversion nor a new motion estimate.
+        var raw: FramePixels?
+        if let original = reference, let previous, original.width == image.width, original.height == image.height {
+            if original !== image {
+                if referencePixels == nil { referencePixels = FramePixels(original) }
+                raw = FramePixels(image)
+            }
+            if original === image || (raw != nil && raw?.data == referencePixels?.data) {
+                let returned = candidate != nil
+                if let candidate { blink = candidate }
+                clearCaret()
+                observation?(previous, previous)
+                return FrameChange(regionOfInterest: nil, changedRatio: 0, fingerprint: previousHash,
+                                   motion: .init(kind: .unchanged, shift: .zero, residual: 0),
+                                   reason: returned ? "caret_return" : "identical")
+            }
+        }
         var pixels = [UInt8](repeating: 0, count: columns * rows)
         guard let context = CGContext(
             data: &pixels, width: columns, height: rows, bitsPerComponent: 8,
             bytesPerRow: columns, space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else {
+            reset()
             return FrameChange(
                 regionOfInterest: nil, changedRatio: 1, fingerprint: 0,
-                motion: FrameMotionEstimate(kind: .sceneChange, shift: .zero, residual: .infinity)
+                motion: FrameMotionEstimate(kind: .sceneChange, shift: .zero, residual: .infinity),
+                reason: "grid_unavailable"
             )
         }
         context.interpolationQuality = .low
         context.draw(image, in: CGRect(x: 0, y: 0, width: columns, height: rows))
-
         observation?(pixels, previous)
         var hash: UInt64 = 1469598103934665603
         for value in pixels { hash = (hash ^ UInt64(value)) &* 1099511628211 }
-        guard let previous, previous.count == pixels.count else {
-            self.previous = pixels
-            return FrameChange(
-                regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 1),
-                changedRatio: 1, fingerprint: hash,
-                motion: FrameMotionEstimate(kind: .initial, shift: .zero, residual: 0)
-            )
+
+        func unchanged(_ reason: String) -> FrameChange {
+            FrameChange(regionOfInterest: nil, changedRatio: 0, fingerprint: hash,
+                        motion: .init(kind: .unchanged, shift: .zero, residual: 0), reason: reason)
         }
-        self.previous = pixels
-        let motion = classifyFrameMotion(
-            previous: previous, current: pixels, columns: columns, rows: rows
-        )
-        var changed = 0
-        var minX = columns, minY = rows, maxX = -1, maxY = -1
-        for y in 0..<rows {
-            for x in 0..<columns {
-                let index = y * columns + x
-                guard abs(Int(pixels[index]) - Int(previous[index])) >= 18 else { continue }
-                changed += 1
-                minX = min(minX, x); minY = min(minY, y)
-                maxX = max(maxX, x); maxY = max(maxY, y)
+        func accept(_ raw: FramePixels? = nil) {
+            self.previous = pixels
+            previousHash = hash
+            reference = image
+            referencePixels = raw
+            clearCaret()
+            blink = nil
+        }
+        guard let previous, let original = reference, original.width == image.width,
+              original.height == image.height else {
+            let first = reference == nil
+            accept()
+            return FrameChange(regionOfInterest: CGRect(x: 0, y: 0, width: 1, height: 1),
+                               changedRatio: 1, fingerprint: hash,
+                               motion: .init(kind: first ? .initial : .sceneChange, shift: .zero, residual: 0),
+                               reason: first ? "initial" : "size")
+        }
+        var motion = classifyFrameMotion(previous: previous, current: pixels, columns: columns, rows: rows)
+        var cells = Set<Int>()
+        for i in pixels.indices where abs(Int(pixels[i]) - Int(previous[i])) >= 18 {
+            cells.insert(i)
+        }
+        var damage: [CGRect] = []
+        var reason = "grid"
+        if cells.count <= 16 && motion.kind != .scroll && motion.kind != .sceneChange {
+            if let before = referencePixels, let raw {
+                let delta = before.difference(to: raw)
+                if scale >= 1, let bar = delta.verticalBar, bar.width <= 2 * scale,
+                   (8 * scale...40 * scale).contains(bar.height) {
+                    if candidate != bar {
+                        candidate = bar
+                        candidateDeadline = now &+ 800_000_000
+                    }
+                    // Keep the accepted reference while the caret is visible.
+                    // A permanent bar (a real edit) must eventually be admitted.
+                    if let deadline = candidateDeadline, now < deadline {
+                        return unchanged(blink == bar ? "caret_blink" : "caret_candidate")
+                    }
+                    reason = "persistent_bar"
+                } else if cells.isEmpty {
+                    reason = "subcell"
+                }
+                damage = delta.boxes
+                let sx = Double(columns) / Double(image.width), sy = Double(rows) / Double(image.height)
+                for box in damage {
+                    let right = min(columns - 1, Int((box.maxX - 1) * sx))
+                    let bottom = min(rows - 1, Int((box.maxY - 1) * sy))
+                    for y in Int(box.minY * sy)...bottom {
+                        for x in Int(box.minX * sx)...right { cells.insert(y * columns + x) }
+                    }
+                }
+                if motion.kind == .unchanged {
+                    motion = .init(kind: .localOrScroll, shift: .zero, residual: motion.residual)
+                }
+            } else if cells.isEmpty {
+                clearCaret()
+                return unchanged("grid_only")
             }
         }
-        guard changed > 0 else {
-            return FrameChange(
-                regionOfInterest: nil, changedRatio: 0, fingerprint: hash, motion: motion
-            )
+        accept(raw)
+        var minX = columns, minY = rows, maxX = -1, maxY = -1
+        for i in cells {
+            minX = min(minX, i % columns); minY = min(minY, i / columns)
+            maxX = max(maxX, i % columns); maxY = max(maxY, i / columns)
         }
-        let padding = 1
-        let x0 = max(0, minX - padding), x1 = min(columns - 1, maxX + padding)
-        let y0 = max(0, minY - padding), y1 = min(rows - 1, maxY + padding)
-        let region = CGRect(
-            x: CGFloat(x0) / CGFloat(columns),
-            y: CGFloat(y0) / CGFloat(rows),
-            width: CGFloat(x1 - x0 + 1) / CGFloat(columns),
-            height: CGFloat(y1 - y0 + 1) / CGFloat(rows)
-        )
-        return FrameChange(
-            regionOfInterest: region,
-            changedRatio: Double(changed) / Double(columns * rows),
-            fingerprint: hash, motion: motion
-        )
+        let x0 = max(0, minX - 1), x1 = min(columns - 1, maxX + 1)
+        let y0 = max(0, minY - 1), y1 = min(rows - 1, maxY + 1)
+        let region = CGRect(x: CGFloat(x0) / CGFloat(columns),
+                            y: CGFloat(rows - y1 - 1) / CGFloat(rows),
+                            width: CGFloat(x1 - x0 + 1) / CGFloat(columns),
+                            height: CGFloat(y1 - y0 + 1) / CGFloat(rows))
+        return FrameChange(regionOfInterest: region, changedRatio: Double(cells.count) / Double(columns * rows),
+                           fingerprint: hash, motion: motion, damage: damage, reason: reason)
     }
 }

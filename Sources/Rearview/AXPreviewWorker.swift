@@ -24,7 +24,7 @@ enum AXPreviewResult: Sendable {
 actor AXPreviewWorker {
     private struct Sample {
         let image: CGImage
-        let pixels: AXPreviewPixels
+        let pixels: FramePixels
     }
 
     private var samples: [Sample] = []
@@ -50,14 +50,14 @@ actor AXPreviewWorker {
         return removed
     }
 
-    private func pixels(_ image: CGImage) -> AXPreviewPixels? {
+    private func pixels(_ image: CGImage) -> FramePixels? {
         if let match = samples.first(where: { $0.image === image }) { return match.pixels }
-        guard let pixels = AXPreviewPixels(image) else { return nil }
+        guard let pixels = FramePixels(image) else { return nil }
         samples.append(Sample(image: image, pixels: pixels))
         return pixels
     }
 
-    private func project(_ source: AXPreviewSource, into pixels: AXPreviewPixels,
+    private func project(_ source: AXPreviewSource, into pixels: FramePixels,
                          allowScroll: Bool) -> AXPreviewProjection? {
         guard let artwork = source.frame.axArtwork else { return nil }
         let tracker: AXPreviewTracking

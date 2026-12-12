@@ -89,8 +89,8 @@ enum HybridOCRLines {
     /// any translation budget, then verify again in the live presenter.
     static func projected(_ lines: [RecognizedLine], from source: CGImage, to target: CGImage,
                           scale: CGFloat, allowScroll: Bool) async -> [RecognizedLine] {
-        guard !lines.isEmpty, !Task.isCancelled, let a = AXPreviewPixels(source),
-              let b = AXPreviewPixels(target), a.compatible(b) else { return [] }
+        guard !lines.isEmpty, !Task.isCancelled, let a = FramePixels(source),
+              let b = FramePixels(target), a.compatible(b) else { return [] }
         let projection = OCRLineProjection(pixels: a, rects: lines.map(\.normalizedRect), scale: scale)
         let size = projection.size
         return projection.tracking.placements(in: b, allowScroll: allowScroll).map { placement in

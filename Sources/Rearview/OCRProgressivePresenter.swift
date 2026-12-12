@@ -8,7 +8,7 @@ struct OCRLineProjection: Sendable {
     let areas: [CGRect]
     let size: CGSize
 
-    init(pixels: AXPreviewPixels, rects: [CGRect], scale: CGFloat) {
+    init(pixels: FramePixels, rects: [CGRect], scale: CGFloat) {
         let size = CGSize(width: pixels.width, height: pixels.height)
         self.size = size
         let bounds = CGRect(origin: .zero, size: size)
@@ -70,7 +70,7 @@ struct OCRPreviewDamage: Sendable {
 actor OCRPreviewWorker {
     private struct Source {
         let frame: MirrorFrame
-        let pixels: AXPreviewPixels
+        let pixels: FramePixels
         let translated: [MirrorItem]
         var projection: OCRLineProjection?
         let final: Bool
@@ -79,7 +79,7 @@ actor OCRPreviewWorker {
     }
     private var history: [Source] = []
     private var lastCompleteDisplay: UInt64?
-    private var live: (id: UInt64, pixels: AXPreviewPixels)?
+    private var live: (id: UInt64, pixels: FramePixels)?
     private let scale: CGFloat
     init(scale: CGFloat) { self.scale = scale }
 
@@ -91,7 +91,7 @@ actor OCRPreviewWorker {
 
     /// The grid can miss a one-character edit. Identify a narrow run of
     /// changed rows without allocating a second full resolution difference map.
-    private static func isLocal(_ previous: AXPreviewPixels?, _ current: AXPreviewPixels) -> Bool {
+    private static func isLocal(_ previous: FramePixels?, _ current: FramePixels) -> Bool {
         guard let previous, previous.compatible(current) else { return false }
         let stride = current.width * 4
         return previous.data.withUnsafeBytes { (a: UnsafeRawBufferPointer) in
@@ -120,7 +120,7 @@ actor OCRPreviewWorker {
 
     func compose(_ capture: AXPreviewCapture, update: OCRPreviewUpdate?, allowScroll: Bool,
                  provider: OCRProvider, force: Bool = false) -> OCRPreviewResult? {
-        let pixels = live?.id == capture.id ? live?.pixels : AXPreviewPixels(capture.image)
+        let pixels = live?.id == capture.id ? live?.pixels : FramePixels(capture.image)
         guard let pixels, !Task.isCancelled else { return nil }
         let changed = live?.pixels.data != pixels.data
         let localEdit = changed && Self.isLocal(live?.pixels, pixels)
@@ -129,7 +129,7 @@ actor OCRPreviewWorker {
         if let update {
             let frame = update.frame
             let original = frame.frameID == capture.id ? pixels :
-                history.first(where: { $0.frame.frameID == frame.frameID })?.pixels ?? AXPreviewPixels(frame.image)
+                history.first(where: { $0.frame.frameID == frame.frameID })?.pixels ?? FramePixels(frame.image)
             if let original, original.compatible(pixels) {
                 let source = Source(frame: frame, pixels: original, translated: frame.translatedItems.filter(\.isTranslated),
                                     final: update.final, complete: update.complete, provisional: update.provisional)

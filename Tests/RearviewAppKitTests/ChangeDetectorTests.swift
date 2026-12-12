@@ -38,4 +38,36 @@ final class ChangeDetectorTests: XCTestCase {
         XCTAssertEqual(detector.analyze(edited).changedRatio, 0)
         XCTAssertEqual(detector.analyze(original).motion.kind, .localOrScroll)
     }
+
+    func testCandidateHasFixedDeadlineAndARealBarIsEventuallyAdmitted() {
+        let detector = ChangeDetector()
+        let clear = Self.image()
+        let bar = Self.image(CGRect(x: 90, y: 150, width: 2, height: 47))
+        _ = detector.analyze(clear, scale: 2, now: 0)
+        XCTAssertEqual(detector.analyze(bar, scale: 2, now: 1).changedRatio, 0)
+        XCTAssertEqual(detector.analyze(bar, scale: 2, now: 750_000_001).changedRatio, 0)
+        XCTAssertEqual(detector.candidateDeadline, 800_000_001)
+        let accepted = detector.analyze(bar, scale: 2, now: 800_000_001)
+        XCTAssertEqual(accepted.motion.kind, .localOrScroll)
+        XCTAssertEqual(accepted.damage, [CGRect(x: 90, y: 103, width: 2, height: 47)])
+        XCTAssertNil(detector.candidateDeadline)
+        XCTAssertEqual(detector.analyze(bar, scale: 2, now: 900_000_001).changedRatio, 0)
+    }
+
+    func testBlinkReturnDoesNotDeferOtherEditsOrSurviveReset() {
+        let detector = ChangeDetector()
+        let rect = CGRect(x: 92, y: 160, width: 2, height: 33)
+        let bar = Self.image(rect)
+        let empty = Self.image()
+        _ = detector.analyze(empty, scale: 2, now: 0)
+        for i in 1...8 {
+            let input = i.isMultiple(of: 2) ? empty : bar
+            XCTAssertEqual(detector.analyze(input, scale: 2, now: UInt64(i)*500_000_000).changedRatio, 0)
+        }
+        XCTAssertNil(detector.candidateDeadline)
+        let edit = Self.image(rect, edit: CGRect(x: 60, y: 5, width: 1, height: 1))
+        XCTAssertGreaterThan(detector.analyze(edit, scale: 2, now: 4_500_000_000).changedRatio, 0)
+        detector.reset()
+        XCTAssertEqual(detector.analyze(bar, scale: 2).motion.kind, .initial)
+    }
 }

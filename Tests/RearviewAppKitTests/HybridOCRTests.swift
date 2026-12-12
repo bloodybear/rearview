@@ -165,7 +165,7 @@ import XCTest
             view.backgroundOpacity = opacity
             view.frameSnapshot = frame
             let bitmap = try XCTUnwrap(view.compositedImage()?.cgImage(forProposedRect: nil, context: nil, hints: nil))
-            return try XCTUnwrap(AXPreviewPixels(bitmap)).data
+            return try XCTUnwrap(FramePixels(bitmap)).data
         }
         let layered = try pixels(normal, opacity: 1)
         let fragments = lines.map { view.renderedFragmentsForTesting($0.id).map(\.rect) }

@@ -184,7 +184,7 @@ import Foundation
         // Publishing it as a new source both flashes that sliver and triggers
         // another AX request when the first non-identical capture drops it.
         if lastCount > 0, excluded.isEmpty, !incoming.replacesAll, incoming.hasPaint,
-           frame.axArtwork?.clipRects.contains(where: AXPreviewPixels.canSample) != true,
+           frame.axArtwork?.clipRects.contains(where: FramePixels.canSample) != true,
            !frame.imageOCRLayers.contains(where: \.hasTranslationPaint) { return false }
         if let latest {
             guard latest.task < task || (latest.task == task && !latest.final) else { return false }
