@@ -41,9 +41,10 @@ function metrics(){
  table('속도와 자원 사용량',['모델','회차','중앙값 ms','P95 ms','전체 ms','원문 자/초','CPU %','최대 RSS MB','미완료'],rows)
  el(box,'p','배치당 요청 '+d.size+'개, 모델 준비 후 캐시 없이 측정했습니다. CPU와 메모리는 호출 프로세스 기준이며 Apple의 별도 번역 서비스는 포함하지 않습니다. 빈 결과와 오류는 완료 지연에서 제외하지만 전체 시간에는 포함합니다.','sub')
  if(d.audit){
-   const counts=d.names.map(k=>{const v=d.audit.totals[k];return [k,v.n,...grades.map((_,i)=>v[i]||0),...['better','tie','worse'].map(t=>k==='Apple'?'—':v[t]||0)]})
+   const counts=d.names.map(k=>{const v=d.audit.totals[k]||{};return [k,v.n||0,...grades.map((_,i)=>v[i]||0),...['better','tie','worse'].map(t=>k==='Apple'||!d.names.includes('Apple')?'—':v[t]||0)]})
    table('별도 블라인드 검토 · '+d.audit.rows+'문항',['모델','표본',...grades,'Apple보다 우수','동등','열세'],counts)
    el(box,'p',d.review.note,'sub')
+   if(d.audit.incomplete)el(box,'p','일부 후보만 채점한 '+d.audit.incomplete+'문항은 집계에서 제외했습니다.','sub')
    const f=d.audit.flags
    el(box,'p','규칙 경고와 중대 이상 판정 비교 · 적중 '+(f.truePositive||0)+' · 누락 '+(f.falseNegative||0)+' · 과잉 경고 '+(f.falsePositive||0)+' · 양쪽 모두 해당 없음 '+(f.trueNegative||0)+'. 규칙은 검토 위치를 찾는 데만 사용합니다.','sub')
  }
@@ -68,10 +69,11 @@ function show(){
    const cards=el(s,'div',null,'cols')
    e.alternatives.forEach((a,i)=>{
     const c=el(cards,'article',null,'card'), label=String.fromCharCode(65+i)
-    el(c,'b',label+(revealed?'　'+a.model+' · '+a.ms.toFixed(1)+'ms':''))
+    el(c,'b',label+(revealed?'　'+a.model+' · '+(a.complete?a.ms.toFixed(1)+'ms':'미완료'):''))
     el(c,'p',a.raw.map(x=>x||'〔빈 결과〕').join('  |  '))
     if(revealed&&a.flags.length)el(c,'div',a.flags.join(' · '),'warn')
-    if(revealed&&d.review?.ratings[e.id])el(c,'small','별도 판정　'+grades[d.review.ratings[e.id][i]])
+    const score=d.review?.ratings[e.id]?.[i]
+    if(revealed&&Number.isInteger(score))el(c,'small','별도 판정　'+grades[score])
     const sel=el(c,'select');sel.setAttribute('aria-label',e.id+' '+label+' 판정');option(sel,'','내 평가 선택');grades.forEach((g,j)=>option(sel,j,g))
     sel.value=ratings[e.id]?.[i]??''
     sel.onchange=()=>{ratings[e.id]??=Array(d.names.length).fill(null);ratings[e.id][i]=sel.value===''?null:+sel.value;status()}

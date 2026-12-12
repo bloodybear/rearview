@@ -46,15 +46,19 @@ def audit(data, review):
     totals = defaultdict(Counter)
     confusion = Counter()
     used = set()
+    incomplete = 0
     for e in data['entries']:
         if e['id'] not in review['ratings']:
             continue
         used.add(e['id'])
         ratings = review['ratings'][e['id']]
-        require(len(ratings) == len(e['alternatives']), 'missing score')
+        require(isinstance(ratings,list) and len(ratings) == len(e['alternatives']), 'missing score')
+        require(all(v is None or type(v) is int and v in range(5) for v in ratings), 'grade must be 0..4')
+        if None in ratings:
+            incomplete += 1
+            continue
         scores = {}
         for x,grade in zip(e['alternatives'], ratings):
-            require(isinstance(grade,int) and grade in range(5), 'grade must be 0..4')
             engine = x['model']
             scores[engine] = grade
             totals[engine]['n'] += 1
@@ -68,7 +72,7 @@ def audit(data, review):
                 if model != 'Apple':
                     totals[model]['tie' if grade == scores['Apple'] else 'better' if grade < scores['Apple'] else 'worse'] += 1
     require(used == set(review['ratings']), 'unrecognized review ids')
-    return dict(totals=totals, flags=confusion, rows=len(used))
+    return dict(totals=totals, flags=confusion, rows=len(used)-incomplete, incomplete=incomplete)
 
 
 def blinded(data, count):

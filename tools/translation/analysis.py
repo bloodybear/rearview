@@ -45,6 +45,23 @@ def flags(source, result, error=None):
         findings.append('가나 잔류')
     if not re.search('[가-힣]', b):
         findings.append('한글 없음')
+    if any(b.count(symbol) > a.count(symbol) for symbol in ('<unk>', '[UNK]', '\uFFFD')):
+        findings.append('알 수 없는 토큰')
+    if (len(re.findall('[\U0001F300-\U0001FAFF]', a)) >= 2 and
+            not re.search('[\U0001F300-\U0001FAFF]', b)):
+        findings.append('그림 기호 누락')
+    for pattern, warning in [(r'https?://[^\s<>()\[\]{}]+', 'URL 차이'),
+                             (r'[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+', '식별자 차이')]:
+        if Counter(re.findall(pattern,a)) != Counter(re.findall(pattern,b)):
+            findings.append(warning)
+    # Only flag a currency that is explicit in the source. Avoid treating a
+    # Korean word ending in 원 (e.g. 직원) as a monetary expression.
+    for source, target in [(r'(?:[0-9一二三四五六七八九十百千万億]\s*円|¥|\bJPY\b)', r'엔|¥|JPY'),
+                           (r'(?:[0-9]\s*ウォン|₩|\bKRW\b)', r'원|₩|KRW'),
+                           (r'(?:[0-9]\s*ドル|\$|\bUSD\b)', r'달러|\$|USD')]:
+        if re.search(source,a) and not re.search(target,b):
+            findings.append('통화 확인')
+            break
     def numbers(text):
         return Counter(re.findall(r'\d+(?:\.\d+)?', re.sub(r'(?<=\d),(?=\d{3}(?:\D|$))', '', text)))
     if numbers(a) != numbers(b):

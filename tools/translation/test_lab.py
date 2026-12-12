@@ -96,6 +96,10 @@ class TranslationLabTest(unittest.TestCase):
         self.assertEqual(result['rows'],1)
         self.assertEqual(result['flags']['falseNegative'],1)
         self.assertEqual(sum(x['majorOrWorse'] for x in result['totals'].values()),1)
+        review['ratings']['b'] = [1,None]
+        incomplete = audit(data,review)
+        self.assertEqual((incomplete['rows'],incomplete['incomplete']),(1,1))
+        self.assertEqual(incomplete['flags'],result['flags'])
         review['token'] = 'from a different comparison'
         with self.assertRaises(ValueError):
             audit(data, review)
@@ -115,6 +119,12 @@ class TranslationLabTest(unittest.TestCase):
             pages(self.file, self.corpus)
 
     def test_triage(self):
+        self.assertIn('알 수 없는 토큰', flags('ファイル','<unk> 파일'))
+        self.assertIn('URL 차이', flags('[詳細](https://example.net)','[상세]'))
+        self.assertIn('식별자 차이', flags('設定 load_data','설정 Load_data'))
+        self.assertIn('통화 확인', flags('百円','백원'))
+        self.assertNotIn('통화 확인', flags('１００円','100엔'))
+        self.assertIn('그림 기호 누락', flags('📁ファイル 📂開く','파일 열기'))
         self.assertIn('부정 확인', flags('保存しないでください','저장하세요'))
         self.assertIn('숫자 차이', flags('３０日', '3일'))
         self.assertNotIn('숫자 차이', flags('1,024円', '1024엔'))
