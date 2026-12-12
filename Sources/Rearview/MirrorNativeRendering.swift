@@ -91,6 +91,11 @@ private final class NativeMirrorRenderer {
     }
 
     private var fontCorrectionPercent = 100
+    private var corrections: [OCRProvider: Int] = [:]
+
+    private func correction(for item: MirrorItem) -> Int {
+        item.ocrProvider.flatMap { corrections[$0] } ?? fontCorrectionPercent
+    }
     private var layoutCache: [LayoutKey: NativeMirrorTextLayout] = [:]
     private var artwork: NativeMirrorArtwork?
     private var artworkFingerprint: Int?
@@ -127,6 +132,10 @@ private final class NativeMirrorRenderer {
 
     func render(frame: MirrorFrame, backgroundOpacity: CGFloat, correctionOverride: Int? = nil) {
         fontCorrectionPercent = correctionOverride ?? OCRFontCorrection.percent(frame.ocrProvider)
+        corrections.removeAll(keepingCapacity: true)
+        for provider in frame.translatedItems.compactMap(\.ocrProvider) where corrections[provider] == nil {
+            corrections[provider] = correctionOverride ?? OCRFontCorrection.percent(provider)
+        }
         let fingerprint = fingerprint(for: frame)
         lastArtworkWasRebuilt = false
         lastCompositeWasRebuilt = false
@@ -148,7 +157,7 @@ private final class NativeMirrorRenderer {
                             "id": item.id.uuidString,
                             "rect": PresentationTrace.rect(sourceRect),
                             "referenceFont": referenceFontSize(
-                                for: mirrorMaximumTextHeight(for: sourceRect.height * CGFloat(fontCorrectionPercent) / 100)
+                                for: mirrorMaximumTextHeight(for: sourceRect.height * CGFloat(correction(for: item)) / 100)
                             ),
                             "finalFont": layout.fontSize,
                             "lineCount": layout.lineCount,
@@ -193,6 +202,7 @@ private final class NativeMirrorRenderer {
             hasher.combine(item.id)
             hasher.combine(item.translatedText)
             hasher.combine(item.isTranslated)
+            hasher.combine(correction(for: item))
             hasher.combine(item.normalizedRect.minX)
             hasher.combine(item.normalizedRect.minY)
             hasher.combine(item.normalizedRect.width)
@@ -303,7 +313,7 @@ private final class NativeMirrorRenderer {
             guard item.isTranslated else { continue }
             let sourceRect = sourceRects[index]
             let oneLineRect = mirrorCorrectedTextRect(sourceRect: sourceRect, sourceIndex: index,
-                otherRects: sourceRects, inside: pixelRect, percent: fontCorrectionPercent)
+                otherRects: sourceRects, inside: pixelRect, percent: correction(for: item))
             let expansion = SingleLineExpansionContext(
                 bounds: pixelRect,
                 otherRects: sourceRects,
@@ -371,7 +381,7 @@ private final class NativeMirrorRenderer {
             sourceRect: NativeMirrorRectKey(sourceRect),
             oneLineRect: NativeMirrorRectKey(oneLineRect),
             expansion: SingleLineExpansionKey(expansion),
-            fontCorrectionPercent: fontCorrectionPercent
+            fontCorrectionPercent: correction(for: item)
         )
         if let cached = layoutCache[key] {
             layoutCacheHits += 1
@@ -380,7 +390,7 @@ private final class NativeMirrorRenderer {
         layoutCacheMisses += 1
 
         let referenceFontSize = referenceFontSize(
-            for: mirrorMaximumTextHeight(for: sourceRect.height * CGFloat(fontCorrectionPercent) / 100)
+            for: mirrorMaximumTextHeight(for: sourceRect.height * CGFloat(correction(for: item)) / 100)
         )
         let requiredWidth = measuredTextSize(
             item.translatedText,
@@ -1209,6 +1219,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             )
             if window?.isVisible == true, window?.inLiveResize != true {
                 snapshot.axPreview?.onDraw?()
+                snapshot.onOCRDraw?(renderer.renderedTextRects.count)
             }
         }
         snapshot.diagnosticContext?.recorder?.mark("display.drawn", id: snapshot.diagnosticContext?.id, [

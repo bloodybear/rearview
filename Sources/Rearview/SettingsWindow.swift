@@ -204,6 +204,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let imageSaveFilenameField = NSTextField()
     private var visionOnlySections: [NSView] = []
     private var visionOnlyRows: [NSView] = []
+    private var strategyRows: [NSView] = []
     private var engineInfo: NSTextField?
     private var advancedOCRBody: NSView?
     private var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
@@ -405,7 +406,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             ocrCorrectionSwitches[mode]?.state = settings.usesLanguageCorrection ? .on : .off
             ocrAutoLanguageSwitches[mode]?.state = settings.automaticallyDetectsLanguage ? .on : .off
         }
-        ocrProviderPopup.selectItem(at: OCRProvider.allCases.firstIndex(of: .load()) ?? 0)
+        ocrProviderPopup.selectItem(at: OCRProviderChoice.allCases.firstIndex(of: .load()) ?? 0)
         updateOCRProviderControls()
         recognitionLanguagesPopup.selectItem(withTitle: OCRRecognitionLanguageChoice.load().title)
 #if LST_EXCLUDE_DEBUG_FEATURES
@@ -596,7 +597,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             makePreferenceRow(title: L10n.text("부분 AX 최소 간격"), description: L10n.text("부분 AX 갱신의 최소 시작 간격입니다. 0ms: 추가 대기 없음. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialAXIntervalField, stepper: partialAXIntervalStepper, unit: "ms")),
         ])
         ocrProviderPopup.removeAllItems()
-        ocrProviderPopup.addItems(withTitles: OCRProvider.allCases.map(\.title))
+        ocrProviderPopup.addItems(withTitles: OCRProviderChoice.allCases.map(\.title))
         ocrProviderPopup.target = self
         ocrProviderPopup.action = #selector(ocrProviderChanged(_:))
         let automaticRow = makePreferenceRow(title: L10n.text("자동 모드"), description: L10n.text("자동 갱신에서 사용할 OCR 실행 흐름을 선택합니다."), control: automaticStrategyPopup)
@@ -631,7 +632,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             languageRow,
             makePreferenceRow(title: L10n.text("저신뢰도 라인 필터"), description: L10n.text("일본어가 포함되지 않은 OCR 라인을 버릴 최소 confidence입니다. 0.00–1.00 범위이며 일본어 라인은 보호됩니다."), control: makeDecimalControl(field: ocrFilterConfidenceField, stepper: ocrFilterConfidenceStepper)),
         ])
-        visionOnlyRows = [automaticRow, manualRow, languageRow]
+        visionOnlyRows = [languageRow]
+        strategyRows = [automaticRow, manualRow]
         let body = NSStackView(views: [refinementConditionSection, makeSection(title: L10n.text("고급 OCR"), rows: makeAdvancedOCRRows())])
         body.orientation = .vertical
         body.alignment = .leading
@@ -1162,7 +1164,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func updateOCRProviderControls() {
         fontCorrectionField.integerValue = OCRFontCorrection.percent(OCRProvider.load())
         fontCorrectionStepper.integerValue = fontCorrectionField.integerValue
-        let vision = OCRProvider.load() == .vision
+        let choice = OCRProviderChoice.load()
+        let vision = choice.provider == .vision
+        let hasStrategies = choice == .vision
+        strategyRows.forEach { $0.isHidden = !hasStrategies }
         partialIntervalRow?.isHidden = false
         partialIntervalField.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
         partialIntervalStepper.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
@@ -1171,14 +1176,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         partialIntervalStepper.isEnabled = OCRPartialPreference.enabled()
         ocrIntervalTitleLabel?.stringValue = L10n.text("전체 OCR 최소 간격")
         ocrIntervalDescriptionLabel?.stringValue = L10n.text("전체 OCR의 최소 시작 간격입니다. 정기 실행 주기가 아닙니다. 부분 갱신을 끄면 모든 자동 OCR에 적용합니다. 범위는 100–2000ms입니다.")
-        visionOnlySections.forEach { $0.isHidden = !vision }
+        visionOnlySections.forEach { $0.isHidden = !hasStrategies }
         visionOnlyRows.forEach { $0.isHidden = !vision }
         for item in conditionalSeparators {
             item.separator.isHidden = item.row.isHidden || !item.preceding.contains { !$0.isHidden }
         }
-        engineInfo?.stringValue = vision ? L10n.text("전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.") : L10n.text("전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.")
+        switch choice {
+        case .hybrid: engineInfo?.stringValue = L10n.text("자동 OCR은 Yomi로 먼저 표시하고 화면이 멈추면 Vision으로 확인합니다. 수동 OCR과 아래 설정은 Vision을 사용합니다. Yomi 설정은 Yomi를 선택해 조절하세요.")
+        case .vision: engineInfo?.stringValue = L10n.text("전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.")
+        case .yomi: engineInfo?.stringValue = L10n.text("전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.")
+        }
         recognitionLanguagesPopup.isEnabled = vision
-        [automaticStrategyPopup, manualStrategyPopup, refinementAlwaysRunSwitch, refinementConfidenceField, refinementDelayField, refinementDelayStepper].forEach { $0.isEnabled = vision }
+        [automaticStrategyPopup, manualStrategyPopup, refinementAlwaysRunSwitch, refinementConfidenceField, refinementDelayField, refinementDelayStepper].forEach { $0.isEnabled = hasStrategies }
         for mode in [OCRMode.realtime, .refinement] {
             ocrHeightFields[mode]?.isEnabled = vision
             ocrScaleFields[mode]?.isEnabled = vision
@@ -1189,10 +1198,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func ocrProviderChanged(_ sender: Any?) {
         let index = ocrProviderPopup.indexOfSelectedItem
-        guard OCRProvider.allCases.indices.contains(index) else { return }
-        let provider = OCRProvider.allCases[index]
+        guard OCRProviderChoice.allCases.indices.contains(index) else { return }
+        let choice = OCRProviderChoice.allCases[index]
         window?.makeFirstResponder(nil)
-        provider.save()
+        choice.save()
+        let provider = choice.provider
         updateCapturePolicyControls(CapturePolicy.load())
         ocrFilterConfidenceField.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
         ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)

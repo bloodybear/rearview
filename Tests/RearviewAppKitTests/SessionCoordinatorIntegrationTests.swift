@@ -113,6 +113,7 @@ private final class TestTargetResolver: SessionTargetResolver {
 }
 
 private final class TestOCRProvider: SessionOCRProvider, @unchecked Sendable {
+    var byContext: (@Sendable (OCRProvider, CGRect?) async throws -> OCRService.RecognitionBatch)?
     var batchForROI: (@Sendable (CGRect?) throws -> OCRService.RecognitionBatch)?
     var regions: [CGRect?] { contextLock.withLock { recordedRegions } }
     private var recordedRegions: [CGRect?] = []
@@ -126,6 +127,7 @@ private final class TestOCRProvider: SessionOCRProvider, @unchecked Sendable {
         includeRejectedAlternatives: Bool, settings: OCRSettings?, direction: TranslationDirection,
         includesEnglish: Bool, context: OCRRequestContext) async throws -> OCRService.RecognitionBatch {
         contextLock.withLock { recordedContexts.append(context); recordedRegions.append(regionOfInterest) }
+        if let byContext { return try await byContext(context.provider, regionOfInterest) }
         return try await recognize(image: image, mode: mode, regionOfInterest: regionOfInterest,
             includeRejectedAlternatives: includeRejectedAlternatives, settings: settings, direction: direction)
     }
@@ -1926,6 +1928,132 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         coordinator.setPaused(false)
         try await waitFor { output.frames.last?.translatedItems.contains(where: { $0.translatedText == "영어 번역" }) == true }
         XCTAssertTrue(broker.options.allSatisfy { $0.sourceLanguage == .english })
+    }
+
+    private func withHybridCoordinator(
+        ocr: TestOCRProvider, translator: TestTranslationProvider, style: MirrorUpdateStyle = .atomic,
+        partial: Bool = true, run: (SessionCoordinator, TestCaptureProvider, TestOutputSink) async throws -> Void
+    ) async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key, OCRScrollPreference.key,
+                    OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi),
+                    OCRProviderSettings.visionPartialIntervalKey, RefreshMode.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        OCRProviderChoice.hybrid.save()
+        defaults.set(partial, forKey: OCRPartialPreference.key)
+        defaults.set(true, forKey: OCRScrollPreference.key)
+        defaults.set(100, forKey: OCRProviderSettings.intervalKey(for: .vision))
+        defaults.set(250, forKey: OCRProviderSettings.intervalKey(for: .yomi))
+        defaults.set(0, forKey: OCRProviderSettings.visionPartialIntervalKey)
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let coordinator = SessionCoordinator(broker: translator, capture: capture, targetResolver: TestTargetResolver(),
+            ocr: ocr, outputSink: output, createsOutputWindow: false, initialTranslationDirection: .japaneseToKorean,
+            initialIncludesEnglish: false, initialTextExtractionMode: .ocr)
+        coordinatorsUnderTest.append(coordinator)
+        try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: style, captureTarget: .allContent)
+        coordinator.setRefreshMode(.automatic)
+        coordinator.setPaused(false)
+        try await run(coordinator, capture, output)
+        await coordinator.stop()
+    }
+
+    func testHybridYomiPreviewThenVisionKeepsValidRowsAndSkipsYomiForSmallEdit() async throws {
+        let gate = TestGate()
+        let vision = makeBatch(lines: OCRPreviewFixture.lines())
+        let yomi = makeBatch(lines: OCRPreviewFixture.lines())
+        let ocr = TestOCRProvider(batch: vision)
+        ocr.byContext = { provider, _ in
+            if provider == .vision { await gate.wait(); return vision }
+            return yomi
+        }
+        let translator = TestTranslationProvider(translations: ["日本語0": "머리", "日本語1": "첫줄", "日本語2": "끝줄"])
+        try await withHybridCoordinator(ocr: ocr, translator: translator) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { output.frames.last?.translatedItems.count == 3 }
+            XCTAssertTrue(output.frames.last!.translatedItems.allSatisfy { $0.ocrProvider == .yomi })
+            XCTAssertFalse(coordinator.automaticOCRSettled)
+            await gate.release()
+            try await waitFor { coordinator.automaticOCRSettled }
+            XCTAssertEqual(output.frames.last?.translatedItems.map(\.id), vision.lines.map(\.id))
+            XCTAssertFalse(output.frames.drop(while: { $0.translatedItems.isEmpty }).contains(where: { $0.translatedItems.isEmpty }))
+            let before = output.frames.count
+            capture.emit(OCRPreviewFixture.capture(2, edited: 2).image, frameID: 2)
+            try await waitFor { output.frames.count > before && coordinator.automaticOCRSettled }
+            XCTAssertEqual(output.frames[before].translatedItems.map(\.id), Array(vision.lines.prefix(2).map(\.id)))
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .yomi }.count, 1)
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .vision }.count, 2)
+            XCTAssertEqual(OCRProviderChoice.load(), .hybrid)
+        }
+    }
+
+    func testHybridLateYomiCannotOverwriteVisionOrSurviveProviderSwitch() async throws {
+        let gate = TestGate()
+        let vision = makeBatch(lines: OCRPreviewFixture.lines())
+        let yomi = makeBatch(lines: OCRPreviewFixture.lines())
+        let ocr = TestOCRProvider(batch: vision)
+        ocr.byContext = { provider, _ in
+            if provider == .yomi { await gate.wait(); return yomi }
+            return vision
+        }
+        let translator = TestTranslationProvider(translations: ["日本語0": "머리", "日本語1": "첫줄", "日本語2": "끝줄"])
+        try await withHybridCoordinator(ocr: ocr, translator: translator, style: .progressive) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { output.frames.last?.translatedItems.map(\.id) == vision.lines.map(\.id) }
+            XCTAssertTrue(ocr.contexts.contains { $0.provider == .yomi })
+            OCRProvider.vision.save()
+            coordinator.ocrProviderChanged()
+            await gate.release()
+            try await waitFor { coordinator.automaticOCRSettled }
+            XCTAssertFalse(output.frames.contains { $0.translatedItems.contains { $0.ocrProvider == .yomi } })
+            XCTAssertEqual(output.frames.last?.translatedItems.map(\.id), vision.lines.map(\.id))
+        }
+    }
+
+    func testHybridScrollProjectsBeforeIdleAndIdenticalInputsDoNotDelayVision() async throws {
+        let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
+        let translator = TestTranslationProvider(translations: [:])
+        try await withHybridCoordinator(ocr: ocr, translator: translator) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { output.frames.last?.translatedItems.count == 3 && coordinator.automaticOCRSettled }
+            let start = ContinuousClock.now
+            let shifted = OCRPreviewFixture.capture(2, shift: -36)
+            capture.emit(shifted.image, frameID: 2)
+            try await waitFor { output.frames.last?.frameID == 2 }
+            XCTAssertEqual(output.frames.last?.translatedItems.count, 3)
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .vision }.count, 1)
+            for i in 3...9 {
+                try await Task.sleep(for: .milliseconds(70))
+                capture.emit(shifted.image, frameID: UInt64(i))
+            }
+            try await waitFor { coordinator.automaticOCRSettled }
+            XCTAssertLessThan(start.duration(to: .now), .milliseconds(750))
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .vision }.count, 2)
+            XCTAssertLessThanOrEqual(ocr.contexts.filter { $0.provider == .yomi }.count, 1)
+        }
+    }
+
+    func testHybridManualRefreshOnlyUsesVisionAndYomiFailureIsNonFatal() async throws {
+        let vision = makeBatch(lines: OCRPreviewFixture.lines())
+        let ocr = TestOCRProvider(batch: vision)
+        ocr.byContext = { provider, _ in
+            if provider == .yomi { throw TestSessionError.translation }
+            return vision
+        }
+        try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:]),
+                                        partial: false) { coordinator, capture, output in
+            capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
+            try await waitFor { output.frames.last?.translatedItems.count == 3 && coordinator.automaticOCRSettled }
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .yomi }.count, 1)
+            coordinator.setRefreshMode(.manual)
+            capture.emit(OCRPreviewFixture.capture(2, edited: 1).image, frameID: 2)
+            try await Task.sleep(for: .milliseconds(50))
+            coordinator.translateImmediately()
+            try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .vision }.count, 2)
+            XCTAssertEqual(ocr.contexts.filter { $0.provider == .yomi }.count, 1)
+        }
     }
 
     func testOCRProgressiveMovesWhileTranslationIsBlockedAndCannotRepaintAfterPause() async throws {

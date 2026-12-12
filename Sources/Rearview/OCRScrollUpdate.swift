@@ -100,6 +100,7 @@ extension OCRScrollPlan {
                     line.selectionGeometrySource?.mapped(to: CGRect(x: 0, y: -dy,
                         width: size.width, height: size.height), frameSize: size))
             result.translationSource = line.translationSource
+            result.ocrProvider = line.ocrProvider
             return result
         }
         let debug = snapshot.batch.debugItems.compactMap { item -> OCRDebugItem? in

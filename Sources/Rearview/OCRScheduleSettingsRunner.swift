@@ -41,7 +41,7 @@ import AppKit
                 try require(field.sendAction(action,to:field.target),"Field action did not dispatch")
             }
             func select(_ provider:OCRProvider) throws {
-                guard let popup=views(rootView()).compactMap({$0 as? NSPopUpButton}).first(where:{$0.itemTitles == ["Vision","Yomi"]}) else {throw Failure(message:"Engine popup missing")}
+                guard let popup=views(rootView()).compactMap({$0 as? NSPopUpButton}).first(where:{$0.itemTitles == OCRProviderChoice.allCases.map(\.title)}) else {throw Failure(message:"Engine popup missing")}
                 popup.selectItem(at:provider == .vision ? 0:1)
                 try require(popup.sendAction(popup.action!,to:popup.target),"Engine action did not dispatch")
             }

@@ -1582,11 +1582,28 @@ enum OCRRecognitionLevel: String, CaseIterable, Sendable {
     case fast
 }
 
+/// A scheduling choice is not an OCR engine. The stable engine owns all
+/// ordinary OCR settings, partial snapshots, manual requests and AX images.
+enum OCRProviderChoice: String, CaseIterable, Sendable {
+    case vision, yomi, hybrid
+
+    var provider: OCRProvider { self == .yomi ? .yomi : .vision }
+    var title: String { self == .hybrid ? L10n.text("하이브리드 (Yomi + Vision)") : provider.title }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: OCRProvider.defaultsKey) ?? "") ?? .vision
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: OCRProvider.defaultsKey)
+    }
+}
+
 enum OCRProvider: String, CaseIterable, Sendable {
     case vision, yomi
     static let defaultsKey = "ocr.provider"
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        Self(rawValue: defaults.string(forKey: defaultsKey) ?? "") ?? .vision
+        OCRProviderChoice.load(from: defaults).provider
     }
     func save(to defaults: UserDefaults = .standard) {
         defaults.set(rawValue, forKey: Self.defaultsKey)
@@ -1717,6 +1734,7 @@ struct RecognizedLine: Sendable, Identifiable {
     let selectionFragments: [RecognizedTextFragment]
     let selectionGeometrySource: OCRSelectionGeometrySource?
     var translationSource: TranslationSource? = nil
+    var ocrProvider: OCRProvider? = nil
 
     init(
         id: UUID = UUID(), sourceText: String, normalizedRect: CGRect,
@@ -1744,6 +1762,7 @@ struct MirrorItem: Sendable, Identifiable {
     let id: UUID
     let translatedText: String
     let presentation: MirrorItemPresentation
+    let ocrProvider: OCRProvider?
     let normalizedRect: CGRect
     let background: RGBAColor
     let foreground: RGBAColor
@@ -1754,11 +1773,12 @@ struct MirrorItem: Sendable, Identifiable {
         id: UUID, translatedText: String, presentation: MirrorItemPresentation,
         normalizedRect: CGRect, background: RGBAColor, foreground: RGBAColor,
         sourceSelectionFragments: [RecognizedTextFragment] = [],
-        selectionGeometrySource: OCRSelectionGeometrySource? = nil
+        selectionGeometrySource: OCRSelectionGeometrySource? = nil, ocrProvider: OCRProvider? = nil
     ) {
         self.id = id
         self.translatedText = translatedText
         self.presentation = presentation
+        self.ocrProvider = ocrProvider
         self.normalizedRect = normalizedRect
         self.background = background
         self.foreground = foreground
@@ -1794,7 +1814,7 @@ func makeMirrorItems(
             background: line.background,
             foreground: line.foreground,
             sourceSelectionFragments: line.selectionFragments,
-            selectionGeometrySource: line.selectionGeometrySource
+            selectionGeometrySource: line.selectionGeometrySource, ocrProvider: line.ocrProvider
         )
     }
 }
@@ -1804,6 +1824,7 @@ struct MirrorFrame: Sendable {
     var diagnosticContext: DiagnosticFrameContext? = nil
     var axArtwork: AXRenderArtwork? = nil
     var axPreview: AXPreviewComposite? = nil
+    var onOCRDraw: (@MainActor @Sendable (Int) -> Void)? = nil
     var imageOCRLayers: [AXImageOCRLayer] = []
     let image: CGImage
     let translatedItems: [MirrorItem]

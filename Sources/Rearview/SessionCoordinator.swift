@@ -428,7 +428,7 @@ final class SessionCoordinator {
     private var targetApplicationTracking = TargetApplicationTracking.load()
     private var capturePolicy = CapturePolicy.load()
     private var refinementOCRPolicy: RefinementOCRPolicy {
-        OCRProvider.load() == .vision ? visionRefinementOCRPolicy : RefinementOCRPolicy(automaticStrategy: .realtimeImmediately, manualStrategy: .realtimeImmediately)
+        OCRProviderChoice.load() == .vision ? visionRefinementOCRPolicy : RefinementOCRPolicy(automaticStrategy: .realtimeImmediately, manualStrategy: .realtimeImmediately)
     }
     private var visionRefinementOCRPolicy = RefinementOCRPolicy.load()
     private var ocrSettings: [OCRMode: OCRSettings] = [
@@ -479,11 +479,11 @@ final class SessionCoordinator {
 #if !LST_EXCLUDE_DEBUG_FEATURES
         if CommandLine.arguments.contains("--legacy-ocr-schedule") { return false }
 #endif
-        return !usesAXExtraction && OCRPartialPreference.enabled()
+        return !usesAXExtraction && (OCRPartialPreference.enabled() || usesAutomaticHybrid)
     }
     var automaticOCRSettled: Bool {
         ocrTask == nil && comparisonTask == nil && ocrWakeTask == nil && pendingAutomaticFrame.value == nil
-            && ocrPreview?.busy != true
+            && ocrPreview?.busy != true && hybridOCR?.busy != true
     }
     private var fullComparisonAfterFrame: UInt64?
     private var contentRevision = 0 {
@@ -492,6 +492,9 @@ final class SessionCoordinator {
             resetOCRPreview()
         }
     }
+    private var hybridOCR: HybridOCRSession?
+    private var hybridInput: (frame: FrameEnvelope, scene: Bool)?
+    private var hybridTarget: FrameEnvelope?
     private var ocrPreview: OCRProgressivePresenter?
     private var axPreview: AXProgressivePresenter?
     private var axProcessingFrameID: UInt64?
@@ -727,11 +730,23 @@ final class SessionCoordinator {
               window: windowTrackingAnchor?.windowID ?? captureTarget.application?.anchorWindowID)
     }
 
+    private var usesAutomaticHybrid: Bool {
+        !usesAXExtraction && refreshMode == .automatic && !paused && OCRProviderChoice.load() == .hybrid
+    }
+
     private var usesOCRPreview: Bool {
-        !usesAXExtraction && mirrorUpdateStyle == .progressive
+        !usesAXExtraction && (mirrorUpdateStyle == .progressive || usesAutomaticHybrid)
+    }
+
+    private var selectedOCRName: String {
+        usesAXExtraction ? OCRProvider.load().rawValue : OCRProviderChoice.load().rawValue
     }
 
     private func resetOCRPreview() {
+        hybridOCR?.invalidate()
+        hybridOCR = nil
+        hybridInput = nil
+        hybridTarget = nil
         ocrPreview?.invalidate()
         ocrPreview = nil
     }
@@ -751,6 +766,51 @@ final class SessionCoordinator {
                 "carried": String(result.carried), "moved": String(result.moved),
                 "confirmedFrameID": result.canonicalID.map(String.init) ?? ""])
             self.display(result.frame, ocrPresentation: result)
+            self.observeHybridPreview(result)
+        }
+        if usesAutomaticHybrid {
+            hybridOCR = HybridOCRSession(ocr: ocr, broker: broker, direction: translationDirection,
+                includesEnglish: includesEnglish, protection: protectsNonSourceText, scale: frame.captureScale,
+                publish: { [weak self] update in self?.ocrPreview?.submit(update) },
+                confirm: { [weak self] id in self?.confirmHybridFrame(id) },
+                event: { [weak self] name, fields in self?.diagnostics.event("ocr.hybrid." + name, fields) })
+        }
+    }
+
+    private func cancelSupersededOCR() {
+        ocrTask?.cancel()
+        ocrTask = nil
+        ocrTaskRevision = nil
+        comparisonTask?.cancel()
+        comparisonTask = nil
+        comparisonSequence &+= 1
+        cancelOCRWake()
+        delayedRefinementTask?.cancel()
+        delayedRefinementTask = nil
+        pendingAutomaticFrame.clear()
+        cancelProcessingStatus()
+    }
+
+    private func observeHybridPreview(_ result: OCRPreviewResult) {
+        guard usesAutomaticHybrid, result.changed, let input = hybridInput,
+              input.frame.id == result.frame.frameID, let hybridOCR else { return }
+        // Use the first ID for a distinct capture. Repeated identical frames
+        // must neither postpone settling nor cause a late result to be lost.
+        hybridInput = nil
+        hybridTarget = input.frame
+        cancelSupersededOCR()
+        if result.moved > 0 || input.scene { fullComparisonAfterFrame = input.frame.id }
+        hybridOCR.observe(result, scene: input.scene && result.moved == 0)
+    }
+
+    private func confirmHybridFrame(_ id: UInt64) {
+        guard let frame = hybridTarget, frame.id == id, usesAutomaticHybrid,
+              acceptingFrames, !captureSuspended, !modeTransitionInProgress,
+              selectionSuspension == nil, ocrTask == nil, comparisonTask == nil else { return }
+        if OCRPartialPreference.enabled(), comparisonDisabledKey != comparisonKey(frame) {
+            scheduleImageComparison(frame)
+        } else {
+            scheduleOCR(frame, mode: .realtime, roi: nil, allowPartial: false)
         }
     }
 
@@ -2174,7 +2234,7 @@ final class SessionCoordinator {
         var fields = diagnostics.state
         fields["ocrPartialEnabled"] = String(OCRPartialPreference.enabled())
         fields["ocrScrollEnabled"] = String(OCRScrollPreference.enabled())
-        fields["ocrProvider"] = OCRProvider.load().rawValue
+        fields["ocrProvider"] = selectedOCRName
         fields["ocrPartialInterval"] = String(OCRProviderSettings.partialInterval(provider:OCRProvider.load()))
         fields["axCoordinateCorrection"] = String(AXCoordinateCorrection.load())
         return fields
@@ -2185,6 +2245,7 @@ final class SessionCoordinator {
     }
     private func refreshDiagnosticState() {
         var state: [String:String] = [
+            "ocrProvider": selectedOCRName,
             "appVersion":Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
             "build":Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
             "sourceRevision":Bundle.main.infoDictionary?["RearviewSourceRevision"] as? String ?? "unknown",
@@ -2336,6 +2397,15 @@ final class SessionCoordinator {
             diagnostics.event("session.firstResult")
         }
         var frame=original
+        if let ocrPresentation, diagnostics.enabled {
+            let fields = ["frameID": String(frame.frameID), "moved": String(ocrPresentation.moved),
+                          "carried": String(ocrPresentation.carried),
+                          "confirmed": String(ocrPresentation.hasCompleteMatch),
+                          "yomi": String(frame.translatedItems.filter { $0.isTranslated && $0.ocrProvider == .yomi }.count)]
+            frame.onOCRDraw = { [weak diagnostics] painted in
+                diagnostics?.event("ocr.preview.drawn", fields.merging(["painted": String(painted)]) { _, value in value })
+            }
+        }
         if let preview = frame.axPreview, preview.canonicalFrameID == nil, let capture = previewCapture {
             if diagnostics.enabled {
                 let fields = ["frameID": String(capture.id), "receivedAt": String(capture.receivedAt),
@@ -2962,7 +3032,7 @@ final class SessionCoordinator {
     private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64, captureScale: Double, stamp: UUID? = nil) {
 #if !LST_EXCLUDE_DEBUG_FEATURES
         if RefreshTrace.shared.isRecording {
-            RefreshTrace.shared.update(["mode":usesAXExtraction ? "ax":"ocr","provider":OCRProvider.load().rawValue,
+            RefreshTrace.shared.update(["mode":usesAXExtraction ? "ax":"ocr","provider":selectedOCRName,
                 "ocrPartial":String(OCRPartialPreference.enabled()),"ocrScroll":String(OCRScrollPreference.enabled()),
                 "axPartial":String(AXPartialPreference.enabled()),"axScroll":String(AXScrollPreference.enabled()),
                 "coordinateCorrection":String(AXCoordinateCorrection.load()),"axSettleMS":String(capturePolicy.axSettleMilliseconds),
@@ -2971,7 +3041,7 @@ final class SessionCoordinator {
         }
         RefreshTrace.shared.capture(image, id: frameID, session:diagnostics.session, generation:generation,
             stream:"\(captureEpoch):\(String(describing:stamp))", fields:["scale":String(captureScale),
-                "mode":usesAXExtraction ? "ax":"ocr", "provider":OCRProvider.load().rawValue, "selection":String(describing:selection)])
+                "mode":usesAXExtraction ? "ax":"ocr", "provider":selectedOCRName, "selection":String(describing:selection)])
 #endif
         let enabled = OCRPartialPreference.enabled()
         if lastPartialPreference != enabled || lastScrollPreference != OCRScrollPreference.enabled() {
@@ -3152,16 +3222,7 @@ final class SessionCoordinator {
             if changedScope || change.motion.kind == .sceneChange {
                 // A superseded OCR job must not publish its old background or
                 // consume the translation queue after a scene replacement.
-                ocrTask?.cancel()
-                ocrTask = nil
-                ocrTaskRevision = nil
-                comparisonTask?.cancel()
-                comparisonTask = nil
-                comparisonSequence &+= 1
-                cancelOCRWake()
-                delayedRefinementTask?.cancel()
-                pendingAutomaticFrame.clear()
-                cancelProcessingStatus()
+                cancelSupersededOCR()
                 if changedScope {
                     contentRevision += 1
                     comparisonReference = nil
@@ -3171,6 +3232,10 @@ final class SessionCoordinator {
                 }
             }
             receiveOCRPreview(frame)
+            if usesAutomaticHybrid {
+                hybridInput = (frame, changedScope || change.motion.kind == .sceneChange)
+                return
+            }
         }
         let partialEnabled = !usesAXExtraction && OCRPartialPreference.enabled()
         if partialEnabled, comparisonDisabledKey != comparisonKey(frame) {
@@ -3322,7 +3387,7 @@ final class SessionCoordinator {
     private func scheduleRefinementAfterDelay(
         _ frame: FrameEnvelope, generation activeGeneration: Int, revision activeRevision: Int
     ) {
-        guard OCRProvider.load() == .vision else { return }
+        guard OCRProviderChoice.load() == .vision else { return }
         delayedRefinementTask?.cancel()
         let policy = refinementOCRPolicy
         delayedRefinementTask = Task { [weak self] in
@@ -3488,7 +3553,7 @@ final class SessionCoordinator {
     private func comparisonKey(_ frame: FrameEnvelope) -> String {
         let context = OCRRequestContext(captureScale: frame.captureScale)
         let profiles = context.provider == .vision ? "\(String(reflecting: ocrSettings[.realtime])):\(String(reflecting: ocrSettings[.refinement])):\(refinementOCRPolicy.automaticStrategy)" : "yomi"
-        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(profiles):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(selectedOCRName):\(context.cacheIdentity):\(profiles):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
     }
 
     private func cancelOCRWake() {
@@ -3501,7 +3566,7 @@ final class SessionCoordinator {
             fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
             partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now)
         guard remaining > .zero else { return false }
-        storePendingAutomaticFrame(latestCapturedFrame ?? frame)
+        storePendingAutomaticFrame(usesAutomaticHybrid ? frame : (latestCapturedFrame ?? frame))
         cancelOCRWake()
         ocrWakeKind = kind
         let sequence = ocrWakeSequence, activeGeneration = generation, revision = contentRevision
@@ -3567,7 +3632,7 @@ final class SessionCoordinator {
                 self.scheduleOCR(frame, mode: self.initialOCRMode(for: self.refinementOCRPolicy.automaticStrategy), roi: nil, allowPartial: false)
                 return
             }
-            if result.regions?.isEmpty == true && !(self.usesPartialRefreshSchedule && self.fullComparisonAfterFrame != nil) {
+            if result.regions?.isEmpty == true && !self.usesAutomaticHybrid && !(self.usesPartialRefreshSchedule && self.fullComparisonAfterFrame != nil) {
                 self.diagnostics.event("capture.skipped", ["frameID":String(frame.id),"reason":"comparison_unchanged"])
                 if !self.processPendingAutomaticFrameIfPossible() { self.scheduleIdleOCRRefinement(frame) }
                 return
@@ -3575,7 +3640,10 @@ final class SessionCoordinator {
             self.lastMotion = .now
             self.stabilityEpoch &+= 1
             var candidate = frame
-            candidate.comparison = current; candidate.changedRegions = result.regions
+            candidate.comparison = current
+            // Exact source pixels may have revoked a translation that the
+            // downscaled comparison missed. Never acknowledge an empty patch.
+            candidate.changedRegions = result.regions?.isEmpty == true ? nil : result.regions
             candidate.scrollPlan = scroll?.plan; candidate.scrollPixels = scroll?.current
 #if !LST_EXCLUDE_DEBUG_FEATURES
             if let scroll {
@@ -3596,7 +3664,7 @@ final class SessionCoordinator {
     }
 
     private var idleOCRRefinementIsDue: Bool {
-        OCRProvider.load() == .vision && refinementOCRPolicy.automaticStrategy == .realtimeThenRefinement
+        OCRProviderChoice.load() == .vision && refinementOCRPolicy.automaticStrategy == .realtimeThenRefinement
             && lastMotion.duration(to: .now) >= refinementOCRPolicy.delay
             && lastRefinementEpoch != stabilityEpoch
     }
@@ -3612,7 +3680,7 @@ final class SessionCoordinator {
 
     private func partialKey(_ frame: FrameEnvelope, mode: OCRMode) -> String {
         let context = OCRRequestContext(captureScale: frame.captureScale)
-        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRRecognitionLanguageChoice.load()):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(selectedOCRName):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRRecognitionLanguageChoice.load()):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
     }
 
     private func planPartialOCR(_ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?,
@@ -3782,6 +3850,7 @@ final class SessionCoordinator {
         guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
               key == partialKey(frame, mode: mode) else { return }
         failureDeduplicator.succeeded(.ocr)
+        hybridOCR?.visionRecognized(frameID: frame.id)
         let recognized = batch.lines
         if PresentationTrace.shared.enabled {
             PresentationTrace.shared.record("ocr.result", [
@@ -3915,6 +3984,11 @@ final class SessionCoordinator {
         guard !Task.isCancelled, generation == activeGeneration, contentRevision == activeRevision,
               key == partialKey(frame, mode: mode) else { return }
         commitPartialState(completed)
+        if let hybridOCR {
+            for result in completed { hybridOCR.remember(result.line, translation: result.translated) }
+            diagnostics.event("ocr.hybrid.confirmed", frame: diagnosticID, ["frameID": String(frame.id),
+                "translated": String(completed.count), "failures": String(lines.count - completed.count)])
+        }
         publish(final: true)
         showProcessingStatus(.completed(failures: lines.count - completed.count), frameID: frame.id, origin: origin)
         if lines.contains(where: { $0.translationSource == .english }),

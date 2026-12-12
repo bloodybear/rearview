@@ -299,7 +299,8 @@ extension AXImageOCRLayer {
                 normalizedRect:AXImageOCRProcessor.normalized(item.normalizedRect,in:pixelBox,frameSize:frameSize),
                 background:item.background,foreground:item.foreground,
                 sourceSelectionFragments:item.sourceSelectionFragments.map { .init(text:$0.text,normalizedRect:AXImageOCRProcessor.normalized($0.normalizedRect,in:pixelBox,frameSize:frameSize)) },
-                selectionGeometrySource:item.selectionGeometrySource.map { $0.mapped(to:pixelBox,frameSize:frameSize) })
+                selectionGeometrySource:item.selectionGeometrySource.map { $0.mapped(to:pixelBox,frameSize:frameSize) },
+                ocrProvider:item.ocrProvider)
         }
     }
 }
@@ -319,6 +320,7 @@ struct AXImageOCRSavedLayer: Codable {
         let box: CGRect
         let background, foreground: [Double]
         let fragments: [Fragment]
+        var ocrProvider: String?
     }
     init(_ layer: AXImageOCRLayer, imageFile: String? = nil) {
         self.ocrProvider=layer.ocrProvider.rawValue
@@ -330,7 +332,7 @@ struct AXImageOCRSavedLayer: Codable {
             Item(id:item.id,text:item.translatedText,translated:item.isTranslated,box:item.normalizedRect,
                 background:color(item.background),foreground:color(item.foreground),
                 fragments:(item.sourceSelectionFragments.isEmpty ? item.selectionGeometrySource?.fragments() ?? [] : item.sourceSelectionFragments)
-                    .map { Fragment(text:$0.text,box:$0.normalizedRect) })
+                    .map { Fragment(text:$0.text,box:$0.normalizedRect) }, ocrProvider:item.ocrProvider?.rawValue)
         }
     }
     func restore(source: CGImage, savedImage: CGImage? = nil) -> AXImageOCRLayer? {
@@ -341,7 +343,8 @@ struct AXImageOCRSavedLayer: Codable {
         return .init(image:image,pixelBox:pixelBox,items:items.map {
             MirrorItem(id:$0.id,translatedText:$0.text,presentation:$0.translated ? .translated : .selectionOnly,
                 normalizedRect:$0.box,background:color($0.background),foreground:color($0.foreground),
-                sourceSelectionFragments:$0.fragments.map { .init(text:$0.text,normalizedRect:$0.box) })
+                sourceSelectionFragments:$0.fragments.map { .init(text:$0.text,normalizedRect:$0.box) },
+                ocrProvider:$0.ocrProvider.flatMap(OCRProvider.init(rawValue:)))
         },debugItems:[],ocrProvider:ocrProvider.flatMap(OCRProvider.init(rawValue:)) ?? .vision,displayPixelBoxes:displayPixelBoxes)
     }
 }

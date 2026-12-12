@@ -24,7 +24,7 @@ import XCTest
             let row=try XCTUnwrap(label.superview?.superview)
             return try XCTUnwrap(views(row).compactMap{$0 as? NSTextField}.first{$0.isEditable})
         }
-        let popup=try XCTUnwrap(views(content).compactMap{$0 as? NSPopUpButton}.first{$0.itemTitles==["Vision","Yomi"]})
+        let popup=try XCTUnwrap(views(content).compactMap{$0 as? NSPopUpButton}.first{$0.itemTitles==OCRProviderChoice.allCases.map(\.title)})
         func select(_ provider:OCRProvider) throws {
             popup.selectItem(at:provider == .vision ? 0:1)
             let action=try XCTUnwrap(popup.action)

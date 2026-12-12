@@ -31,7 +31,7 @@ import XCTest
         }
         let category = try XCTUnwrap(buttons(root).first { $0.title == "OCR" })
         category.performClick(nil)
-        let popup = try XCTUnwrap(popups(root).first { $0.itemTitles == ["Vision","Yomi"] })
+        let popup = try XCTUnwrap(popups(root).first { $0.itemTitles == OCRProviderChoice.allCases.map(\.title) })
         XCTAssertEqual(popup.titleOfSelectedItem,"Vision")
         var selected: OCRProvider?
         controller.onOCRProviderChange = { selected = $0 }
@@ -42,6 +42,17 @@ import XCTest
         XCTAssertEqual(OCRSettings.load(mode:.realtime),profile)
         let languages = try XCTUnwrap(popups(root).first { $0.itemTitles == OCRRecognitionLanguageChoice.allCases.map(\.title) })
         XCTAssertFalse(languages.isEnabled)
+        XCTAssertEqual(popup.numberOfItems, 3)
+        popup.selectItem(at: 2)
+        XCTAssertTrue(popup.sendAction(popup.action!, to: popup.target))
+        XCTAssertEqual(OCRProviderChoice.load(), .hybrid)
+        XCTAssertEqual(OCRProvider.load(), .vision)
+        XCTAssertEqual(selected, .vision)
+        XCTAssertTrue(languages.isEnabled)
+        XCTAssertEqual(OCRSettings.load(mode: .realtime), profile)
+        XCTAssertTrue(controller.layoutContractViolationsForSelfTest().isEmpty)
+        controller.refresh()
+        XCTAssertEqual(popup.indexOfSelectedItem, 2)
         popup.selectItem(at:0)
         _ = popup.sendAction(popup.action!,to:popup.target)
         XCTAssertTrue(languages.isEnabled)
@@ -87,7 +98,7 @@ import XCTest
         controller.controlTextDidEndEditing(Notification(name:NSControl.textDidEndEditingNotification,object:field))
         XCTAssertEqual(OCRProviderSettings.partialInterval(),0)
         XCTAssertEqual(OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds,600)
-        let popup = try XCTUnwrap(all.compactMap {$0 as? NSPopUpButton}.first {$0.itemTitles == ["Vision","Yomi"]})
+        let popup = try XCTUnwrap(all.compactMap {$0 as? NSPopUpButton}.first {$0.itemTitles == OCRProviderChoice.allCases.map(\.title)})
         popup.selectItem(at:0);_ = popup.sendAction(popup.action!,to:popup.target)
         XCTAssertFalse(partialRow.isHidden)
         field.integerValue = 350

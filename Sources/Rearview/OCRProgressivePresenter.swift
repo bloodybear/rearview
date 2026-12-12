@@ -31,7 +31,8 @@ extension MirrorItem {
             sourceSelectionFragments: sourceSelectionFragments.map {
                 .init(text: $0.text, normalizedRect: $0.normalizedRect.offsetBy(dx: 0, dy: shift))
             }, selectionGeometrySource: selectionGeometrySource?.mapped(
-                to: CGRect(x: 0, y: CGFloat(dy), width: size.width, height: size.height), frameSize: size))
+                to: CGRect(x: 0, y: CGFloat(dy), width: size.width, height: size.height), frameSize: size),
+            ocrProvider: ocrProvider)
     }
 }
 
@@ -39,6 +40,7 @@ struct OCRPreviewUpdate: Sendable {
     let frame: MirrorFrame
     let final: Bool
     let complete: Bool
+    var provisional = false
 }
 
 struct OCRPreviewResult: Sendable {
@@ -46,7 +48,12 @@ struct OCRPreviewResult: Sendable {
     let canonicalID: UInt64?
     let carried: Int
     let moved: Int
-    let changed: Bool
+    var changed: Bool
+    var confirmedCount = 0
+    var confirmedVisible = 0
+    var localEdit = false
+    var exposedBand: CGRect?
+    var hasCompleteMatch = false
 }
 
 /// Owns the expensive pixel comparisons off the main actor. Committed OCR
@@ -59,6 +66,7 @@ actor OCRPreviewWorker {
         var projection: OCRLineProjection?
         let final: Bool
         let complete: Bool
+        let provisional: Bool
     }
     private var history: [Source] = []
     private var live: (id: UInt64, pixels: AXPreviewPixels)?
@@ -71,11 +79,41 @@ actor OCRPreviewWorker {
             0.12 * min(box.width * box.height, other.width * other.height)
     }
 
+    /// The grid can miss a one-character edit. Identify a narrow run of
+    /// changed rows without allocating a second full resolution difference map.
+    private static func isLocal(_ previous: AXPreviewPixels?, _ current: AXPreviewPixels) -> Bool {
+        guard let previous, previous.compatible(current) else { return false }
+        let stride = current.width * 4
+        return previous.data.withUnsafeBytes { (a: UnsafeRawBufferPointer) in
+            current.data.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+                func changed(_ row: Int) -> Bool {
+                    memcmp(a.baseAddress! + row * stride, b.baseAddress! + row * stride, stride) != 0
+                }
+                guard let first = (0..<current.height).first(where: changed) else { return true }
+                let last = first + current.height / 5 + 1
+                return last >= current.height || memcmp(a.baseAddress! + last * stride,
+                    b.baseAddress! + last * stride, (current.height - last) * stride) == 0
+            }
+        }
+    }
+
+    private static func exposedBand(_ placements: [AXPreviewTracking.Placement], lines: [MirrorItem],
+                                    height: Int) -> CGRect? {
+        let moving = placements.filter { $0.dy != 0 }
+        guard let first = moving.first, moving.count >= 2, moving.allSatisfy({ $0.dy == first.dy }),
+              abs(first.dy) > 4, abs(first.dy) * 2 < height else { return nil }
+        let heights = moving.map { lines[$0.index].normalizedRect.height * CGFloat(height) }.sorted()
+        let depth = min(1, (CGFloat(abs(first.dy)) + max(24, ceil(heights[heights.count / 2]))) / CGFloat(height))
+        // OCR ROIs are normalized, origin at the bottom left.
+        return CGRect(x: 0, y: first.dy > 0 ? 0 : 1 - depth, width: 1, height: depth)
+    }
+
     func compose(_ capture: AXPreviewCapture, update: OCRPreviewUpdate?, allowScroll: Bool,
                  provider: OCRProvider, force: Bool = false) -> OCRPreviewResult? {
         let pixels = live?.id == capture.id ? live?.pixels : AXPreviewPixels(capture.image)
         guard let pixels, !Task.isCancelled else { return nil }
         let changed = live?.pixels.data != pixels.data
+        let localEdit = changed && Self.isLocal(live?.pixels, pixels)
         live = (capture.id, pixels)
         guard force || changed || update != nil else { return nil }
         if let update {
@@ -83,12 +121,23 @@ actor OCRPreviewWorker {
             let original = frame.frameID == capture.id ? pixels :
                 history.first(where: { $0.frame.frameID == frame.frameID })?.pixels ?? AXPreviewPixels(frame.image)
             if let original, original.compatible(pixels) {
-                history.removeAll { !$0.final || $0.frame.frameID == frame.frameID }
-                history.insert(Source(frame: frame, pixels: original, translated: frame.translatedItems.filter(\.isTranslated),
-                                      final: update.final, complete: update.complete), at: 0)
-                // Keep one previous confirmed screen for a short reversal. At
-                // very high resolutions avoid retaining another full bitmap.
-                history = Array(history.prefix(update.complete && pixels.data.count > 32 * 1024 * 1024 ? 1 : 2))
+                let source = Source(frame: frame, pixels: original, translated: frame.translatedItems.filter(\.isTranslated),
+                                    final: update.final, complete: update.complete, provisional: update.provisional)
+                let large = pixels.data.count > 32 * 1024 * 1024
+                var confirmed = history.filter { !$0.provisional }
+                var temporary = history.filter(\.provisional)
+                if update.provisional {
+                    temporary.removeAll { $0.frame.frameID == frame.frameID }
+                    temporary.insert(source, at: 0)
+                } else {
+                    confirmed.removeAll { !$0.final || $0.frame.frameID == frame.frameID }
+                    confirmed.insert(source, at: 0)
+                    if update.complete { temporary.removeAll() }
+                }
+                // Always prefer confirmed text. Bound the additional history
+                // on large displays, retaining the last complete screen while
+                // translations are still pending.
+                history = Array(confirmed.prefix(update.complete && large ? 1 : 2)) + temporary.prefix(large ? 1 : 2)
             }
         }
         var items: [MirrorItem] = []
@@ -97,15 +146,22 @@ actor OCRPreviewWorker {
         var debug: [OCRDebugItem] = []
         var carried = 0, moved = 0
         var canonical: UInt64?
+        var confirmedCount = 0, confirmedVisible = 0
+        var band: CGRect?
+        var completeMatch = false
+        let reference = history.firstIndex { $0.final && !$0.provisional }
         for index in history.indices {
             guard !Task.isCancelled else { return nil }
             let frame = history[index].frame
             let exact = frame.frameID == capture.id || history[index].pixels.data == pixels.data
-            if index == 0 && exact {
+            if index == 0 && exact && !history[index].provisional {
                 debug = frame.ocrDebugItems
                 canonical = frame.frameID
                 if history[index].complete {
                     items = frame.translatedItems
+                    confirmedCount = history[index].translated.count
+                    confirmedVisible = confirmedCount
+                    completeMatch = true
                     break
                 }
                 deferred = frame.translatedItems.filter { !$0.isTranslated }
@@ -118,6 +174,11 @@ actor OCRPreviewWorker {
             }
             let placements = history[index].projection?.tracking.placements(in: pixels, allowScroll: allowScroll)
                 ?? lines.indices.map { .init(index: $0, dy: 0) }
+            if index == reference {
+                confirmedCount = lines.count
+                confirmedVisible = placements.count
+                band = Self.exposedBand(placements, lines: lines, height: pixels.height)
+            }
             let size = CGSize(width: pixels.width, height: pixels.height)
             let higherPriority = items
             for placement in placements {
@@ -136,7 +197,9 @@ actor OCRPreviewWorker {
         }
         let frame = MirrorFrame(image: capture.image, translatedItems: items, ocrDebugItems: debug,
                                 frameID: capture.id, ocrProvider: provider)
-        return OCRPreviewResult(frame: frame, canonicalID: canonical, carried: carried, moved: moved, changed: changed)
+        return OCRPreviewResult(frame: frame, canonicalID: canonical, carried: carried, moved: moved,
+            changed: changed, confirmedCount: confirmedCount, confirmedVisible: confirmedVisible,
+            localEdit: localEdit, exposedBand: band, hasCompleteMatch: completeMatch)
     }
 }
 
@@ -149,6 +212,7 @@ actor OCRPreviewWorker {
     private let display: (OCRPreviewResult) -> Void
     private var live: AXPreviewCapture
     private var pending: OCRPreviewUpdate?
+    private var temporary: OCRPreviewUpdate?
     private var processing: Task<Void, Never>?
     private var invalidated = false
     private var dirty = false
@@ -168,6 +232,7 @@ actor OCRPreviewWorker {
         invalidated = true
         processing?.cancel()
         pending = nil
+        temporary = nil
     }
 
     func receive(_ capture: AXPreviewCapture) {
@@ -178,7 +243,12 @@ actor OCRPreviewWorker {
 
     func submit(_ update: OCRPreviewUpdate) {
         guard !invalidated else { return }
-        pending = update
+        if update.provisional {
+            temporary = update
+        } else {
+            if update.complete { temporary = nil }
+            pending = update
+        }
         drain()
     }
 
@@ -189,16 +259,24 @@ actor OCRPreviewWorker {
             guard let self else { return }
             defer { processing = nil }
             var missed = false
+            var missedChange = false
             while dirty && !invalidated {
                 dirty = false
-                let capture = live, update = pending
-                pending = nil
+                let capture = live, update = pending ?? temporary
+                if pending != nil { pending = nil } else { temporary = nil }
+                dirty = temporary != nil
                 let result = await worker.compose(capture, update: update,
                     allowScroll: OCRScrollPreference.enabled(), provider: provider, force: missed)
                 guard !invalidated, !Task.isCancelled else { return }
-                if let result {
+                if var result {
                     missed = capture.id != live.id
-                    if !missed { display(result) }
+                    if missed {
+                        missedChange = missedChange || result.changed
+                    } else {
+                        result.changed = result.changed || missedChange
+                        missedChange = false
+                        display(result)
+                    }
                 }
             }
         }
