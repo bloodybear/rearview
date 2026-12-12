@@ -2,6 +2,21 @@ import XCTest
 @testable import Rearview
 
 final class OCRRefreshScheduleTests: XCTestCase {
+    func testHybridYomiRespectsOnlyTheApplicableIntervalAndItsSharedBudget() {
+        var schedule = OCRRefreshSchedule()
+        let start = ContinuousClock.now
+        schedule.started(.full, at: start)
+        XCTAssertEqual(schedule.hybridYomiWait(for: .full, fullMilliseconds: 300, partialMilliseconds: 1900,
+                                               now: start + .milliseconds(300)), .zero)
+        XCTAssertEqual(schedule.hybridYomiWait(for: .partial, fullMilliseconds: 1900, partialMilliseconds: 50,
+                                               now: start + .milliseconds(100)), .milliseconds(150))
+        schedule.started(.partial, at: start + .milliseconds(250))
+        XCTAssertEqual(schedule.hybridYomiWait(for: .full, fullMilliseconds: 600, partialMilliseconds: 800,
+                                               now: start + .milliseconds(450)), .milliseconds(150))
+        XCTAssertEqual(schedule.hybridYomiWait(for: .partial, fullMilliseconds: 600, partialMilliseconds: 800,
+                                               now: start + .milliseconds(450)), .milliseconds(600))
+    }
+
     func testComparisonWaitsUntilFirstAvailablePath() {
         let start = ContinuousClock.now
         var schedule = OCRRefreshSchedule()

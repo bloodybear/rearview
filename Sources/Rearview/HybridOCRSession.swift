@@ -1,6 +1,18 @@
 import CoreGraphics
 import Foundation
 
+extension OCRRefreshSchedule {
+    // Avoid saturating the machine with optional recognition. Beyond this
+    // floor use the same full / partial deadlines as standalone OCR.
+    func hybridYomiWait(for kind: Kind, fullMilliseconds: Int, partialMilliseconds: Int,
+                        now: ContinuousClock.Instant) -> Duration {
+        let configured = remaining(for: kind, fullMilliseconds: fullMilliseconds,
+                                   partialMilliseconds: partialMilliseconds, now: now)
+        guard let lastAny else { return configured }
+        return max(configured, .milliseconds(250) - lastAny.duration(to: now))
+    }
+}
+
 /// Scheduling and translation limits are independent of the capture rate.
 /// Never adjust a global OCR preference while a request is in flight.
 struct HybridOCRPlan: Equatable {
@@ -133,7 +145,8 @@ enum HybridOCRLines {
     private var latest: Input?
     private var waiting: Task<Void, Never>?
     private var speculative: Task<Void, Never>?
-    private var lastYomi: ContinuousClock.Instant?
+    private var yomiSchedule = OCRRefreshSchedule()
+    private var waitingForYomiInterval = false
     private var lastAttempt: UInt64?
     private var retriedVision: UInt64?
     private var previousChange: ContinuousClock.Instant?
@@ -193,7 +206,7 @@ enum HybridOCRLines {
         waiting = nil
         evidence = nil
         visionReady = observation.hasCompleteMatch
-        if scene || visionReady || plan.budget == 0 { speculative?.cancel() }
+        if scene || visionReady || plan.budget == 0 || waitingForYomiInterval { speculative?.cancel() }
         guard !visionReady else { return }
         event("plan", ["frameID": String(input.id), "budget": String(plan.budget),
                        "delay": String(describing: plan.delay), "band": String(plan.roi != nil),
@@ -244,23 +257,26 @@ enum HybridOCRLines {
         speculative = Task { [weak self] in
             guard let self else { return }
             defer {
+                waitingForYomiInterval = false
                 speculative = nil
                 scheduleYomi()
             }
-            // Read the latest input *after* waking, so rapid movement never
-            // builds an OCR queue. Respect the user's longer engine interval.
-            if let lastYomi {
-                let interval = max(250, OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds,
-                                   OCRProviderSettings.partialInterval(provider: .yomi))
-                let remaining = Duration.milliseconds(interval) - lastYomi.duration(to: .now)
-                if remaining > .zero {
-                    do { try await Task.sleep(for: remaining) } catch { return }
-                }
-            }
-            guard !closed, !visionReady, !Task.isCancelled, let target = latest,
+            // A newly admitted capture cancels only the sleep and evaluates
+            // its own region and deadline. No capture queue is accumulated.
+            guard let target = latest, !closed, !visionReady, !Task.isCancelled,
                   target.plan.budget > 0, lastAttempt != target.id else { return }
+            let kind: OCRRefreshSchedule.Kind = target.plan.roi == nil ? .full : .partial
+            let delay = yomiSchedule.hybridYomiWait(for: kind,
+                fullMilliseconds: OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds,
+                partialMilliseconds: OCRProviderSettings.partialInterval(provider: .yomi), now: .now)
+            if delay > .zero {
+                waitingForYomiInterval = true
+                do { try await Task.sleep(for: delay) } catch { return }
+                waitingForYomiInterval = false
+            }
+            guard !closed, !visionReady, !Task.isCancelled, latest?.id == target.id else { return }
             lastAttempt = target.id
-            lastYomi = .now
+            yomiSchedule.started(kind, at: .now)
             await recognize(target)
         }
     }
