@@ -7,12 +7,25 @@ public enum AXTextRecoveryPolicy {
         text.replacingOccurrences(of: "\u{FFFC}", with: "")
     }
 
+    private static func normalized(_ text: String) -> String {
+        withoutEmbeddedObjects(text).components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
     public static func coversTitle(_ title: String, recovered: [String]) -> Bool {
-        func normalized(_ text: String) -> String {
-            withoutEmbeddedObjects(text).components(separatedBy: .whitespacesAndNewlines).joined()
-        }
         let expected = normalized(title)
         return !expected.isEmpty && normalized(recovered.joined()).contains(expected)
+    }
+
+    static func isTitleFragment(_ text: String, of title: String) -> Bool {
+        let fragment = normalized(text), expected = normalized(title)
+        return !fragment.isEmpty && fragment != expected && expected.contains(fragment)
+    }
+
+    // A combined replacement must account for the entire label in document
+    // order. Never include neighbouring controls or unrelated descendant text.
+    static func matchesSplitTitle(_ title: String, recovered: [String]) -> Bool {
+        let expected = normalized(title)
+        return !expected.isEmpty && normalized(recovered.joined()) == expected
     }
 
     /// Retain independent leaves and their raw probes, even when one fails.

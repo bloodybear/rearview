@@ -168,7 +168,7 @@ public enum AXParagraphBuilder {
             } else { unit["lineRanges"] = [] }
             if let resolution = byID[id]?["controlTextResolution"] as? [String:Any],
                resolution["titleCovered"] as? Bool == false,
-               resolution["chromiumInternalPath"] as? Bool != true,
+               (resolution["requiresTitleCoverage"] as? Bool ?? (resolution["chromiumInternalPath"] as? Bool != true)),
                !AXTextRecoveryPolicy.coversTitle(byID[id]?["title"] as? String ?? "",
                     recovered:[unit["lineSourceText"] as? String ?? ""]) {
                 unit["lineRangeStatus"] = "control_title_not_covered"

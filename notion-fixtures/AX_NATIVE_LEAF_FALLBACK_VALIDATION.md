@@ -42,3 +42,15 @@ The baseline `database-nowrap-left` run also had 54 selected candidates, 2,747 t
 The referenced `/Users/al03175876/Documents/Rearview-Diagnostics-2026-11-22T05-50-36Z` archive and frame A562E119-B049-4CCD-871B-9075613333A8 are unavailable on this machine. The user authorized proceeding without that evidence. Nothing in that archive was modified.
 
 The original filtered document, hover row 302 and Milestones nodes 256/284/316 were not replayed. The checkbox-only replacement is a code-supported failure possibility with regression coverage, not a confirmed diagnosis of those unavailable nodes. If the Japanese title is not exposed through usable native text ranges, the new guard reports incomplete extraction; it does not invent geometry for the AXTitle. Live status-bar/prefetch resumption on that original document is therefore unverified.
+
+## 2026-12-13 · Split control titles
+
+Rearview and the SwiftPM evaluation executable now use the same control resolver in NotionAXCore. The standalone research scripts retain their original marker probes. The following changes supersede the November single-leaf control lookup.
+
+- A matching first leaf still ends the search. When that leaf is a proper fragment of the title, the resolver tries the other endpoint of the existing native range unless it already did so. Two distinct, owned text elements must pass the frame filters and account for the whole title in order. Whitespace and embedded object normalization affect comparisons only. The original text, coordinates and line ranges remain independent.
+- If needed, the resolver checks the native range string before inspecting up to 16 actual descendants in document order within the collection deadline. External label references are excluded. A missing element, incomplete walk, invalid geometry or mismatched title prevents replacement. The existing SVG and sidebar paths can still handle action titles independently of displayed text.
+- Diagnostics record the extra calls and native observations under `controlTextResolution.titleRetry`. A retry through the internal tree retains `requiresTitleCoverage` so it cannot bypass the paragraph check.
+
+On Notion 7.44, both reported database view tabs returned only their leading emoji on the first probe. With identical 480 × 150 source captures, both went from `source_unavailable` to rendered Japanese-to-Korean labels. The resolver used 11 calls per affected tab, up from 6, without any internal walk. This excludes downstream range and translation work. A separate progressive overlay run confirmed both labels were drawn. The second line's 102 pt bounds were clipped to its 101 pt owner. Its final character remained visible.
+
+A local Chromium fixture verified the bounded fallback for three leaves and for an unavailable start anchor. A single intact label used 11 calls in both builds. `AXControlTitleTests` covers rejected partial and out-of-order replacements, unrelated owners, duplicate handles, tiny or outside frames, and the paragraph guard.

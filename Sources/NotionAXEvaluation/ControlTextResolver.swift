@@ -1,4 +1,6 @@
-import NotionAXCore
+// Only the standalone historical marker probes compile this copy. The
+// evaluation executable and Rearview use NotionAXCore.ControlTextResolver.
+#if !SWIFT_PACKAGE
 import AppKit
 import ApplicationServices
 
@@ -184,75 +186,4 @@ final class ControlTextResolver: AXTextAccess {
         return result
     }
 }
-
-extension ControlTextResolver {
-    func apply(rows: inout [Entry], elements: inout [AXUIElement], candidates: inout [Entry],
-               deadline: Date, filterTiny: Bool) -> Entry {
-        let started = Date()
-        var ids = Dictionary(elements.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        let controls = rows.indices.filter { ["AXButton", "AXPopUpButton", "AXRadioButton"].contains(rows[$0]["role"] as? String ?? "") }
-        func frame(_ entry: Entry) -> CGRect? {
-            guard let f = entry["frame"] as? [String: Double], let x=f["x"], let y=f["y"], let w=f["width"], let h=f["height"] else { return nil }
-            return CGRect(x:x,y:y,width:w,height:h)
-        }
-        func box(_ f: CGRect) -> [String:Double] { ["x":f.minX,"y":f.minY,"width":f.width,"height":f.height] }
-        var output: [Entry] = []
-        var resolved = 0
-        for candidate in candidates {
-            guard candidate["textSource"] as? String == "AXTitle" else { output.append(candidate); continue }
-            let owner = candidate["node"] as! Int
-            var ancestors: [Int] = [], p: Int? = owner
-            while let id = p { ancestors.append(id); p = rows[id]["parent"] as? Int }
-            let classes = ancestors.flatMap { rows[$0]["domClasses"] as? [String] ?? [] }
-            let diagram = rows[owner]["role"] as? String == "AXButton" && classes.contains("notion-code-block")
-            let internalText = (rows[owner]["surfaceKind"] as? String == "sidebar" && rows[owner]["role"] as? String == "AXRadioButton") || diagram
-            // These roles/classes are already collected. Do not query classes
-            // on every control or infer document tabs from screen coordinates.
-            let documentTab = rows[owner]["role"] as? String == "AXRadioButton"
-                && ancestors.dropFirst().contains { rows[$0]["role"] as? String == "AXTabGroup" }
-                && classes.contains("notion-desktop-drag-area")
-            let ownerFrame = frame(rows[owner])!
-            let neighbors = rows[owner]["surfaceKind"] as? String == "tabbar" ? controls.filter { $0 != owner && frame(rows[$0]).map { ownerFrame.contains($0) } == true }.map { elements[$0] } : []
-            let before = queryCount
-            let found = resolve(elements[owner], header: classes.contains("notion-table-view-header-row"), internalText: internalText, neighbors: neighbors, deadline: deadline, documentTab: documentTab, diagram: diagram)
-            rows[owner]["controlTextResolution"] = ["status":found.status,"complete":found.complete,"calls":queryCount-before,"textCount":found.texts.count,"chromiumInternalPath":found.internalTextAttempted,"internalTraversal":found.diagnostics]
-            // Never replace a whole control with a partial private-tree walk.
-            guard found.complete, !found.texts.isEmpty else {
-                if found.status == "empty_native_text_range" {
-                    rows[owner]["decision"] = "excluded"
-                    rows[owner]["decisionReason"] = "empty_native_text_range"
-                } else { output.append(candidate) }
-                continue
-            }
-            // Internal SVG/sidebar titles describe actions rather than content.
-            // For native title recovery require full coverage, not one icon or
-            // the first line of a multiline cell. This uses already-read text.
-            let titleCovered = AXTextRecoveryPolicy.coversTitle(candidate["text"] as? String ?? "", recovered:found.texts.map(\.source))
-            var resolution = rows[owner]["controlTextResolution"] as! Entry
-            resolution["titleCovered"] = titleCovered
-            rows[owner]["controlTextResolution"] = resolution
-            if !found.internalTextAttempted && !titleCovered {
-                output.append(candidate)
-                continue
-            }
-            resolved += 1
-            rows[owner]["decision"] = "excluded"
-            rows[owner]["decisionReason"] = "represented_by_recovered_static_text"
-            for text in found.texts {
-                if let existing = ids[text.element], output.contains(where: { $0["node"] as? Int == existing }) || candidates.contains(where: { $0["node"] as? Int == existing && $0["textSource"] as? String != "AXTitle" }) { continue }
-                let id = ids[text.element] ?? rows.count
-                var row: Entry = ["id":id,"role":"AXStaticText","value":text.value,"title":text.title,"frame":box(text.frame),"controlTextOwner":owner,"textDiscovery":text.method,"recoveredText":text.source]
-                if let parent=text.parent, let parentID=ids[parent] { row["parent"] = parentID }
-                for key in ["surfaceKind","surfaceViewport","onscreenSelection"] { row[key] = rows[owner][key] }
-                let reason = filterTiny && (text.frame.width <= 1 || text.frame.height <= 1) ? "text_extent_at_most_1pt" : (!text.frame.intersects(ownerFrame) ? "text_outside_owning_control" : "selected_recovered_static_text")
-                row["decision"] = reason.hasPrefix("selected_") ? "selected" : "excluded"
-                row["decisionReason"] = reason
-                if id == rows.count { rows.append(row); elements.append(text.element); ids[text.element] = id } else { rows[id].merge(row, uniquingKeysWith: { _, new in new }) }
-                guard reason.hasPrefix("selected_") else { continue }
-                output.append(["node":id,"text":text.source,"box":box(text.frame),"textSource":text.value.isEmpty ? "AXStringForTextMarkerRange" : "AXValue","controlTextOwner":owner,"boxKind":"node_frame","selectionReason":reason,"uncertainty":"Native StaticText frame; glyph visibility unverified"])
-            }
-        }
-        candidates = output
-        return ["resolvedControls":resolved,"calls":queryCount,"elapsed":Date().timeIntervalSince(started)]
-    }
-}
+#endif

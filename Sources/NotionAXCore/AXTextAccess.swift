@@ -3,7 +3,7 @@ import ApplicationServices
 
 // Capture-scoped AX access shared by selection and opt-in research.
 package class AXTextAccess {
-    typealias Entry = [String: Any]
+    package typealias Entry = [String: Any]
     var queryCount = 0
     var lastParameterizedResult: Int32?
 
@@ -76,7 +76,8 @@ package class AXTextAccess {
     // determine whether a text node exists underneath macOS AX's platform tree.
     // This diagnostic follows reported live child IDs within the current tree.
     func internalTree(_ origin: AXUIElement, _ rootMarker: CFTypeRef, _ rootDescription: String,
-                      nodeLimit: Int = 64, lookup: (AXUIElement) -> Entry) -> (nodes: [Entry], complete: Bool, diagnostics: Entry) {
+                      nodeLimit: Int = 64, orderedDescendantsOnly: Bool = false, deadline: Date = .distantFuture,
+                      lookup: (AXUIElement) -> Entry) -> (nodes: [Entry], complete: Bool, diagnostics: Entry) {
         guard CFGetTypeID(rootMarker) == AXTextMarkerGetTypeID() else { return ([], false, ["reasons":["unsupported_marker_format"]]) }
         let marker = rootMarker as! AXTextMarker
         let length = AXTextMarkerGetLength(marker)
@@ -100,8 +101,9 @@ package class AXTextAccess {
         }
 
         func branches(_ description: String, _ depth: Int, _ inherited: String) -> [(Int32, Int, String)] {
-            ids(description, "labelledby_ids").map { ($0, depth, "labelledby") } +
-            ids(description, "child_ids").map { ($0, depth, inherited) }
+            let children = ids(description, "child_ids").map { ($0, depth, inherited) }
+            if orderedDescendantsOnly { return children }
+            return ids(description, "labelledby_ids").map { ($0, depth, "labelledby") } + children
         }
 
         var pending = branches(rootDescription, 1, "child")
@@ -110,6 +112,7 @@ package class AXTextAccess {
         var issues: [Entry] = []
         var maximumDepth = 0
         while !pending.isEmpty, read.count <= nodeLimit {
+            guard Date() < deadline else { break }
             let (id, depth, relation) = pending.removeFirst()
             guard read.insert(id).inserted else { continue }
             maximumDepth = max(maximumDepth, depth)
@@ -124,21 +127,30 @@ package class AXTextAccess {
                 continue
             }
             var row: Entry = ["id":id,"depth":depth,"relation":relation,"description":description]
-            if description.hasPrefix("id=\(id) staticText"),
-               let element = asElement(param(origin,"AXUIElementForTextMarker",child)) {
-                row["node"] = lookup(element)
+            if description.hasPrefix("id=\(id) staticText") {
+                if let element = asElement(param(origin,"AXUIElementForTextMarker",child)) {
+                    row["node"] = lookup(element)
+                } else if orderedDescendantsOnly {
+                    incomplete = true
+                    issues.append(["reason":"static_text_unavailable", "id":id, "depth":depth])
+                }
             }
             found.append(row)
             if !description.hasPrefix("id=\(id) staticText") {
                 let children = branches(description, depth + 1, relation)
-                if depth < 16 { pending += children }
+                if depth < 16 {
+                    // Labels may mix raw text and nested spans. Breadth-first
+                    // traversal would put a later sibling before nested text.
+                    if orderedDescendantsOnly { pending.insert(contentsOf: children, at: 0) }
+                    else { pending += children }
+                }
                 else if !children.isEmpty {
                     incomplete = true
                     issues.append(["reason":"depth_limit", "id":id, "depth":depth, "pendingChildIDs":children.map { $0.0 }])
                 }
             }
         }
-        if !pending.isEmpty { issues.append(["reason":"node_limit"]) }
+        if !pending.isEmpty && read.count > nodeLimit { issues.append(["reason":"node_limit"]) }
         return (found, pending.isEmpty && !incomplete, [
             "reasons":Array(Set(issues.compactMap { $0["reason"] as? String })).sorted(),
             "issues":issues, "visitedNodes":read.count, "maximumDepth":maximumDepth,

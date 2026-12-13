@@ -2,7 +2,9 @@ import AppKit
 import ApplicationServices
 
 // Resolve native text before line extraction. Each instance lives for one capture.
-package final class ControlTextResolver: AXTextAccess {
+package class ControlTextResolver: AXTextAccess {
+    package override init() { super.init() }
+
     struct Text {
         let element: AXUIElement
         let parent: AXUIElement?
@@ -21,6 +23,10 @@ package final class ControlTextResolver: AXTextAccess {
         var internalTextAttempted = false
         var complete = true
         var diagnostics: Entry = [:]
+        var titleRetry: Entry?
+        // Only native control titles require coverage, including when retried
+        // via the internal tree. SVG/sidebar action names are diagnostic only.
+        var titleCovered: Bool?
     }
 
     private var verifyTextParents = false
@@ -110,8 +116,113 @@ package final class ControlTextResolver: AXTextAccess {
         return nil
     }
 
-    func resolve(_ element: AXUIElement, header: Bool, internalText: Bool,
-                 neighbors: [AXUIElement], deadline: Date, documentTab: Bool = false, diagram: Bool = false) -> Result {
+    private func internalTexts(_ element: AXUIElement, start: AXTextMarker,
+                               deadline: Date, nodeLimit: Int, forTitle: Bool) -> Result {
+        var result = Result(internalTextAttempted: true)
+        guard Date() < deadline,
+              let description = param(element, "AXTextMarkerNodeDebugDescription", start) as? String else {
+            result.status = "internal_text_description_unavailable"
+            result.complete = false
+            return result
+        }
+        var texts: [Text] = []
+        var missingText = false
+        let tree = internalTree(element, start, description, nodeLimit: nodeLimit,
+                                orderedDescendantsOnly: forTitle, deadline: deadline) { anchor in
+            guard Date() < deadline,
+                  let found = self.text(anchor, owner: element, method: "internal_child_text",
+                                        internalOwnership: !forTitle) else {
+                missingText = true
+                return [:]
+            }
+            if !texts.contains(where: { CFEqual($0.element, found.element) }) {
+                texts.append(found)
+            }
+            return [:]
+        }
+        let deadlineExceeded = Date() >= deadline
+        result.diagnostics = tree.diagnostics
+        result.diagnostics["deadlineExceeded"] = deadlineExceeded
+        var reasons = tree.diagnostics["reasons"] as? [String] ?? []
+        if deadlineExceeded { reasons.append("deadline_exceeded") }
+        if forTitle && missingText { reasons.append("unverified_static_text") }
+        result.diagnostics["reasons"] = reasons
+        result.diagnostics["recoveredTexts"] = texts.map(verificationRecord)
+        result.complete = tree.complete && reasons.isEmpty
+        result.texts = texts
+        result.status = result.complete ? "internal_text_resolved" : "internal_text_incomplete"
+        return result
+    }
+
+    private func verificationRecord(_ text: Text) -> Entry {
+        ["text":text.source, "frame":rect(text.frame), "method":text.method]
+    }
+
+    private func returnedText(_ element: AXUIElement, endpoint: AXTextMarker,
+                              fromEnd: Bool, deadline: Date) -> Text? {
+        let previous = "AXPreviousTextMarkerForTextMarker", next = "AXNextTextMarkerForTextMarker"
+        guard Date() < deadline, var position = param(element, fromEnd ? next : previous, endpoint) else { return nil }
+        for _ in 0..<2 {
+            guard Date() < deadline, let moved = param(element, fromEnd ? previous : next, position) else { break }
+            position = moved
+            if let found = fromMarker(position, owner: element, method: "character_return") { return found }
+        }
+        return nil
+    }
+
+    private func completeTitle(_ title: String, result: inout Result, owner: AXUIElement,
+                               ownerFrame: CGRect, filterTiny: Bool, range: AXTextMarkerRange,
+                               triedEnd: Bool, deadline: Date) {
+        guard let first = result.texts.first else { return }
+        result.titleCovered = AXTextRecoveryPolicy.coversTitle(title, recovered: [first.source])
+        guard result.titleCovered == false, !result.emptyRange, Date() < deadline,
+              AXTextRecoveryPolicy.isTitleFragment(first.source, of: title) else { return }
+        let before = queryCount
+        result.status = "control_title_not_covered"
+        var observed = [first]
+        defer {
+            result.titleRetry = ["calls":queryCount-before, "nativeTexts":observed.map(verificationRecord)]
+        }
+        func usable(_ text: Text) -> Bool {
+            text.frame.intersects(ownerFrame) && (!filterTiny || (text.frame.width > 1 && text.frame.height > 1))
+        }
+        // Reuse the native range. Never repeat an end probe if it was the
+        // original path, or use the same AX handle twice for a repeated word.
+        if !triedEnd, let last = returnedText(owner, endpoint: AXTextMarkerRangeCopyEndMarker(range),
+                                             fromEnd: true, deadline: deadline),
+           !CFEqual(first.element, last.element) {
+            observed.append(last)
+            if usable(first), usable(last), Date() < deadline,
+               AXTextRecoveryPolicy.matchesSplitTitle(title, recovered: observed.map(\.source)) {
+                result.texts = observed
+                result.titleCovered = true
+                result.status = "native_endpoints_resolved"
+                return
+            }
+        }
+        // An accessible action name may contain non-visible instructions.
+        // Only walk a small subtree when the native range confirms the label.
+        guard Date() < deadline,
+              let whole = param(owner, "AXStringForTextMarkerRange", range) as? String,
+              AXTextRecoveryPolicy.matchesSplitTitle(title, recovered: [whole]) else { return }
+        let tree = internalTexts(owner, start: AXTextMarkerRangeCopyStartMarker(range),
+                                 deadline: deadline, nodeLimit: 16, forTitle: true)
+        result.internalTextAttempted = true
+        result.diagnostics = tree.diagnostics
+        result.complete = tree.complete
+        guard tree.complete, tree.texts.allSatisfy(usable),
+              AXTextRecoveryPolicy.matchesSplitTitle(title, recovered: tree.texts.map(\.source)) else {
+            if !tree.complete { result.status = tree.status }
+            return
+        }
+        result.texts = tree.texts
+        result.titleCovered = true
+        result.status = "internal_title_resolved"
+    }
+
+    private func resolve(_ element: AXUIElement, title: String, ownerFrame: CGRect, filterTiny: Bool,
+                         header: Bool, internalText: Bool,
+                         neighbors: [AXUIElement], deadline: Date, documentTab: Bool = false, diagram: Bool = false) -> Result {
         guard Date() < deadline,
               let raw = param(element, "AXTextMarkerRangeForUIElement", element),
               CFGetTypeID(raw) == AXTextMarkerRangeGetTypeID() else { return Result() }
@@ -125,58 +236,24 @@ package final class ControlTextResolver: AXTextAccess {
         // Restrict this fallback to their observed semantic ancestry; other
         // empty controls retain the existing no-extra-query path.
         if internalText || (documentTab && empty) {
-            result.internalTextAttempted = true
-            // Sidebar/document tab text can be absent from text navigation.
-            // SVG can contain multiple labels; enumerate real StaticText children.
-            // Chromium 156's serialization is checked by internalTree before
-            // constructing any child marker. Unsupported formats stay unresolved.
-            guard let description = param(element, "AXTextMarkerNodeDebugDescription", start) as? String else {
-                result.status = "internal_text_description_unavailable"
-                return result
-            }
-            var texts: [Text] = []
-            let tree = internalTree(element, start, description, nodeLimit: diagram ? 128 : 64) { anchor in
-                if Date() < deadline,
-                   let found = self.text(anchor, owner: element,
-                                         method: "internal_child_text", internalOwnership: true),
-                   !texts.contains(where: { CFEqual($0.element, found.element) }) {
-                    texts.append(found)
-                }
-                return [:]
-            }
-            let deadlineExceeded = Date() >= deadline
-            result.diagnostics = tree.diagnostics
-            result.diagnostics["deadlineExceeded"] = deadlineExceeded
-            if deadlineExceeded {
-                result.diagnostics["reasons"] = (result.diagnostics["reasons"] as? [String] ?? []) + ["deadline_exceeded"]
-            }
-            result.diagnostics["recoveredTexts"] = texts.map { ["text":$0.source,"frame":rect($0.frame),"method":$0.method] as Entry }
-            result.complete = tree.complete && !deadlineExceeded
-            result.texts = texts
-            result.status = result.complete ? "internal_text_resolved" : "internal_text_incomplete"
-            return result
+            return internalTexts(element, start: start, deadline: deadline,
+                                 nodeLimit: diagram ? 128 : 64, forTitle: false)
         }
 
+        var triedEnd = false
         if header, let found = fromMarker(
             param(element, "AXLineTextMarkerRangeForTextMarker", start),
             owner: element, method: "header_line_start") {
             result.texts = [found]
         }
         if result.texts.isEmpty && !empty {
-            for (endpoint, outward, inward) in [
-                (start, "AXPreviousTextMarkerForTextMarker", "AXNextTextMarkerForTextMarker"),
-                (end, "AXNextTextMarkerForTextMarker", "AXPreviousTextMarkerForTextMarker")
-            ] {
-                guard Date() < deadline, var position = param(element, outward, endpoint) else { continue }
-                for _ in 0..<2 {
-                    guard let moved = param(element, inward, position) else { break }
-                    position = moved
-                    if let found = fromMarker(position, owner: element, method: "character_return") {
-                        result.texts = [found]
-                        break
-                    }
+            if let first = returnedText(element, endpoint: start, fromEnd: false, deadline: deadline) {
+                result.texts = [first]
+            } else {
+                triedEnd = true
+                if let last = returnedText(element, endpoint: end, fromEnd: true, deadline: deadline) {
+                    result.texts = [last]
                 }
-                if !result.texts.isEmpty { break }
             }
             if result.texts.isEmpty,
                let found = fromMarker(param(element, "AXLineTextMarkerRangeForTextMarker", start),
@@ -209,13 +286,15 @@ package final class ControlTextResolver: AXTextAccess {
         result.status = result.texts.isEmpty
             ? (empty ? "empty_native_text_range" : "text_unavailable")
             : "native_text_resolved"
+        completeTitle(title, result: &result, owner: element, ownerFrame: ownerFrame,
+                      filterTiny: filterTiny, range: range, triedEnd: triedEnd, deadline: deadline)
         return result
     }
 }
 
 extension ControlTextResolver {
-    func apply(rows: inout [Entry], elements: inout [AXUIElement], candidates: inout [Entry],
-               deadline: Date, filterTiny: Bool) -> Entry {
+    package func apply(rows: inout [Entry], elements: inout [AXUIElement], candidates: inout [Entry],
+                       deadline: Date, filterTiny: Bool) -> Entry {
         let started = Date()
         var ids = Dictionary(elements.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let controls = rows.indices.filter { ["AXButton", "AXPopUpButton", "AXRadioButton"].contains(rows[$0]["role"] as? String ?? "") }
@@ -243,8 +322,21 @@ extension ControlTextResolver {
             let ownerFrame = frame(rows[owner])!
             let neighbors = rows[owner]["surfaceKind"] as? String == "tabbar" ? controls.filter { $0 != owner && frame(rows[$0]).map { ownerFrame.contains($0) } == true }.map { elements[$0] } : []
             let before = queryCount
-            let found = resolve(elements[owner], header: classes.contains("notion-table-view-header-row"), internalText: internalText, neighbors: neighbors, deadline: deadline, documentTab: documentTab, diagram: diagram)
-            rows[owner]["controlTextResolution"] = ["status":found.status,"complete":found.complete,"calls":queryCount-before,"textCount":found.texts.count,"chromiumInternalPath":found.internalTextAttempted,"internalTraversal":found.diagnostics]
+            let title = candidate["text"] as? String ?? ""
+            let found = resolve(elements[owner], title: title, ownerFrame: ownerFrame, filterTiny: filterTiny,
+                                header: classes.contains("notion-table-view-header-row"), internalText: internalText,
+                                neighbors: neighbors, deadline: deadline, documentTab: documentTab, diagram: diagram)
+            var resolution: Entry = ["status":found.status,"complete":found.complete,"calls":queryCount-before,
+                "textCount":found.texts.count,"chromiumInternalPath":found.internalTextAttempted,
+                "internalTraversal":found.diagnostics]
+            resolution["titleRetry"] = found.titleRetry
+            resolution["titleCovered"] = found.titleCovered
+            resolution["requiresTitleCoverage"] = found.titleCovered != nil
+            if found.titleCovered == nil && found.complete && !found.texts.isEmpty {
+                // Existing SVG/sidebar titles describe actions rather than content.
+                resolution["titleCovered"] = AXTextRecoveryPolicy.coversTitle(title, recovered:found.texts.map(\.source))
+            }
+            rows[owner]["controlTextResolution"] = resolution
             // Never replace a whole control with a partial private-tree walk.
             guard found.complete, !found.texts.isEmpty else {
                 if found.status == "empty_native_text_range" {
@@ -253,14 +345,7 @@ extension ControlTextResolver {
                 } else { output.append(candidate) }
                 continue
             }
-            // Internal SVG/sidebar titles describe actions rather than content.
-            // For native title recovery require full coverage, not one icon or
-            // the first line of a multiline cell. This uses already-read text.
-            let titleCovered = AXTextRecoveryPolicy.coversTitle(candidate["text"] as? String ?? "", recovered:found.texts.map(\.source))
-            var resolution = rows[owner]["controlTextResolution"] as! Entry
-            resolution["titleCovered"] = titleCovered
-            rows[owner]["controlTextResolution"] = resolution
-            if !found.internalTextAttempted && !titleCovered {
+            if found.titleCovered == false {
                 output.append(candidate)
                 continue
             }
