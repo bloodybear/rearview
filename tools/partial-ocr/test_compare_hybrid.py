@@ -7,6 +7,11 @@ from compare_hybrid import summarize
 
 
 class HybridMeasurementTests(unittest.TestCase):
+    def test_rejects_gaps_in_measurement_window(self):
+        self.run["burstTimelineIncomplete"] = True
+        with self.assertRaisesRegex(ValueError, "missing events"):
+            self.score()
+
     def setUp(self):
         self.applied = {0: 1, 1: 2, 2: 3, 3: 3.15, 4: 3.30, 5: 3.45}
         self.run = {

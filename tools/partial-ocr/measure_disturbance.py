@@ -34,14 +34,20 @@ def measure(app, fixture, cell, kind, sensitivity):
 
 
 def summarize(cell, kind, sensitivity):
-    run = json.loads((cell/"live.json").read_text())["runs"][0]
+    data = json.loads((cell/"live.json").read_text())
+    assert data["overlay"] and data["nativeTranslation"] and data["progressive"] and not data["protectsNonSourceText"]
+    assert data["captureFPS"] == 12 and data["burstPeriodMS"] == 100
+    assert data.get("sensitivity", "normal") == sensitivity
+    run, = data["runs"]
+    assert run["provider"] == "yomi" and run["enabled"]
     applied = {e["serial"]: e for e in map(json.loads, (cell/"control.json.events.jsonl").read_text().splitlines())}
     commands = run["burstCommands"]
     assert len(commands) == 40 and all(applied[c["serial"]]["kind"] == kind for c in commands)
     start = applied[commands[0]["serial"]]["appliedAt"]
     end = applied[commands[-1]["serial"]]["appliedAt"] + .10
     events = run["events"]
-    assert run["burstSettled"] and events[0]["uptime"] < start and events[-1]["uptime"] >= end
+    assert run["burstSettled"] and not run.get("burstTimelineIncomplete")
+    assert events[0]["uptime"] < start and events[-1]["uptime"] >= end
     decisions = [e["fields"] for e in events if start <= e["uptime"] < end and e["name"] == "change.analyzed"]
     assert decisions
     ids = {f["frameID"] for f in decisions}

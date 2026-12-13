@@ -4,6 +4,33 @@ import Darwin
 @preconcurrency import ScreenCaptureKit
 @preconcurrency import Translation
 
+/// A burst of full OCR requests can evict its first captures from the
+/// diagnostic ring before the final audit. Keep just the events used by
+/// the benchmark for the duration of this run. The app's limits stay fixed.
+struct OCRBurstTimeline {
+    private var retained: [DiagnosticEvent] = []
+    private(set) var lastSequence: UInt64 = 0
+    private(set) var incomplete = false
+
+    mutating func record(_ event: DiagnosticEvent) {
+        guard event.sequence > lastSequence else { return }
+        if lastSequence > 0, event.sequence != lastSequence + 1 { incomplete = true }
+        lastSequence = event.sequence
+        switch event.name {
+        case "session.start", "capture.received", "change.analyzed", "display.drawn",
+             "ocr.preview.drawn", "ocr.request", "ocr.hybrid.yomi",
+             "ocr.comparison", "ocr.scroll.comparison":
+            retained.append(event)
+        default: break
+        }
+    }
+
+    func merging(_ recent: [DiagnosticEvent]) -> [DiagnosticEvent] {
+        guard let first = recent.first else { return retained }
+        return Array(retained.prefix { $0.sequence < first.sequence }) + recent
+    }
+}
+
 /// Controlled A/B: source changes -> installed native translation -> actual mirror draw.
 @MainActor enum OCRComparisonLiveRunner {
     private final class Output: SessionOutputSink {
@@ -258,10 +285,11 @@ import Darwin
                         }
                         if hasTranslation && changed != original { targetStates[String(frame.frameID)] = changed }
                     }
-                    var lastSequence: UInt64 = 0
+                    var timeline = OCRBurstTimeline()
                     let burstCPU = cpu(), burstStart = DispatchTime.now().uptimeNanoseconds
                     func collectBurstDisplays() {
-                        for event in c.diagnosticEventsForMeasurement where event.sequence > lastSequence {
+                        for event in c.diagnosticEventsForMeasurement where event.sequence > timeline.lastSequence {
+                            timeline.record(event)
                             guard event.uptime >= Double(burstStart)/1e9 else {continue}
                             let fields = event.fields
                             if progressive, event.name == "ocr.preview.drawn", let shown = fields["frameID"],
@@ -278,7 +306,6 @@ import Darwin
                                 draw["targetChanged"] = targetStates[id]
                                 burstDisplays.append(draw)
                             }
-                            lastSequence = max(lastSequence,event.sequence)
                         }
                     }
                     var burstInputCPUPercent = 0.0
@@ -345,8 +372,9 @@ import Darwin
                             .write(to: root.appendingPathComponent("\(choice.rawValue)-\(enabled)-composite.png"))
                     }
                     let snapshot=c.diagnosticSnapshot()
-                    let events=try JSONSerialization.jsonObject(with:JSONEncoder().encode(snapshot.events))
+                    let events=try JSONSerialization.jsonObject(with:JSONEncoder().encode(timeline.merging(snapshot.events)))
                     runs.append(["provider":choice.rawValue,"enabled":enabled,"events":events,"idleCPUPercent":idlePercent,"burstInputCPUPercent":burstInputCPUPercent,"burstWindowCPUSeconds":burstWindowCPUSeconds,"burstWindowSeconds":burstWindowSeconds,"burstCPUPercent":burstCPUPercent,"burstDisplays":burstDisplays,"burstCommands":burstCommands,"burstSettled":burstSettled])
+                    runs[runs.count - 1]["burstTimelineIncomplete"] = timeline.incomplete
                     if verifyRevisions { runs[runs.count - 1]["revisionSubmissions"] = revisionSubmissions }
                     try write()
                     guard burstSettled else { throw CocoaError(.coderValueNotFound) }

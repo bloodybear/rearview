@@ -61,6 +61,8 @@ def summarize(path, applied, burst_period_ms=None):
     if len(data["runs"]) != 1 or not data["rows"] or len(data["rows"]) != data["repetitions"]:
         raise ValueError("missing isolated input samples")
     run = data["runs"][0]
+    if run.get("burstTimelineIncomplete"):
+        raise ValueError("missing events during burst sampling")
     if burst_period_ms is not None and (data.get("burstPeriodMS") != burst_period_ms
                                         or not run.get("revisionSubmissions")):
         raise ValueError("this build did not record the requested burst period and revisions")
@@ -209,6 +211,11 @@ def main():
                                     (root / "control.json.events.jsonl").read_text().splitlines())}
                                 data = json.loads((cell / "live.json").read_text())
                                 actual = data["progressive"]
+                                if (data["captureFPS"] != args.fps or data["minimumIntervalMS"] != (args.full_ms or interval)
+                                        or data["partialMinimumIntervalMS"] != args.partial_ms):
+                                    raise ValueError("unexpected capture or refresh interval")
+                                if data.get("sensitivity", "normal") != args.sensitivity:
+                                    raise ValueError("unexpected change sensitivity")
                                 if data["runs"][0]["enabled"] == args.no_partial:
                                     raise ValueError("unexpected partial setting")
                                 if "scrollEnabled" in data and data["scrollEnabled"] != (not args.no_partial and not args.no_scroll):

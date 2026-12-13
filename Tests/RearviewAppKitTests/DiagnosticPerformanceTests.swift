@@ -5,6 +5,27 @@ import ApplicationServices
 @testable import NotionAXCore
 
 final class DiagnosticPerformanceTests:XCTestCase {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    func testBenchmarkKeepsCaptureTimesAcrossDiagnosticEviction() {
+        func record(_ sequence: UInt64, _ name: String) -> DiagnosticEvent {
+            .init(sequence: sequence, date: Date(), uptime: Double(sequence), name: name, frame: nil, fields: [:])
+        }
+        var timeline = OCRBurstTimeline()
+        let first = record(1, "capture.received")
+        timeline.record(first)
+        timeline.record(first)
+        for i in 2...5_100 { timeline.record(record(UInt64(i), "processing.status")) }
+        let second = record(5_101, "ocr.request")
+        let draw = record(5_102, "ocr.preview.drawn")
+        timeline.record(second)
+        timeline.record(draw)
+        let recent = [draw, record(5_103, "processing.status")]
+        XCTAssertEqual(timeline.merging(recent).map(\.sequence), [1, 5_101, 5_102, 5_103])
+        XCTAssertFalse(timeline.incomplete)
+        timeline.record(record(5_104, "display.drawn"))
+        XCTAssertTrue(timeline.incomplete)
+    }
+#endif
     func event(_ frame:UUID? = nil, fields:[String:String] = [:], date:Date = Date()) -> DiagnosticEvent {
         .init(sequence:1,date:date,uptime:1,name:"ax.access",frame:frame,fields:fields)
     }
