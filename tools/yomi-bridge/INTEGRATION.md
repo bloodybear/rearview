@@ -1,8 +1,8 @@
 # OCR engine integration
 
-The global OCR Engine menu is under Settings → Capture and Recognition → OCR
-Execution. Vision is the default, including existing installations. Unknown
-stored values resolve to Vision. Reset Settings removes `ocr.provider`.
+Settings → Translation & Recognition → OCR Engine preserves an existing
+selection. Missing or unknown values resolve to [Hybrid](../partial-ocr/HYBRID_OCR.md).
+Reset Settings removes `ocr.provider` and restores Hybrid.
 
 Vision keeps its existing text/document request, scaling, language configuration,
 confidence/language filtering, geometry and refinement behavior. The historical

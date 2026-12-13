@@ -178,6 +178,8 @@ Choose **Settings…** (`⌘,`) from the Rearview icon in the menu bar.
 
 Set the translation direction, English translation and non-source text protection. AX reads document structure when capturing Notion alone. AX coordinate correction aligns translations during scrolling. Other targets use OCR.
 
+**Hybrid** is the default OCR engine. Rearview keeps your saved choice on upgrade.
+
 - **Vision**, **Yomi** and **Hybrid** save their filters, font size corrections and refresh settings separately. Existing preferences are copied once on upgrade.
 - Hybrid reads with Yomi first and confirms with Vision. Manual refresh uses Vision. Font size and language apply to confirmation. Set the preview font size and confidence filter in **Advanced OCR**.
 - In standalone Vision, Advanced OCR includes automatic and manual strategies, refinement conditions, input scale and language correction.

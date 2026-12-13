@@ -1861,6 +1861,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 
     func testNewestPendingFrameRunsAfterInFlightOCRFinishes() async throws {
+        // The single-pass scheduler has no separate hybrid preview to cancel.
+        let previous = UserDefaults.standard.object(forKey: OCRProvider.defaultsKey)
+        defer { UserDefaults.standard.set(previous, forKey: OCRProvider.defaultsKey) }
+        OCRProviderChoice.vision.save()
         // Exercise full-refresh scheduling independently of partial-result reuse.
         let defaults = UserDefaults.standard
         let previousPartial = defaults.object(forKey: OCRPartialPreference.key)
@@ -1985,6 +1989,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
 
     func testPausedContentRevisionDiscardsLateTranslationResult() async throws {
+        // The single-pass scheduler has no separate hybrid preview to cancel.
+        let previous = UserDefaults.standard.object(forKey: OCRProvider.defaultsKey)
+        defer { UserDefaults.standard.set(previous, forKey: OCRProvider.defaultsKey) }
+        OCRProviderChoice.vision.save()
         let translationGate = TestGate()
         let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
         let translator = TestTranslationProvider(

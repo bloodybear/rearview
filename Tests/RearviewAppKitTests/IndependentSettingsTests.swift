@@ -29,6 +29,33 @@ import XCTest
 }
 
 final class IndependentSettingsTests: XCTestCase {
+    func testRecommendedDefaultsAndExplicitEngineChoices() throws {
+        let name = "Recommended.\(UUID())"
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+
+        func checkDefaults() {
+            XCTAssertEqual(OCRProviderChoice.load(from: d), .hybrid)
+            XCTAssertEqual(MirrorUpdateStyle.load(from: d), .progressive)
+            XCTAssertEqual(RefreshTiming.load(from: d).preset, .balanced)
+            XCTAssertEqual(ChangeSensitivity.load(from: d), .normal)
+            XCTAssertTrue(OCRPartialPreference.enabled(in: d))
+            XCTAssertTrue(OCRScrollPreference.enabled(in: d))
+            XCTAssertTrue(AXPartialPreference.enabled(in: d))
+            XCTAssertTrue(AXScrollPreference.enabled(in: d))
+            XCTAssertTrue(AXCoordinateCorrection.load(from: d))
+        }
+
+        checkDefaults()
+        for choice in OCRProviderChoice.allCases {
+            choice.save(to: d)
+            OCRProfile.migrate(in: d)
+            XCTAssertEqual(OCRProviderChoice.load(from: d), choice)
+            AppSettings.reset(to: d)
+            checkDefaults()
+        }
+    }
+
     func testLegacyValuesCopyOnlyOnceIncludingDisabledTogglesAndReset() throws {
         let name = "Legacy.\(UUID())"
         let d = try XCTUnwrap(UserDefaults(suiteName: name))

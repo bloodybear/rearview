@@ -1598,7 +1598,7 @@ enum OCRProviderChoice: String, CaseIterable, Sendable {
     var title: String { self == .hybrid ? L10n.text("하이브리드 (Yomi + Vision)") : provider.title }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        Self(rawValue: defaults.string(forKey: OCRProvider.defaultsKey) ?? "") ?? .vision
+        Self(rawValue: defaults.string(forKey: OCRProvider.defaultsKey) ?? "") ?? .hybrid
     }
 
     func save(to defaults: UserDefaults = .standard) {

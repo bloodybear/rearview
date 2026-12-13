@@ -146,12 +146,12 @@ import AppKit
                 reset.performClick(nil)
                 clickTimer.invalidate();timeoutTimer.invalidate()
                 try require(confirmation.clicked,"Reset confirmation was not clicked")
-                try require(OCRProviderChoice.load() == .vision && OCRPartialPreference.enabled(),"Reset did not restore engine/shared defaults")
+                try require(OCRProviderChoice.load() == .hybrid && OCRPartialPreference.enabled(),"Reset did not restore engine/shared defaults")
                 try require(defaults.object(forKey:OCRProviderSettings.partialIntervalKey) == nil,"Reset retained the new partial setting")
                 try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 500 && OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 250,"Reset did not clear both engine intervals")
                 try require(defaults.object(forKey:OCRProviderSettings.visionPartialIntervalKey) == nil,"Reset retained Vision partial")
                 try require(HybridTiming.load() == .balanced && MirrorUpdateStyle.load() == .progressive, "Reset retained hybrid settings or the old display style")
-                result["resetDefaultProvider"]="vision";result["resetSharedPartialEnabled"]=true
+                result["resetDefaultProvider"]=OCRProviderChoice.load().rawValue;result["resetSharedPartialEnabled"]=true
                 try category("번역 및 인식");try select(.yomi)
                 try require(try field(OCRProfile.active().fullKey).integerValue == 250,"Reset UI full value mismatch")
                 let partial=try field(OCRProfile.active().partialKey)

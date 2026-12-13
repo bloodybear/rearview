@@ -177,17 +177,17 @@ python3 -m unittest discover -s Tests/ScriptTests -v
 
 ### OCR engine
 
-Settings → OCR → OCR Engine offers three choices.
+Settings → Translation & Recognition → OCR Engine offers three choices.
 
 | Choice | Automatic OCR | Manual OCR and AX image OCR |
 | --- | --- | --- |
-| Vision (default) | Configured realtime and refinement workflow | Vision |
+| Vision | Configured realtime and refinement workflow | Vision |
 | Yomi | Single pass with the bundled CJK model and four Go line workers | Yomi |
-| Hybrid (Yomi + Vision) | Vision confirmation with optional Yomi assistance | Vision |
+| Hybrid (Yomi + Vision) (default) | Vision confirmation with optional Yomi assistance | Vision |
 
-AX and all three OCR choices use the same 32×24 change detector. It checks
-small pixel changes within cells even with progressive display and partial
-updates turned off. It holds an isolated caret-shaped change for up to
+AX and all three OCR choices share a sampled change detector. Sensitivity
+controls how it responds to small edits. The 32×24 grid helps estimate
+movement. The detector holds an isolated caret-shaped change for up to
 800 ms so a blinking insertion point can return to its original state
 without triggering another recognition pass.
 
@@ -202,11 +202,12 @@ timing depends on the configured intervals and whether changes continue.
 A Yomi failure in Hybrid leaves Vision available. Standalone Yomi reports
 its own errors. The AX text path is independent of the OCR engine choice.
 
-Vision and Yomi remember their own intervals, confidence filters and font size
-corrections. Default full intervals are 500 ms for Vision and 250 ms for Yomi.
-Both default to 50 ms for partial updates. The Hybrid pane edits Vision
-settings. Select Yomi to adjust its settings, then switch back to Hybrid.
-Reset All Settings resets both engines and selects Vision.
+Each choice saves its own intervals, confidence filters and font size
+corrections. Hybrid has separate settings for Yomi previews and Vision
+confirmation. The [balanced preset](tools/partial-ocr/SETTINGS_PROFILES.md)
+uses 250 ms for Yomi, 500 ms for Vision and 50 ms for partial updates.
+Rearview keeps a saved engine choice on upgrade. With no saved choice,
+including after Reset All Settings, it uses Hybrid.
 
 See the [automatic refresh measurements](tools/partial-ocr/REFRESH_ARCHITECTURE.md)
 and [hybrid OCR limitations](tools/partial-ocr/HYBRID_OCR.md) for the difference
