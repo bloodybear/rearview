@@ -6,7 +6,7 @@ import subprocess
 import time
 
 
-def measure(app, fixture, cell, kind, sensitivity):
+def measure(app, fixture, cell, kind, sensitivity, preparation):
     cell.mkdir()
     pidfile, control = cell / "pid", cell / "control.json"
     with (cell / "fixture.log").open("w") as log:
@@ -22,7 +22,7 @@ def measure(app, fixture, cell, kind, sensitivity):
             command = [app/"Contents/MacOS/Rearview", "--verify-comparison-live", str(proc.pid), control, cell,
                        "--document", "--overlay", "--only-enabled", "--yomi-only", "--progressive",
                        "--interval", "250", "--partial-interval", "50", "--capture-fps", "12", "--burst", "--burst-period-ms", "100",
-                       "--scenario", "sentence", "--repeats", "2", "-translation.protectNonSourceText", "NO",
+                       "--scenario", preparation, "--repeats", "2", "-translation.protectNonSourceText", "NO",
                        "-translation.includeEnglish", "NO", "-ocr.scrollUpdates.enabled", "YES",
                        "-captureChangeSensitivity", sensitivity]
             with (cell / "app.log").open("w") as stream:
@@ -63,6 +63,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("apps", type=Path, nargs="+", help="One or more signed development apps")
     parser.add_argument("--sensitivity", default="normal", choices=["low", "normal", "high"])
+    parser.add_argument("--preparation", choices=["sentence", "broad"], default="sentence",
+                        help="Warm up with one edited row or all rows before the same 40 test inputs")
     parser.add_argument("--kinds", nargs="+", default=["noise", "marker"], choices=["noise", "marker", "still"])
     args = parser.parse_args()
     root = args.output.resolve()
@@ -71,8 +73,9 @@ def main():
     subprocess.run(["swiftc", str(Path(__file__).with_name("fixture.swift")), "-o", fixture], check=True)
     for index, app in enumerate(args.apps):
         for kind in args.kinds:
-            row = measure(app.resolve(), fixture, root/f"{index}-{kind}", kind, args.sensitivity)
+            row = measure(app.resolve(), fixture, root/f"{index}-{kind}", kind, args.sensitivity, args.preparation)
             row["app"] = str(app)
+            row["preparation"] = args.preparation
             with (root/"results.jsonl").open("a") as log:
                 print(json.dumps(row), file=log)
             print(row, flush=True)

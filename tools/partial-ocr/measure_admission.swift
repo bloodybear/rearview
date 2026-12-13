@@ -248,6 +248,18 @@ private struct Probe {
     }
 
     static func main() throws {
+        if CommandLine.arguments.contains("--share-frames") {
+            for frame in 0..<120 {
+                try autoreleasepool {
+                    try FileHandle.standardOutput.write(contentsOf: FramePixels(videoImage(frame))!.data)
+                }
+            }
+            return
+        }
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--play-share" {
+            try playVideo(CommandLine.arguments[2])
+            return
+        }
         if CommandLine.arguments.contains("--positions") {
             positions(dark: false)
             positions(dark: true)
@@ -266,6 +278,71 @@ private struct Probe {
                     test("\(kind)-\(Int(size.width))", sequence(images, scale), repeats: 2)
                 }
             }
+        }
+    }
+}
+
+/// A known screen-sharing sequence. Keep the header, document and marker
+/// stable between labeled inputs so that inter-frame coding is the only
+/// source of changes during the hold periods.
+private extension AdmissionSweep {
+    static let videoSize = CGSize(width: 960, height: 600)
+
+    static func videoImage(_ frame: Int) -> CGImage {
+        let bounds = CGRect(origin: .zero, size: videoSize)
+        let background = sample(videoSize, 1, "table", min(24, max(0, frame-71)))
+        let canvas = ChangeSamples.context(Int(videoSize.width), Int(videoSize.height))!
+        canvas.draw(background, in: bounds)
+        canvas.setFillColor(gray: 1, alpha: 1)
+        canvas.fill(CGRect(x: 80, y: 4, width: 800, height: 32))
+        let changed = (48..<72).contains(frame) && ((frame-48)/4).isMultiple(of: 2)
+        let label = NSAttributedString(string: changed ? "在庫  9" : "在庫  8",
+            attributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.black])
+        canvas.textPosition = CGPoint(x: 120, y: 12)
+        CTLineDraw(CTLineCreateWithAttributedString(label), canvas)
+        canvas.setFillColor(gray: 0.09, alpha: 1)
+        canvas.fill(CGRect(x: 260 + 23 * min(max(frame-23, 0), 24), y: 20, width: 4, height: 4))
+        return canvas.makeImage()!
+    }
+
+    static func videoFrameGroup(_ frame: Int) -> String {
+        switch frame {
+        case 24..<48: return "marker"
+        case 48..<72 where frame.isMultiple(of: 4): return "edit"
+        case 72..<96: return "scroll"
+        default: return "hold"
+        }
+    }
+
+    static func playVideo(_ encoding: String) throws {
+        let w = Int(videoSize.width), h = Int(videoSize.height)
+        let probes = Probe.all().filter { ["exact","old32","resized32","low","normal","high"].contains($0.name) }
+        var hits: [String: [String: Int]] = [:]
+        var totals: [String: Int] = [:]
+        for frame in 0..<120 {
+            try autoreleasepool {
+                let data = FileHandle.standardInput.readData(ofLength: w*h*4)
+                guard data.count == w*h*4, let provider = CGDataProvider(data: data as CFData),
+                      let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+                                          bytesPerRow: w*4, space: Measure.space, bitmapInfo: Measure.format,
+                                          provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+                else { throw CocoaError(.fileReadCorruptFile) }
+                let sample = Sample(id: frame, nanos: UInt64(frame)*83_333_333, image: image, scale: 1)
+                let group = videoFrameGroup(frame)
+                if frame > 0 { totals[group, default: 0] += 1 }
+                for probe in probes {
+                    let decision = probe.visit(sample)
+                    if frame > 0 && decision != "unchanged" { hits[group, default: [:]][probe.name, default: 0] += 1 }
+                }
+            }
+        }
+        guard FileHandle.standardInput.readData(ofLength: 1).isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        for (group, total) in totals.sorted(by: { $0.key < $1.key }) {
+            let results: [[String:Any]] = probes.map {
+                ["probe": $0.name, "changes": hits[group]?[$0.name] ?? 0, "tested": total]
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["input":encoding+"-"+group,"results":results], options: [.sortedKeys])
+            print(String(decoding: data, as: UTF8.self))
         }
     }
 }
