@@ -357,6 +357,7 @@ final class SessionCoordinator {
         regionBorder?.setInteractionsEnabled(available && selectionSuspension == nil)
         mirror?.setSessionReady(available && selectionSuspension == nil)
         if !available {
+            finishSelectionInteraction()
             windowTrackingTask?.cancel()
             windowTrackingTask = nil
         } else { startWindowTrackingIfNeeded() }
@@ -372,6 +373,7 @@ final class SessionCoordinator {
         guard isSessionActive, selectionSuspension == nil else { return nil }
         let token = UUID()
         selectionSuspension = token
+        finishSelectionInteraction()
         selectionTiming = SelectionTiming(token: token, beganAt: DispatchTime.now().uptimeNanoseconds)
         generation += 1
         windowTrackingTask?.cancel()
@@ -1640,6 +1642,10 @@ final class SessionCoordinator {
             waitingForTargetWindow = captureTarget.application?.anchorWindowID != nil
             selectionUpdateTask?.cancel()
             selectionUpdateTask = nil
+            if selectionInteractionActive {
+                finishSelectionInteraction()
+                startWindowTrackingIfNeeded()
+            }
             if mirror != nil {
                 workspaceVisibilityTask = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
@@ -2767,15 +2773,21 @@ final class SessionCoordinator {
         regionBorder?.setMirrorDocking(mirrorDockingState, seamFrame: window.dockingSeamFrame)
     }
 
-    private func handleInteractiveSelectionChange(
+    func handleInteractiveSelectionChange(
         rect: CGRect, screen: NSScreen, change: RegionBorderController.Change,
         finished: Bool, synchronizeBorder: Bool
     ) {
-        guard selectionSuspension == nil, sessionState == .running else { return }
+        guard selectionSuspension == nil, sessionState == .running,
+              !outsideActiveSpace, accessibilityPermissionAvailable else { return }
         if !selectionInteractionActive {
+            guard !finished || rect != selection || screen != selectedScreen else { return }
             selectionInteractionActive = true
             windowTrackingTask?.cancel()
             windowTrackingTask = nil
+            selectionUpdateTask?.cancel()
+            // The mirror transforms its last rendered image locally. Retire
+            // work for the old region once, before publishing any drag geometry.
+            invalidateCapturedContent()
         }
         selection = rect
         selectedScreen = screen
@@ -2791,10 +2803,18 @@ final class SessionCoordinator {
             )
         }
         mirror?.setSelectionFrame(rect)
-        if finished { mirror?.finishSelectionTransform() }
         guard finished else { return }
-        selectionInteractionActive = false
+        // Close the gap between mouse-up and the serialized capture update.
+        acceptingFrames = false
+        finishSelectionInteraction()
         scheduleSelectionUpdate(rect, screen: screen, reevaluateTarget: false)
+    }
+
+    // Disabling or hiding the border can discard the drag's mouse-up event.
+    private func finishSelectionInteraction() {
+        guard selectionInteractionActive else { return }
+        selectionInteractionActive = false
+        mirror?.finishSelectionTransform()
     }
 
     private func scheduleSelectionUpdate(
@@ -2806,7 +2826,7 @@ final class SessionCoordinator {
             guard !Task.isCancelled else { return }
             await self?.applySelection(
                 rect, screen: screen, reevaluateTarget: reevaluateTarget,
-                rebuildTrackingAnchor: true
+                finishingInteraction: true
             )
         }
     }
@@ -2814,7 +2834,7 @@ final class SessionCoordinator {
     func applySelection(
         _ rect: CGRect, screen: NSScreen? = nil, reevaluateTarget: Bool,
         trackingGeneration: Int? = nil, trackingRevision: Int? = nil,
-        rebuildTrackingAnchor: Bool = false
+        finishingInteraction: Bool = false
     ) async {
         guard let selectedScreen = screen ?? selectedScreen else { return }
         guard trackingGeneration == nil || trackingGeneration == generation else { return }
@@ -2823,7 +2843,7 @@ final class SessionCoordinator {
         let previousScreen = self.selectedScreen
         self.selectedScreen = selectedScreen
         selection = rect
-        invalidateCapturedContent()
+        if !finishingInteraction { invalidateCapturedContent() }
         let activeRevision = contentRevision
         let epoch = captureEpoch
         acceptingFrames = false
@@ -2836,7 +2856,7 @@ final class SessionCoordinator {
                 )
             }
         } catch {
-            guard captureEpoch == epoch else { return }
+            guard !Task.isCancelled, captureEpoch == epoch else { return }
             logger.error("Capture region update failed: \(error.localizedDescription, privacy: .public)")
             let ownsState = trackingGeneration == nil
                 || (generation == trackingGeneration && contentRevision == activeRevision)
@@ -2850,7 +2870,7 @@ final class SessionCoordinator {
             acceptingFrames = true
             return
         }
-        guard captureEpoch == epoch else { return }
+        guard !Task.isCancelled, captureEpoch == epoch else { return }
         guard generation == (trackingGeneration ?? generation),
               trackingRevision == nil || activeRevision == contentRevision else {
             acceptingFrames = true
@@ -2864,7 +2884,7 @@ final class SessionCoordinator {
         }
         mirror?.setSelectionFrame(rect)
         acceptingFrames = !captureSuspended
-        if rebuildTrackingAnchor, case .application = captureTarget, !selectionInteractionActive {
+        if finishingInteraction, case .application = captureTarget, !selectionInteractionActive {
             startWindowTrackingIfNeeded()
         }
     }
@@ -3063,8 +3083,7 @@ final class SessionCoordinator {
                 screen: newScreen,
                 reevaluateTarget: false,
                 trackingGeneration: activeGeneration,
-                trackingRevision: activeRevision,
-                rebuildTrackingAnchor: false
+                trackingRevision: activeRevision
             )
         }
         selectionUpdateTask = updateTask
@@ -3191,7 +3210,7 @@ final class SessionCoordinator {
         lastReceivedCaptureFrameID = frameID
         comparisonStreamIdentity = stamp
         updateWorkspaceVisibility()
-        guard acceptingFrames, !captureSuspended, selectionSuspension == nil else {
+        guard acceptingFrames, !captureSuspended, selectionSuspension == nil, !selectionInteractionActive else {
 #if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped",fields:["frameID":String(frameID),"reason":"capture_or_selection_suspended"])
 #endif

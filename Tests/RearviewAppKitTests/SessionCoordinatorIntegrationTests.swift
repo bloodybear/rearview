@@ -44,6 +44,10 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     private(set) var stopCount = 0
     private(set) var startedSelection: CGRect?
     private(set) var startedTarget: CaptureTarget?
+    private let regionLock = NSLock()
+    private var updatedRegions: [CGRect] = []
+    var regionUpdates: [CGRect] { regionLock.withLock { updatedRegions } }
+    var regionGate: TestGate?
     var startGate: TestGate?
     var stopGate: TestGate?
     var startError: Error?
@@ -73,7 +77,10 @@ private final class TestCaptureProvider: SessionCaptureProvider, @unchecked Send
     func updateRegion(
         selection: CGRect, screenFrame: CGRect, backingScale: CGFloat,
         displayID: CGDirectDisplayID?
-    ) async throws {}
+    ) async throws {
+        regionLock.withLock { updatedRegions.append(selection) }
+        if let regionGate { await regionGate.wait() }
+    }
 
     func updateTarget(displayID: CGDirectDisplayID, target: CaptureTarget) async throws {}
 
@@ -3209,6 +3216,150 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition(), file: file, line: line)
+    }
+
+    func testSelectionDragFreezesBothPresentationsUntilFinalCaptureForEveryEngine() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRProvider.defaultsKey, RefreshMode.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        let (screen, selection) = try makeScreenAndSelection()
+        let source = PreviewTestPage.image()
+        let target = CaptureTarget.application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame))
+        for style in MirrorUpdateStyle.allCases {
+            for provider in OCRProviderChoice.allCases.map(Optional.some) + [nil] {
+                let isAX = provider == nil
+                (provider ?? .vision).save()
+                let capture = TestCaptureProvider(), output = TestOutputSink()
+                let broker = TestTranslationProvider(translations: ["日本語": "번역"])
+                let ax = TestAXProvider(snapshot: try renderableAXFixture())
+                let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "日本語")]))
+                let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+                    ocr: ocr, ax: ax, outputSink: output, createsOutputWindow: false,
+                    initialTextExtractionMode: isAX ? .ax : .ocr)
+                coordinatorsUnderTest.append(coordinator)
+                try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: style,
+                    captureTarget: isAX ? target : .allContent)
+                coordinator.setRefreshMode(.automatic)
+                coordinator.setPaused(false)
+                capture.emit(source, frameID: 1)
+                try await waitFor { output.frames.last?.frameID == 1 && !broker.calls.isEmpty && coordinator.automaticOCRSettled }
+                let draws = output.frames.count, requests = broker.calls.count
+                let recognitions = ocr.contexts.count, collections = await ax.calls
+                let moved = selection.offsetBy(dx: 12, dy: 0)
+                coordinator.handleInteractiveSelectionChange(rect: moved, screen: screen, change: .move(delta: CGPoint(x: 12, y: 0)),
+                    finished: false, synchronizeBorder: true)
+                capture.emit(source, frameID: 2)
+                try await Task.sleep(for: .milliseconds(30))
+                var resized = moved
+                resized.size.width += 20
+                coordinator.handleInteractiveSelectionChange(rect: resized, screen: screen, change: .resize(.right),
+                    finished: false, synchronizeBorder: false)
+                capture.emit(makeImage(gray: 30), frameID: 3)
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertTrue(capture.regionUpdates.isEmpty)
+                XCTAssertFalse(coordinator.translateImmediately())
+                let gate = TestGate()
+                capture.regionGate = gate
+                coordinator.handleInteractiveSelectionChange(rect: resized, screen: screen, change: .resize(.right),
+                    finished: true, synchronizeBorder: false)
+                try await waitFor { !capture.regionUpdates.isEmpty }
+                capture.emit(source, frameID: 4)
+                try await Task.sleep(for: .milliseconds(30))
+                let duringDrag = await ax.calls
+                XCTAssertEqual(duringDrag, collections)
+                XCTAssertEqual(ocr.contexts.count, recognitions)
+                XCTAssertEqual(broker.calls.count, requests)
+                XCTAssertEqual(output.frames.count, draws)
+                XCTAssertEqual(capture.regionUpdates, [resized])
+                XCTAssertEqual(capture.stopCount, 0)
+                await gate.release()
+                try await waitFor { coordinator.diagnosticSnapshot().state["acceptingFrames"] == "true" }
+                capture.emit(source, frameID: 5)
+                try await waitFor { output.frames.last?.frameID == 5 && coordinator.automaticOCRSettled }
+                if isAX {
+                    let finalCalls = await ax.calls
+                    XCTAssertEqual(finalCalls, collections + 1)
+                } else {
+                    XCTAssertGreaterThan(ocr.contexts.count, recognitions)
+                }
+                await coordinator.stop()
+            }
+        }
+    }
+
+    func testSelectionDragDiscardsLateTranslationAndRespectsManualAndPausedModes() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [OCRProvider.defaultsKey, RefreshMode.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        OCRProviderChoice.vision.save()
+        let (screen, selection) = try makeScreenAndSelection()
+        for manual in [true, false] {
+            let gate = TestGate()
+            let broker = TestTranslationProvider(translations: ["設定": "설정"], gate: gate)
+            let capture = TestCaptureProvider(), output = TestOutputSink()
+            let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
+            let coordinator = try await makeCoordinator(capture: capture, ocr: ocr, translator: broker, output: output)
+            capture.emit(makeImage(gray: 20), frameID: 1)
+            try await waitFor { !broker.calls.isEmpty }
+            let moved = selection.offsetBy(dx: 15, dy: 0)
+            let change = RegionBorderController.Change.move(delta: CGPoint(x: 15, y: 0))
+            coordinator.handleInteractiveSelectionChange(rect: moved, screen: screen, change: change,
+                finished: false, synchronizeBorder: false)
+            await gate.release()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(output.frames.isEmpty)
+            if manual { coordinator.setRefreshMode(.manual) } else { coordinator.setPaused(true) }
+            coordinator.handleInteractiveSelectionChange(rect: moved, screen: screen, change: change,
+                finished: true, synchronizeBorder: false)
+            try await waitFor { capture.regionUpdates == [moved] && coordinator.diagnosticSnapshot().state["acceptingFrames"] == "true" }
+            capture.emit(makeImage(gray: 100), frameID: 2)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(ocr.contexts.count, 1)
+            XCTAssertTrue(output.frames.isEmpty)
+            if manual { XCTAssertTrue(coordinator.translateImmediately()) } else { coordinator.setPaused(false) }
+            try await waitFor { output.frames.last?.frameID == 2 }
+            await coordinator.stop()
+        }
+    }
+
+    func testSelectionDragSupersedesPendingRegionAndRecoversFromLostMouseUp() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
+        let coordinator = try await makeCoordinator(capture: capture, ocr: ocr,
+            translator: TestTranslationProvider(translations: ["設定": "설정"]), output: output)
+        let gate = TestGate()
+        capture.regionGate = gate
+        func drag(_ dx: CGFloat, finished: Bool) {
+            coordinator.handleInteractiveSelectionChange(rect: selection.offsetBy(dx: dx, dy: 0), screen: screen,
+                change: .move(delta: CGPoint(x: dx, y: 0)), finished: finished, synchronizeBorder: true)
+        }
+        drag(0, finished: true)
+        drag(10, finished: false)
+        drag(10, finished: true)
+        try await waitFor { capture.regionUpdates.count == 1 }
+        drag(20, finished: false)
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(30))
+        capture.emit(makeImage(gray: 50), frameID: 1)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(ocr.contexts.isEmpty)
+        drag(20, finished: true)
+        try await waitFor { capture.regionUpdates.count == 2 && coordinator.diagnosticSnapshot().state["acceptingFrames"] == "true" }
+        XCTAssertEqual(capture.regionUpdates, [10, 20].map { selection.offsetBy(dx: $0, dy: 0) })
+        capture.emit(makeImage(gray: 60), frameID: 2)
+        try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
+
+        drag(30, finished: false)
+        coordinator.setOutsideActiveSpace(true)
+        coordinator.setOutsideActiveSpace(false)
+        try await waitFor { capture.startCount == 2 && coordinator.diagnosticSnapshot().state["acceptingFrames"] == "true" }
+        XCTAssertEqual(capture.startedSelection, selection.offsetBy(dx: 30, dy: 0))
+        capture.emit(makeImage(gray: 80), frameID: 3)
+        try await waitFor { output.frames.last?.frameID == 3 }
     }
 
     func testSelectionCancellationPreservesRefreshPauseAndApplicationTarget() async throws {
