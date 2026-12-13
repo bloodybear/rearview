@@ -54,6 +54,30 @@ def revision_metrics(run, received, changes, limits, progressive):
                 revisionDraws=len(draws), revisionSubmissions=len(run["revisionSubmissions"]))
 
 
+def continuity_metrics(run, received, changes, limits):
+    """Measure old paint separately. An old build cannot report zero holds."""
+    draws = [(e["uptime"], e["fields"]) for e in run["events"]
+             if e["name"] == "ocr.preview.drawn" and changes[0] <= e["uptime"] < limits[-1]
+             and "held" in e["fields"]]
+    if not draws:
+        return {}
+    held = [f for _, f in draws if int(f["held"]) > 0]
+    observed = retained = 0
+    for command, start, limit in zip(run["burstCommands"], changes, limits):
+        if not command["changed"]:
+            continue
+        first = next((f for t, f in draws if start <= received.get(f.get("frameID"), -1) <= t < limit), None)
+        if first is not None:
+            observed += 1
+            retained += int(int(first["held"]) > 0)
+    coalesced = sum(e["name"] == "ocr.preview.unchanged" and changes[0] <= e["uptime"] < limits[-1]
+                    for e in run["events"])
+    return dict(heldDraws=len(held), coalescedProgress=coalesced,
+                heldOnMovement=sum(int(f["moved"]) > 0 for f in held),
+                heldOnConfirmed=sum(f["confirmed"] == "true" for f in held),
+                firstEditDraws=observed, firstEditDrawsWithHold=retained)
+
+
 def summarize(path, applied, burst_period_ms=None):
     data = json.loads(path.read_text())
     if not data["overlay"] or not data["nativeTranslation"] or data["protectsNonSourceText"]:
@@ -90,6 +114,12 @@ def summarize(path, applied, burst_period_ms=None):
         raise ValueError("fixture changes are out of order")
     period = statistics.median(b-a for a, b in zip(changes, changes[1:]))
     limits = changes[1:] + [changes[-1] + period]
+    # The live runner records the first painted composite per capture.
+    # Keep late draws in this latency distribution, even if they miss a command.
+    capture_to_paint = [(d["uptime"] - received[d["frameID"]]) * 1000 for d in run["burstDisplays"]
+                        if changes[0] <= received[d["frameID"]] < limits[-1]]
+    if any(ms < 0 for ms in capture_to_paint):
+        raise ValueError("burst draw predates the capture")
     first, current, intervals, fresh = [], [], [], 0
     for command, onset, limit in zip(commands, changes, limits):
         hits = [d for d in run["burstDisplays"]
@@ -124,19 +154,22 @@ def summarize(path, applied, burst_period_ms=None):
 
     return dict(inputCount=len(commands), inputMedianMS=1000*period,
                 **revision_metrics(run, received, changes, limits, data["progressive"]),
+                **continuity_metrics(run, received, changes, limits),
                 drawCount=len(active), drawFPS=len(active)/(end-start),
                 timely=len(first), timelyFPS=len(first)/span, timelyMedianMS=statistics.median(first) if first else None,
                 timelyGapMS=max(b-a for a, b in zip(gaps, gaps[1:]))*1000, targetTimely=len(current),
                 firstMS=first_draw_ms(False), firstConfirmedMS=first_draw_ms(True),
                 freshTimely=fresh, freshInputs=sum(int(c["changed"]) for c in commands),
-                duration=span, timelyMS=first, freshMS=[ms for changed, ms in isolated if changed],
+                duration=span, timelyMS=first, captureToPaintMS=capture_to_paint,
+                freshMS=[ms for changed, ms in isolated if changed],
                 returnMS=[ms for changed, ms in isolated if not changed],
                 capturedDrawIDs=sum(d["frameID"] in received for d in run["burstDisplays"]),
                 moved=sum(int(d.get("moved", 0)) > 0 for d in active),
                 medianMS=statistics.median(times), p95MS=times[math.ceil(.95 * len(times)) - 1],
                 gapMS=max(b-a for a, b in zip(stamps, stamps[1:]))*1000,
                 cpu=run["burstInputCPUPercent"], idle=run["idleCPUPercent"],
-                yomi=count("ocr.hybrid.yomi"), requests=count("ocr.request"), settled=run["burstSettled"])
+                yomi=count("ocr.hybrid.yomi"), requests=count("ocr.request"),
+                modelStarts=count("translation.model.start"), settled=run["burstSettled"])
 
 
 def main():

@@ -428,7 +428,8 @@ enum AXLineRendering {
                     if trackPreview {
                         for clip in allowed {
                             previewLines.append(AXPreviewLine(itemID: itemID, clip: clip,
-                                source: part.source, offset: part.offset, line: index))
+                                source: part.source, offset: part.offset, line: index,
+                                paragraphSource: paragraph.translationSourceText ?? paragraph.text))
                         }
                     }
                     hoverBoxes += allowed

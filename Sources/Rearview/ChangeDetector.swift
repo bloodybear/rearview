@@ -32,6 +32,9 @@ struct FrameChange: Sendable {
     var heldCaret: CGRect?
     var confirmsReference = false
     var sampleThreshold: Int?
+    // Presentation hints only. Never use this coarser box as recognition damage.
+    var sampleBounds: CGRect?
+    var sampleDensity: Double = 0
 }
 
 // Compare search policies on identical captures without changing any user
@@ -226,6 +229,8 @@ final class ChangeDetector {
         var damage: [CGRect] = []
         var reason = "grid"
         var sampledRatio: Double?
+        var sampleBounds: CGRect?
+        var sampleDensity = 0.0
         if compatible, let reference, let current, let samples,
            samples.width == current.width, samples.height == current.height {
             if current.values == samples.values { return quiet("sample_equal", confirms: true) }
@@ -242,6 +247,9 @@ final class ChangeDetector {
                 delta = stronger
             }
             sampledRatio = Double(delta.count) / Double(current.values.count)
+            sampleBounds = delta.box
+            sampleDensity = min(1, Double(delta.count) * Double(image.width * image.height)
+                / (Double(current.values.count) * max(1, delta.box.width * delta.box.height)))
             // A single changed sample may be a digit, a blink or noise. Only
             // inspect its neighborhood, never the full source buffers.
             if let detail = current.inspect(delta, from: reference, to: image, threshold: threshold) {
@@ -302,6 +310,6 @@ final class ChangeDetector {
             if reason == "grid" { reason = "sample_change" }
         }
         return FrameChange(changedRatio: sampledRatio, motion: motion, damage: damage, reason: reason,
-                           sampleThreshold: threshold)
+                           sampleThreshold: threshold, sampleBounds: sampleBounds, sampleDensity: sampleDensity)
     }
 }

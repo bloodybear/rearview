@@ -19,7 +19,7 @@ struct AXPreviewComposite: Sendable {
     /// Only set for a byte-identical capture with no reprojected artwork.
     let canonicalFrameID: UInt64?
     var raster: CGImage?
-    var onDraw: (@MainActor @Sendable () -> Void)?
+    var onDraw: (@MainActor @Sendable (Int) -> Void)?
 
     func draw(in context: CGContext, bounds: CGRect, opacity: CGFloat) {
         for layer in paint {
@@ -194,6 +194,7 @@ struct AXPreviewBuilder {
     private var items: [MirrorItem] = []
     private var fragments: [NativeMirrorRenderedFragment] = []
     private var clips: [CGRect] = []
+    private var visibleLines: [AXPreviewLine] = []
     private var hover: [AXFullTextHover] = []
     private var images: [AXImageOCRLayer] = []
     private var paint: [AXPreviewComposite.Paint] = []
@@ -265,6 +266,10 @@ struct AXPreviewBuilder {
         for (dy, pieces) in Dictionary(grouping: part.pieces, by: \.dy) {
             let boxes = pieces.map(\.destination)
             clips += boxes
+            visibleLines += pieces.map {
+                .init(itemID: $0.line.itemID, clip: $0.destination, source: $0.line.source,
+                      offset: $0.line.offset, line: $0.line.line, paragraphSource: $0.line.paragraphSource)
+            }
             occupied += boxes
             if dy != 0 { moved += boxes.count }
             paint.append(.init(background: art.background, text: art.text, dy: CGFloat(dy), clips: boxes))
@@ -277,7 +282,8 @@ struct AXPreviewBuilder {
             items: items + (art?.items ?? []), fragments: fragments + (art?.fragments ?? []),
             clipRects: clips + (art?.clipRects ?? []), diagnostics: art?.diagnostics ?? [], elapsed: 0,
             selectionClipRects: art?.selectionClipRects ?? [], itemNodes: art?.itemNodes ?? [:],
-            fullTextHover: hover + (art?.fullTextHover ?? []))
+            fullTextHover: hover + (art?.fullTextHover ?? []),
+            previewLines: visibleLines + (art?.previewLines ?? []))
         let layers = images + (fresh?.imageOCRLayers ?? [])
         let size = CGSize(width: capture.image.width, height: capture.image.height)
         var output = MirrorFrame(image: capture.image,

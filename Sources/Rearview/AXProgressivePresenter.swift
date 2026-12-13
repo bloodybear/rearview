@@ -68,10 +68,12 @@ import Foundation
         if work?.reference.task == task { work = nil }
     }
 
-    func updateDocument(_ url: String?, panels: [CGRect], task: UInt64, imageViewer: Bool) {
-        guard !invalidated, task >= documentTask else { return }
+    @discardableResult
+    func updateDocument(_ url: String?, panels: [CGRect], task: UInt64, imageViewer: Bool) -> Bool {
+        guard !invalidated, task >= documentTask else { return false }
         let changed = url.map { !$0.isEmpty && document != nil && document != $0 } ?? false
-        if changed || imageViewer != self.imageViewer {
+        let replaced = changed || imageViewer != self.imageViewer
+        if replaced {
             captureTask?.cancel()
             captureTask = nil
             latest = nil
@@ -83,6 +85,7 @@ import Foundation
         self.imageViewer = imageViewer
         documentTask = task
         excluded = panels
+        return replaced
     }
 
     func revealNewScene(_ capture: AXPreviewCapture) {

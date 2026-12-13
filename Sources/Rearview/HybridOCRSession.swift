@@ -220,11 +220,13 @@ enum HybridOCRLines {
 
     /// Identical captures do not rearm the idle timer. Give a temporary
     /// recognition failure one more attempt while that screen is current.
-    func visionFailed(frameID: UInt64) {
-        guard !closed, !visionReady, latest?.id == frameID, retriedVision != frameID else { return }
+    @discardableResult
+    func visionFailed(frameID: UInt64) -> Bool {
+        guard !closed, !visionReady, latest?.id == frameID, retriedVision != frameID else { return false }
         retriedVision = frameID
         event("retry", ["frameID": String(frameID)])
         scheduleConfirmation(frameID, delay: .milliseconds(500))
+        return true
     }
 
     private func scheduleConfirmation(_ id: UInt64, delay: Duration) {

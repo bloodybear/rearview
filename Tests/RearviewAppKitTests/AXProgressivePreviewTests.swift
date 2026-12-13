@@ -45,7 +45,7 @@ enum PreviewTestPage {
     }
 
     static func snapshot(dy: Int = 0, selection: CGRect = bounds, rows: [Int] = [0, 1, 2, 3],
-                         lineOffset: [Int: CGFloat] = [:]) throws -> AXExtractionSnapshot {
+                         lineOffset: [Int: CGFloat] = [:], labels: [Int: String] = [:]) throws -> AXExtractionSnapshot {
         func rect(_ box: CGRect) -> [String: Double] {
             ["x":box.minX, "y":box.minY, "width":box.width, "height":box.height]
         }
@@ -53,7 +53,7 @@ enum PreviewTestPage {
             let position = area(row, dy: dy)
             let box = rect(CGRect(x: selection.minX + position.minX, y: selection.minY + bounds.height - position.maxY,
                                   width: position.width, height: position.height))
-            let text = sources[row]
+            let text = labels[row] ?? sources[row]
             var line = box
             line["y"]! += lineOffset[row, default: 0]
             return ["node": row + 1, "text": text, "box": box, "lineSourceText": text,

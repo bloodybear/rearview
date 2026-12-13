@@ -64,10 +64,27 @@ function timelineMarkers(m,t=m.selected){
  return {settled,unchanged,label:(settled?'안':'')+(unchanged?'=':''),description:[settled?'안정 갱신':'',unchanged?'화면 변화 없음':''].filter(Boolean).join(' · ')};
 }
 function isUnchanged(m){return m.method==='none'&&['unchanged','comparison_unchanged'].includes(m.reason)}
+// A draw lists every held clip on this capture. End events can release
+// just a subset. Keep completed holds separate from the latest visible set.
+function heldPaint(es){
+ const active=new Map(),released=new Map();let oldest=0,changed=0;
+ for(const r of es){
+  if(!['translation.hold.drawn','translation.hold.end'].includes(r.event))continue;
+  const drawn=r.event==='translation.hold.drawn';
+  oldest=Math.max(oldest,+r.fields.oldestMs||0);
+  if(drawn){active.clear();changed=Math.max(changed,+r.fields.changed||0)}
+  for(const b of r.boxes||[]){
+   const key=b.rect.join(',');
+   if(drawn){released.delete(key);active.set(key,b)}
+   else{active.delete(key);released.set(key,b)}
+  }
+ }
+ return {active:active.size,released:released.size,changed,oldest,boxes:[...released.values(),...active.values()]}
+}
 // MODEL END
 'use strict';
 const $=id=>document.getElementById(id),rows=traceRows,model=summarizeTrace(rows),{captures,events,summaries}=model,byKey=new Map(captures.map(c=>[c.capture,c]));
-const colors={detail:'#28d7cc',caret:'#dc9aff',dirty:'#ffbc45',planned:'#419dff',actual:'#419dff',invalidated:'#ffbc45',reused:'#9aa6b8',body:'#ffe58b',matched:'#20d6a1',unmatched:'#67768f',before:'#bc8cff',after:'#20d6a1'};
+const colors={held:'#ff87c8',released:'#b69bff',detail:'#28d7cc',caret:'#dc9aff',dirty:'#ffbc45',planned:'#419dff',actual:'#419dff',invalidated:'#ffbc45',reused:'#9aa6b8',body:'#ffe58b',matched:'#20d6a1',unmatched:'#67768f',before:'#bc8cff',after:'#20d6a1'};
 const labels={regions:'처리 영역',original:'원본',comparison:'변경 비교',grid:'32×24',scroll:'스크롤 추적',yomi:'좌표 보정',result:'실제 결과'};
 const kindNames={initial:'첫 화면',unchanged:'변화 없음',localOrScroll:'일부 변경',scroll:'스크롤 이동',sceneChange:'큰 장면 전환'};
 const names={'ax.atomic.deferred':'표시할 번역 영역 없음 · 기존 화면 유지','ocr.restored':'확정 화면 재사용','change.regions':'원본 픽셀 변화·커서 후보','refresh.request':'갱신 요청','ax.preview.submitted':'AX 점진 제출','ax.preview.drawn':'AX 점진 그리기','ocr.preview.submitted':'OCR 점진 제출','ocr.preview.drawn':'OCR 점진 그리기','capture':'캡처','processing.start':'진단 문맥 생성','task.started':'작업 시작','task.ended':'작업 종료','processing.finished':'작업 반환','processing.cancelled':'취소','ax.requested':'AX 수집 시작','ax.finished':'AX 수집 완료','ocr.request':'OCR 시작','ocr.finished':'OCR 완료','processing.phase':'처리 단계','display.submitted':'표시 제출','display.drawn':'실제 그리기','frame.queued':'대기','capture.skipped':'자동 갱신 생략','capture.replaced':'최신 캡처로 대체','result.discarded':'결과 폐기','ocr.partial.fallback':'부분 → 전체 복귀','ocr.partial.committed':'OCR 결과 결합','ax.actual':'실제 AX 수집','ocr.actual':'실제 OCR 요청','wait.started':'대기 시작','wait.ended':'대기 종료'};
@@ -126,13 +143,19 @@ function resize(){const c=captures[n];if(!c)return;const w=+c.fields.width,h=+c.
 function draw(){if(!$('copyContext').disabled){$('copyStatus').textContent='';$('copyFallback').hidden=true;}const c=captures[n];if(!c)return;const es=currentEvents();$('overlay').replaceChildren();$('grids').replaceChildren();$('capture').src=c.fields.image;referenceKey=null;let selected=[];
 if(layer==='grid'){const g=es.filter(x=>x.event==='grid').at(-1),change=es.filter(x=>x.event==='change.analyzed').at(-1);if(g){grid(g.values.previous,32,24,'감지 기준');grid(g.values.current,32,24,'현재');grid(g.values.current,32,24,'차이 ≥ 18: 주황',g.values.previous,18);const cur=g.values.current,old=g.values.previous;if(old?.length===cur?.length)for(let i=0;i<cur.length;i++)if(Math.abs(cur[i]-old[i])>=18)rectangle({rect:[(i%32)*(+c.fields.width)/32,Math.floor(i/32)*(+c.fields.height)/24,(+c.fields.width)/32,(+c.fields.height)/24],kind:'dirty',label:`칸 ${i}: ${old[i]} → ${cur[i]}`})}const detail=es.filter(x=>x.event==='change.regions'&&x.fields.reason===change?.fields.reason).at(-1);for(const box of detail?.boxes||[])rectangle(box);referenceKey=change?.fields.referenceCapture}
 else if(layer==='comparison'){selected=es.filter(x=>x.event==='comparison');const d=selected.at(-1);if(d){const size=d.values.size;if(size){grid(d.values.previous,size[0],size[1],'직전 갱신');grid(d.values.current,size[0],size[1],'현재 변경 칸',d.values.previous,+d.fields.threshold)}referenceKey=d.fields.referenceCapture}}
-else if(layer==='regions')selected=es.filter(x=>/^(ax|ocr)\.(plan|actual)$/.test(x.event));
+else if(layer==='regions'){
+ selected=es.filter(x=>/^(ax|ocr)\.(plan|actual)$/.test(x.event));
+ const holds=heldPaint(es);if(holds.boxes.length)selected.push(holds)
+}
 else if(layer==='scroll'){selected=es.filter(x=>x.event==='scroll'||x.event==='ax.plan'||x.event==='ax.scroll.comparison');referenceKey=selected.find(x=>x.fields.referenceCapture)?.fields.referenceCapture;for(const r of selected)for(const b of (r.boxes||[]).filter(x=>x.kind==='body')){const [x,y,w,h]=b.rect,dy=+r.fields.deltaY||Number((b.label.match(/dy=([-\d.]+)/)||[])[1])||0;arrow([x+w/2,y+h/2],[x+w/2,y+h/2+dy],'#ffe58b')}}
 else if(layer==='yomi'){selected=es.filter(x=>x.event==='yomi');const r=selected.at(-1);if(r){for(const before of r.boxes.filter(x=>x.kind==='before')){const after=r.boxes.find(x=>x.kind==='after'&&x.label.startsWith(before.label+' ·'));if(after)arrow([before.rect[0],before.rect[1]],[after.rect[0],after.rect[1]],colors.after)}for(const m of es.filter(x=>x.event==='yomi.match')){const a=r.boxes.find(x=>x.kind==='before'&&x.label===`AX ${m.fields.node}:${m.fields.line}`),b=r.boxes.find(x=>x.kind==='matched'&&x.label===`Yomi ${m.fields.detection}`);if(a&&b){const dy=Number(m.fields.centerDeltaPixels),center=a.rect[1]+a.rect[3]/2;arrow([a.rect[0],Number.isFinite(dy)?center:a.rect[1]],[b.rect[0],Number.isFinite(dy)?center+dy:b.rect[1]],m.fields.accepted==='true'?colors.matched:colors.invalidated)}}}}
 else if(layer==='result'){const a=es.filter(x=>x.event==='asset'&&x.fields.label==='composite.png').at(-1);if(a)$('capture').src=a.fields.file}
 for(const r of selected)for(const b of r.boxes||[])rectangle(b);renderOverlayLegend(selected);
 const change=es.filter(x=>x.event==='change.analyzed').at(-1);const has=layer==='original'||(layer==='grid'?es.some(x=>x.event==='grid'):layer==='result'?es.some(x=>x.fields.label==='composite.png'):selected.length>0);
 $('layerInfo').textContent=has?(layer==='grid'&&change?.fields.reason?(change.fields.sampleWidth?`갱신 감지 ${change.fields.sampleWidth}×${change.fields.sampleHeight} · 밝기 차이 ${change.fields.sampleThreshold} 이상. 주황은 이동 판단용 32×24 격자, 청록은 국소 검사 결과, 보라는 커서 후보입니다.`:'주황은 격자 밝기 차이 18 이상, 청록은 원본 픽셀 변화, 보라는 보류한 커서 후보입니다.'):layer==='regions'?'파란 점선: 계획 · 파란 실선: 실제 처리 · 박스에 마우스를 올리면 식별자를 확인합니다. AX 박스는 조회 요소 범위이며 픽셀 전체를 읽었다는 뜻이 아닙니다.':layer==='result'?'당시 저장한 합성 이미지입니다. 제출·그리기 완료 이벤트를 별도로 확인하세요.':labels[layer]+' · 당시 기록된 값'):'이 프레임에서는 해당 단계를 실행하지 않았거나 자료가 없습니다.';
+if(layer==='regions'&&selected.at(-1)?.active!==undefined){
+ const h=selected.at(-1);$('layerInfo').textContent+=' 이전 번역 유지 '+h.active+'곳 · 종료 '+h.released+'곳 · 원문 변경 동시 최대 '+h.changed+'곳 · 최장 관측 '+h.oldest+'ms'
+}
 if(layer==='yomi'&&selected.at(-1)?.fields.reason==='stationary_native')$('layerInfo').textContent='국소 변화가 있고 글줄 중심이 일치해 AX 좌표를 유지했습니다. 화살표는 측정한 중심 차이입니다.';
 if(layer==='result'&&!has)$('layerInfo').textContent='이 프레임의 합성 이미지가 저장되지 않았습니다. 원본 캡처를 표시합니다. 당시 마지막 표시를 재구성하지 않습니다.';
 if(layer==='original')referenceKey=change?.fields.referenceCapture;
@@ -142,7 +165,7 @@ function scrollMarkers(selected,current,reference){let number=0;for(const r of s
 function point(root,x,y,index,color,label){const g=svgElement('g',{'data-pair':index}),radius=7/Math.max(.1,scale||1);g.append(svgElement('circle',{cx:x,cy:y,r:radius,fill:color,stroke:'#08101a','stroke-width':2/Math.max(.1,scale||1)}));const t=svgElement('text',{x:x+radius*1.7,y:y+radius/2,fill:color,'font-size':12/Math.max(.1,scale||1),'font-weight':800,stroke:'#08101a','stroke-width':.5/Math.max(.1,scale||1),'paint-order':'stroke'});t.textContent=String(index);g.append(t);const hint=svgElement('title',{});hint.textContent=label+' 대응점 '+index+' ('+x.toFixed(1)+', '+y.toFixed(1)+') · 이동량 기준 보조점';g.append(hint);root.append(g)}
 
 
-function renderOverlayLegend(selected){const root=$('overlayLegend');root.replaceChildren();const titles={dirty:'변경 영역',invalidated:'무효화',reused:'재사용',planned:'계획 · 점선',actual:'실제 수집',before:'보정 전',after:'보정 후',matched:'대응',unmatched:'미대응',body:'스크롤 본문'};const kinds=new Set(selected.flatMap(r=>(r.boxes||[]).map(b=>b.kind)));if(layer==='grid')kinds.add('dirty');for(const kind of kinds){const b=text('button',(hiddenKinds.has(kind)?'☐ ':'☑ ')+(titles[kind]||kind));b.style.borderBottom='3px solid '+(colors[kind]||'#fff');b.onclick=()=>{hiddenKinds.has(kind)?hiddenKinds.delete(kind):hiddenKinds.add(kind);draw()};root.append(b)}const area=$('areaMetric');area.replaceChildren();if(layer==='comparison'){const r=selected.at(-1),boxes=(r?.boxes||[]).filter(b=>b.kind==='dirty'),c=captures[n];if(r?.fields.known==='true'){const ratio=rectangleUnion(boxes.map(b=>b.rect))/(+c.fields.width*+c.fields.height),p=document.createElement('progress');p.max=1;p.value=ratio;area.append(text('small','변경 영역 '+(ratio*100).toFixed(1)+'%'),p)}}}
+function renderOverlayLegend(selected){const root=$('overlayLegend');root.replaceChildren();const titles={held:'이전 번역 유지',released:'유지 종료',dirty:'변경 영역',invalidated:'무효화',reused:'재사용',planned:'계획 · 점선',actual:'실제 수집',before:'보정 전',after:'보정 후',matched:'대응',unmatched:'미대응',body:'스크롤 본문'};const kinds=new Set(selected.flatMap(r=>(r.boxes||[]).map(b=>b.kind)));if(layer==='grid')kinds.add('dirty');for(const kind of kinds){const b=text('button',(hiddenKinds.has(kind)?'☐ ':'☑ ')+(titles[kind]||kind));b.style.borderBottom='3px solid '+(colors[kind]||'#fff');b.onclick=()=>{hiddenKinds.has(kind)?hiddenKinds.delete(kind):hiddenKinds.add(kind);draw()};root.append(b)}const area=$('areaMetric');area.replaceChildren();if(layer==='comparison'){const r=selected.at(-1),boxes=(r?.boxes||[]).filter(b=>b.kind==='dirty'),c=captures[n];if(r?.fields.known==='true'){const ratio=rectangleUnion(boxes.map(b=>b.rect))/(+c.fields.width*+c.fields.height),p=document.createElement('progress');p.max=1;p.value=ratio;area.append(text('small','변경 영역 '+(ratio*100).toFixed(1)+'%'),p)}}}
 function rectangleUnion(rects){const xs=[...new Set(rects.flatMap(r=>[r[0],r[0]+r[2]]))].sort((a,b)=>a-b);let area=0;for(let i=1;i<xs.length;i++){const ranges=rects.filter(r=>r[0]<xs[i]&&r[0]+r[2]>xs[i-1]).map(r=>[r[1],r[1]+r[3]]);area+=(xs[i]-xs[i-1])*unionDuration(ranges)/1000}return area}
 function canvasSize(id){const c=$(id),r=c.getBoundingClientRect();c.width=Math.max(1,r.width);c.height=Math.max(1,r.height);return [c,c.getContext('2d')]}
 let histogramMax=1;

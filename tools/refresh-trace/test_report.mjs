@@ -4,10 +4,19 @@ import assert from 'node:assert/strict';
 import {performance} from 'node:perf_hooks';
 const source=readFileSync(new URL('../../Sources/Rearview/RefreshTraceReport.swift',import.meta.url),'utf8');
 const code=source.split('// MODEL BEGIN')[1].split('\n').slice(1).join('\n').split('// MODEL END')[0];
-const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason,timelineMarkers}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason,timelineMarkers})');
+const {summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason,timelineMarkers,heldPaint}=runInNewContext(code+';({summarizeTrace,unionDuration,resolveReference,buildReferenceIndex,isUnchanged,summaryReason,timelineMarkers,heldPaint})');
 let checks=0;
 function test(name,fn){fn();checks++;console.log('✓ '+name)}
 const row=(event,time=0,fields={},task='t',capture='c')=>({event,time,fields,task,capture,boxes:[],values:{}});
+test('held clips are presentation evidence, never counted as recognition or final output',()=>{
+ const a={kind:'held',rect:[2,3,40,12]},b={kind:'held',rect:[8,30,60,14]};
+ const shown={...row('translation.hold.drawn',1,{oldestMs:'11',changed:'1'},null),boxes:[a,b]};
+ const end={...row('translation.hold.end',2,{oldestMs:'73'},null),boxes:[{...a,kind:'released'}]};
+ const data=heldPaint([shown,shown,end]);
+ assert.equal(data.active,1);assert.equal(data.released,1);assert.equal(data.changed,1);assert.equal(data.oldest,73);
+ assert.equal(data.boxes[1].rect[1],30);assert.equal(heldPaint([]).boxes.length,0);
+ assert.equal(heldPaint([shown,end,shown]).released,0);
+});
 const capture=row('capture',0,{frameID:'1',mode:'ocr',provider:'yomi'},undefined);capture.task=null;
 const task=(method='partial')=>[capture,row('task.started',.1),row('ocr.actual',.2,{strategy:method}),row('display.submitted',.3,{axScrollPreview:'false'}),row('processing.phase',.31,{phase:'completed'}),row('task.ended',.32,{outcome:'completed'}),row('display.drawn',.4,{windowVisible:'true',hasComposite:'true',axScrollPreview:'false'})];
 const summary=rows=>summarizeTrace(rows).summaries[0];

@@ -189,7 +189,8 @@ struct AXImageOCRResult: Sendable {
                 group.addTask {
                     try await AXPreviewWork.run(previewWork, key: .image(job.index)) {
                         try await self.process(job:job,image:image,store:store,activeEpoch:activeEpoch,
-                            ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,context:context,started:started)
+                            ocr:ocr,broker:broker,settings:settings,direction:direction,includesEnglish:includesEnglish,protectsNonSourceText:protectsNonSourceText,context:context,started:started,
+                            previewWork:previewWork)
                     }
                 }
             }
@@ -212,7 +213,8 @@ struct AXImageOCRResult: Sendable {
 
     private func process(job:Job, image:CGImage, store:RecognitionStore, activeEpoch:Int,
                          ocr:any SessionOCRProvider, broker:any SessionTranslationProvider,
-                         settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool, protectsNonSourceText:Bool, context:OCRRequestContext, started:ContinuousClock.Instant) async throws -> Completion {
+                         settings:OCRSettings, direction:TranslationDirection, includesEnglish:Bool, protectsNonSourceText:Bool, context:OCRRequestContext, started:ContinuousClock.Instant,
+                         previewWork: AXPreviewWork?) async throws -> Completion {
         try Task.checkCancellation()
         guard activeEpoch == epoch else { throw CancellationError() }
         let crop = job.crop
@@ -248,6 +250,7 @@ struct AXImageOCRResult: Sendable {
                 result.translationSource = line.translationSource ?? EnglishSentencePolicy.classify(line.sourceText, direction:direction,enabled:includesEnglish)
                 return result
             }
+            previewWork?.imageRecognized?(recognized, bottomBox)
             let translationStart = Date()
             let translations = try await withThrowingTaskGroup(of:MirrorTranslation?.self) { group in
                 for line in recognized where line.translationSource != .excluded {
@@ -300,7 +303,7 @@ extension AXImageOCRLayer {
                 background:item.background,foreground:item.foreground,
                 sourceSelectionFragments:item.sourceSelectionFragments.map { .init(text:$0.text,normalizedRect:AXImageOCRProcessor.normalized($0.normalizedRect,in:pixelBox,frameSize:frameSize)) },
                 selectionGeometrySource:item.selectionGeometrySource.map { $0.mapped(to:pixelBox,frameSize:frameSize) },
-                ocrProvider:item.ocrProvider)
+                ocrProvider:item.ocrProvider,recognizedSource:item.recognizedSource)
         }
     }
 }

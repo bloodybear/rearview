@@ -9,11 +9,14 @@ struct AXPreviewLine: Sendable {
     let source: String
     let offset: Int
     let line: Int
+    // A logical segment may represent only part of the observed paragraph.
+    var paragraphSource: String?
 
     func clipped(to box: CGRect) -> Self? {
         let area = clip.intersection(box)
         guard !area.isNull, !area.isEmpty else { return nil }
-        return Self(itemID: itemID, clip: area, source: source, offset: offset, line: line)
+        return Self(itemID: itemID, clip: area, source: source, offset: offset, line: line,
+                    paragraphSource: paragraphSource)
     }
 }
 

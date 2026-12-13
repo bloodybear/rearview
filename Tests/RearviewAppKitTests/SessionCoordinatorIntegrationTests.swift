@@ -201,11 +201,17 @@ private actor PreviewAXProvider: SessionAXProvider {
     private var step = 0
     let after: [Int]
     let dy: Int
-    init(dy: Int, after: [Int]) { self.dy = dy; self.after = after }
+    let labels: [Int: String]
+    init(dy: Int, after: [Int], labels: [Int: String] = [:]) {
+        self.dy = dy
+        self.after = after
+        self.labels = labels
+    }
     func collect(_ request: AXExtractionRequest) async throws -> AXExtractionSnapshot {
         defer { step += 1 }
         return try PreviewTestPage.snapshot(dy: step == 0 ? 0 : dy, selection: request.selectionRegion,
-                                            rows: step == 0 ? [0, 1, 2, 3] : after)
+                                            rows: step == 0 ? [0, 1, 2, 3] : after,
+                                            labels: step == 0 ? [:] : labels)
     }
     func endSession() async {}
 }
@@ -1372,6 +1378,57 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         try await verifyPreview(insteadOfScroll: false)
     }
 
+    func testAXEditsKeepTheOldLabelAcrossOtherParagraphCompletions() async throws {
+        typealias Page = PreviewTestPage
+        let defaults = UserDefaults.standard
+        let keys = [AXPartialPreference.key, AXCoordinateCorrection.enabledKey, RefreshMode.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(true, forKey: AXPartialPreference.key)
+        defaults.set(false, forKey: AXCoordinateCorrection.enabledKey)
+        let gate = TestGate(), capture = TestCaptureProvider(), output = TestOutputSink()
+        let broker = TestTranslationProvider(translations: Dictionary(uniqueKeysWithValues: zip(Page.sources, Page.translated)))
+        broker.translations["保存"] = "저장"
+        broker.sourceGates["保存"] = gate
+        let ax = PreviewAXProvider(dy: 0, after: [0, 1, 2, 3], labels: [1: "保存"])
+        let coordinator = SessionCoordinator(broker: broker, capture: capture, targetResolver: TestTargetResolver(),
+            ocr: TestOCRProvider(batch: makeBatch(lines: [])), ax: ax, outputSink: output,
+            createsOutputWindow: false, initialTextExtractionMode: .ax)
+        coordinatorsUnderTest.append(coordinator)
+        let (screen, selection) = try makeScreenAndSelection()
+        let view = NativeTranslationMirrorView(frame: Page.bounds)
+        view.setRenderingActive(true)
+        var pendingDraws = 0
+        output.onDisplay = { frame in
+            view.frameSnapshot = frame
+            _ = view.presentedImageForTesting()
+            guard frame.frameID == 2, !view.clipboardText().contains("저장") else { return }
+            pendingDraws += 1
+            XCTAssertEqual(view.heldLinesForTesting.map(\.line.source), [Page.sources[1]])
+        }
+        try await coordinator.start(screen: screen, selection: selection, mirrorUpdateStyle: .progressive,
+            captureTarget: .application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
+                bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
+        coordinator.setRefreshMode(.automatic)
+        coordinator.setPaused(false)
+        capture.emit(Page.image(), frameID: 1, scale: 1)
+        try await waitFor { coordinator.automaticOCRSettled && view.clipboardText().contains(Page.translated[1]) }
+        capture.emit(Page.image(edit: 1), frameID: 2, scale: 1)
+        do {
+            try await waitFor { broker.calls.contains("保存") && pendingDraws > 0 && output.frames.last?.axPaintCount == 3 }
+            _ = view.presentedImageForTesting()
+            XCTAssertTrue(try XCTUnwrap(view.heldLinesForTesting.first).changed)
+            XCTAssertFalse(view.clipboardText().contains(Page.translated[1]))
+        } catch {
+            await gate.release()
+            throw error
+        }
+        await gate.release()
+        try await waitFor { coordinator.automaticOCRSettled && view.clipboardText().contains("저장") }
+        XCTAssertTrue(view.heldLinesForTesting.isEmpty)
+        XCTAssertEqual(broker.calls.filter { $0 == "保存" }.count, 1)
+    }
+
     func testAXProgressiveScaleChangeForcesRecollectionEvenForIdenticalPixels() async throws {
         let capture = TestCaptureProvider(), output = TestOutputSink()
         let broker = TestTranslationProvider(translations: ["日本語": "번역"])
@@ -2206,8 +2263,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         let target = CaptureTarget.application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
             bundleIdentifier: "notion.id", name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame))
         let lines = zip(Page.sources, Page.boxes).map { source, box in
-            RecognizedLine(sourceText: source, normalizedRect: OCRPartialSnapshot.normalized(box, size: Page.bounds.size),
-                           confidence: 0.98, background: .lightBackground, foreground: .darkText)
+            // The fixture, AX paint and Vision all use bottom-left origins.
+            RecognizedLine(sourceText: source, normalizedRect: box.applying(.init(
+                scaleX: 1 / Page.bounds.width, y: 1 / Page.bounds.height)),
+                confidence: 0.98, background: .lightBackground, foreground: .darkText)
         }
         for (partial, scroll) in [(true, true), (true, false), (false, true), (false, false)] {
             defaults.set(scroll, forKey: AXScrollPreference.key)
@@ -2219,6 +2278,18 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 for style in MirrorUpdateStyle.allCases {
                     let label = "\(choice?.rawValue ?? "AX") \(style) partial=\(partial) scroll=\(scroll)"
                     let capture = TestCaptureProvider(), output = TestOutputSink()
+                    let view = NativeTranslationMirrorView(frame: Page.bounds)
+                    view.setRenderingActive(true)
+                    var retainedDraws = 0
+                    output.onDisplay = { frame in
+                        XCTAssertEqual(frame.continuity != nil, partial && style == .progressive, label)
+                        view.frameSnapshot = frame
+                        _ = view.presentedImageForTesting()
+                        if frame.frameID == 6, !view.heldLinesForTesting.isEmpty {
+                            retainedDraws += 1
+                            XCTAssertEqual(view.heldLinesForTesting.map(\.line.source), [Page.sources[1]], label)
+                        }
+                    }
                     let ocr = TestOCRProvider(batch: makeBatch(lines: lines))
                     let ax = PreviewAXProvider(dy: 0, after: [0,1,2,3])
                     let broker = TestTranslationProvider(translations: Dictionary(uniqueKeysWithValues: zip(Page.sources, Page.translated)))
@@ -2251,6 +2322,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                     XCTAssertFalse(coordinator.diagnosticSnapshot().events.contains { $0.name == "ax.settle.armed" }, label)
                     capture.emit(Page.image(edit: 1), frameID: 6, scale: 1)
                     try await waitFor { output.frames.last?.frameID == 6 && coordinator.automaticOCRSettled }
+                    let showedIntermediate = output.frames.contains {
+                        $0.frameID == 6 && $0.translatedItems.filter(\.isTranslated).count < 4
+                    }
+                    XCTAssertEqual(retainedDraws > 0, partial && style == .progressive && showedIntermediate, label)
+                    XCTAssertTrue(view.heldLinesForTesting.isEmpty, label)
                     let decisions = coordinator.diagnosticSnapshot().events.filter { $0.name == "change.analyzed" }
                     XCTAssertEqual(decisions.compactMap { $0.fields["kind"] },
                         ["initial","unchanged","unchanged","unchanged","unchanged","localOrScroll"], label)
@@ -2532,6 +2608,57 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             await vision.release()
             try await waitFor { coordinator.automaticOCRSettled }
             XCTAssertEqual(output.frames.last?.translatedItems.map(\.translatedText), ["처음", "중간", "끝"])
+        }
+    }
+
+    func testHybridEditsKeepTheOldLabelUntilVisionTranslationCompletes() async throws {
+        typealias Fixture = OCRPreviewFixture
+        let initial = Fixture.lines()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: initial))
+        let gate = TestGate()
+        let broker = TestTranslationProvider(translations: [
+            "日本語0": "머리", "日本語1": "제출", "日本語2": "끝", "取り消す": "취소"
+        ])
+        broker.sourceGates["取り消す"] = gate
+        try await withHybridCoordinator(ocr: ocr, translator: broker, style: .progressive) { coordinator, capture, output in
+            let view = NativeTranslationMirrorView(frame: CGRect(origin: .zero, size: Fixture.size))
+            view.setRenderingActive(true)
+            var exposed = 0, held = 0
+            output.onDisplay = { frame in
+                view.frameSnapshot = frame
+                _ = view.presentedImageForTesting()
+                guard frame.frameID == 2 else { return }
+                if view.heldLinesForTesting.contains(where: { $0.line.source == initial[1].sourceText }) {
+                    held += 1
+                } else if !frame.translatedItems.contains(where: { $0.isTranslated && $0.translatedText == "취소" }) {
+                    exposed += 1
+                }
+            }
+            capture.emit(Fixture.capture(1).image, frameID: 1)
+            try await waitFor { coordinator.automaticOCRSettled && output.frames.last?.translatedItems.count == 3 }
+            let changed = RecognizedLine(sourceText: "取り消す", normalizedRect: initial[1].normalizedRect,
+                confidence: 1, background: .lightBackground, foreground: .darkText)
+            let partial = makeBatch(lines: [changed])
+            let full = makeBatch(lines: [initial[0], changed, initial[2]])
+            ocr.byContext = { _, roi in roi == nil ? full : partial }
+            capture.emit(Fixture.capture(2, edited: 1).image, frameID: 2)
+            do {
+                try await waitFor { broker.calls.contains("取り消す") }
+                // Force an unrelated AppKit redraw while the translator is blocked.
+                _ = view.presentedImageForTesting()
+                XCTAssertTrue(view.heldLinesForTesting.contains { $0.changed })
+                XCTAssertFalse(view.clipboardText().contains("取り消す"))
+                XCTAssertFalse(view.clipboardText().contains("제출"))
+            } catch {
+                await gate.release()
+                throw error
+            }
+            await gate.release()
+            try await waitFor { coordinator.automaticOCRSettled && view.clipboardText().contains("취소") }
+            XCTAssertGreaterThan(held, 0)
+            XCTAssertEqual(exposed, 0)
+            XCTAssertTrue(view.heldLinesForTesting.isEmpty)
+            XCTAssertEqual(broker.calls.filter { $0 == "取り消す" }.count, 1)
         }
     }
 

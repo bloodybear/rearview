@@ -222,16 +222,22 @@ extension ChangeSamples {
     /// A recognition job may finish several edits behind. Compare that job's
     /// samples to the admitted frame at the same pitch. Keep separate bands
     /// to avoid invalidating all the content between two distant edits.
-    func bands(since old: Self, size: CGSize) -> [CGRect] {
+    func bands(since old: Self, size: CGSize, sampleArea: CGRect? = nil, threshold: Int? = nil) -> [CGRect] {
         precondition(width == old.width && height == old.height)
         let sx = size.width / CGFloat(width), sy = size.height / CGFloat(height)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let area = sampleArea?.integral.intersection(bounds) ?? bounds
+        guard !area.isEmpty else { return [] }
+        let columns = Int(area.minX)..<Int(area.maxX)
+        let rows = Int(area.minY)..<Int(area.maxY)
+        let limit = threshold ?? sensitivity.threshold
         var boxes: [CGRect] = []
         var lastRow = -2
-        for y in 0..<height {
+        for y in rows {
             var left = width, right = -1
-            for x in 0..<width {
+            for x in columns {
                 let i = y * width + x
-                if abs(Int(values[i]) - Int(old.values[i])) >= sensitivity.threshold {
+                if abs(Int(values[i]) - Int(old.values[i])) >= limit {
                     left = min(x, left)
                     right = x
                 }

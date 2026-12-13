@@ -17,6 +17,7 @@ import NotionAXCore
     }
 
     let reference: Reference
+    var imageRecognized: (@MainActor ([RecognizedLine], CGRect) -> Void)?
     private var cancellations: [Key: @MainActor () -> Void] = [:]
     private var finished: Set<Key> = []
     private var discarded: Set<Key> = []

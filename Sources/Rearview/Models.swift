@@ -1775,17 +1775,21 @@ struct MirrorItem: Sendable, Identifiable {
     let foreground: RGBAColor
     let sourceSelectionFragments: [RecognizedTextFragment]
     let selectionGeometrySource: OCRSelectionGeometrySource?
+    /// Retained solely for comparing a subsequent recognition at this position.
+    let recognizedSource: String?
 
     init(
         id: UUID, translatedText: String, presentation: MirrorItemPresentation,
         normalizedRect: CGRect, background: RGBAColor, foreground: RGBAColor,
         sourceSelectionFragments: [RecognizedTextFragment] = [],
-        selectionGeometrySource: OCRSelectionGeometrySource? = nil, ocrProvider: OCRProvider? = nil
+        selectionGeometrySource: OCRSelectionGeometrySource? = nil, ocrProvider: OCRProvider? = nil,
+        recognizedSource: String? = nil
     ) {
         self.id = id
         self.translatedText = translatedText
         self.presentation = presentation
         self.ocrProvider = ocrProvider
+        self.recognizedSource = recognizedSource
         self.normalizedRect = normalizedRect
         self.background = background
         self.foreground = foreground
@@ -1821,19 +1825,21 @@ func makeMirrorItems(
             background: line.background,
             foreground: line.foreground,
             sourceSelectionFragments: line.selectionFragments,
-            selectionGeometrySource: line.selectionGeometrySource, ocrProvider: line.ocrProvider
+            selectionGeometrySource: line.selectionGeometrySource, ocrProvider: line.ocrProvider,
+            recognizedSource: line.translationSource == .excluded ? nil : line.sourceText
         )
     }
 }
 
 struct MirrorFrame: Sendable {
+    var continuity: TranslationContinuity?
     var usesHybridProfile = OCRProviderChoice.load() == .hybrid
     var ocrProvider: OCRProvider = .vision
     var diagnosticContext: DiagnosticFrameContext? = nil
     var axArtwork: AXRenderArtwork? = nil
     var axPreview: AXPreviewComposite? = nil
     var isTransientOCR = false
-    var onOCRDraw: (@MainActor @Sendable (Int) -> Void)? = nil
+    var onOCRDraw: (@MainActor @Sendable (Int, Int) -> Void)? = nil
     var imageOCRLayers: [AXImageOCRLayer] = []
     let image: CGImage
     let translatedItems: [MirrorItem]

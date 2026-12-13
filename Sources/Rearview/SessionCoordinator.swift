@@ -252,6 +252,9 @@ final class SessionCoordinator {
     var onAXExtractionError: ((Error) -> Void)?
     private let ocr: any SessionOCRProvider
     private let changes = ChangeDetector()
+    private var continuity: TranslationContinuity? {
+        willSet { if newValue !== continuity { continuity?.invalidate() } }
+    }
     private var detectorScope: AXProgressivePresenter.Scope?
     private var detectorReferenceID: UInt64?
     private var admittedFrame: FrameEnvelope?
@@ -744,11 +747,17 @@ final class SessionCoordinator {
         !usesAXExtraction && mirrorUpdateStyle == .progressive
     }
 
+    private var usesTranslationContinuity: Bool {
+        guard refreshMode == .automatic, !paused else { return false }
+        return usesAXPreview ? axPartialUpdatesEnabled : usesOCRPreview && OCRPartialPreference.enabled()
+    }
+
     private var selectedOCRName: String {
         usesAXExtraction ? OCRProvider.load().rawValue : OCRProviderChoice.load().rawValue
     }
 
     private func resetOCRPreview() {
+        if ocrProjection != nil { continuity = nil }
         hybridOCR?.invalidate()
         hybridOCR = nil
         hybridTarget = nil
@@ -757,6 +766,14 @@ final class SessionCoordinator {
     }
 
     private func displayOCRProjection(_ result: OCRPreviewResult) {
+        if result.moved > 0 { continuity?.clear(result.frame.frameID, reason: "scroll") }
+        if result.hasCompleteMatch || result.finishedCurrent {
+            continuity?.finish(result.frame.frameID, failed: !result.hasCompleteMatch)
+        } else if result.canonicalID == result.frame.frameID,
+                  continuity?.repeatsVisibleOCR(result.frame) == true {
+            diagnostics.event("ocr.preview.unchanged", ["frameID": String(result.frame.frameID)])
+            return
+        }
         diagnostics.event("ocr.preview.submitted", ["frameID": String(result.frame.frameID),
             "carried": String(result.carried), "moved": String(result.moved),
             "confirmedFrameID": result.canonicalID.map(String.init) ?? ""])
@@ -839,6 +856,7 @@ final class SessionCoordinator {
     }
 
     private func resetAXPreview() {
+        if axPreview != nil { continuity = nil }
         if axPreview != nil { diagnostics.update(["axPreviewActive": "false"]) }
         axPreview?.invalidate()
         axPreview = nil
@@ -896,6 +914,7 @@ final class SessionCoordinator {
             let complete = final && value.frame.snapshot.status == .complete && value.imageOCR.failures == 0 &&
                 !value.entries.contains { ["failed", "partial", "source_unavailable"].contains($0.status) }
             guard await presenter.submit(frame, task: task, final: final, complete: complete) else { return }
+            if final { continuity?.finish(frame.frameID, failed: !complete) }
         } else {
             display(frame)
         }
@@ -903,6 +922,7 @@ final class SessionCoordinator {
     }
 
     private func scheduleAX(_ frame: FrameEnvelope, origin: MirrorStatusOrigin, settled: Bool = false, bypassInterval: Bool = false) {
+        if origin == .userAction { continuity = nil }
         cancelPrefetch()
         let presenter = preview(for: frame, project: false)
         // Only the common detector can authorize an immediate projection.
@@ -988,6 +1008,7 @@ final class SessionCoordinator {
                             attempt:compatible && (!eligible || broad))
                         scrollImage=motion.current
                         if let plan=motion.plan {
+                            self.continuity?.clear(frame.id, reason: "scroll")
                             yomiScroll=plan
                             let selection=collectionRequest.selectionRegion
                             let sx=selection.width/CGFloat(frame.image.width),sy=selection.height/CGFloat(frame.image.height)
@@ -1113,8 +1134,10 @@ final class SessionCoordinator {
                     let panels = retainedBody?.panels ?? result.documentSurfaces.flatMap { surface in
                         surface.dialogBoxes.map { AXBodyRetention.pixel($0.cgRect, scope: bodyScope) }
                     }
-                    presenter.updateDocument(result.documentSurfaces.compactMap(\.url).first,
+                    let replaced = presenter.updateDocument(result.documentSurfaces.compactMap(\.url).first,
                                              panels: panels, task: sequence, imageViewer: result.imageViewerActive)
+                    if replaced { self.continuity?.clear(frame.id, reason: "document") }
+                    self.continuity?.exclude(panels, id: frame.id)
                 }
                 if !self.translatesAXParagraphs {
                     self.display(MirrorFrame(image:frame.image,translatedItems:[],frameID:frame.id))
@@ -1146,7 +1169,16 @@ final class SessionCoordinator {
                     let work = presenter.map { _ in
                         AXPreviewWork(task: sequence, frame: capturedFrame, scope: bodyScope, images: imageJobs)
                     }
-                    if let work { presenter?.begin(work) }
+                    if let work {
+                        self.continuity?.recognizeAX(capturedFrame, regions: work.reference.regions)
+                        if let continuity = self.continuity, !imageJobs.isEmpty {
+                            let frameID = frame.id
+                            work.imageRecognized = { [weak continuity] lines, crop in
+                                continuity?.recognizeOCR(lines, id: frameID, bounds: crop, image: true)
+                            }
+                        }
+                        presenter?.begin(work)
+                    }
                     let rendering = AXLineRendering.Session(diagnostic:diagnosticContext, trackPreview: presenter != nil)
                     var completedArtwork: AXRenderArtwork?
                     let entries = try await withThrowingTaskGroup(of:Void.self) { producers in
@@ -1193,6 +1225,10 @@ final class SessionCoordinator {
                             var isProgress = true
                             switch entry {
                             case let .paragraph(index,value):
+                                if value.status == "skipped_non_source_language",
+                                   let boxes = work?.reference.regions[.paragraph(value.node)] {
+                                    self.continuity?.exclude(boxes, id: frame.id, reason: "non_source")
+                                }
                                 let prepared = AXTranslatedFrame(frame:capturedFrame,entries:[value])
                                 painted = await rendering.prepare(prepared,node:value.node)
                                 try Task.checkCancellation()
@@ -1352,6 +1388,7 @@ final class SessionCoordinator {
                 guard !Task.isCancelled, self.generation == activeGeneration,
                       self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { self.diagnostics.event("result.discarded",frame:diagnosticID,["reason":"stale_or_cancelled"]); return }
                 self.axPartialBaseline=nil
+                self.continuity?.finish(frame.id, failed: true)
                 if let axError=error as? AXExtractionError, [.windowMappingFailed,.windowChanged,.targetTerminated].contains(axError) { self.bodyRetention.reset() }
                 self.reportFailure(error, stage: .ax, userInitiated: origin == .userAction, frameID: frame.id)
                 self.onAXExtractionError?(error)
@@ -1995,6 +2032,7 @@ final class SessionCoordinator {
     ) {
         regionBorder?.setChromeVisible(mode == .mirror)
         guard displayMode != mode else { return }
+        continuity = nil
         displayMode = mode
         mode.save()
         if mode == .mirror { setOverlayOriginalView(false) }
@@ -2471,13 +2509,21 @@ final class SessionCoordinator {
             diagnostics.event("session.firstResult")
         }
         var frame=original
+        if previewCapture != nil || ocrPresentation != nil {
+            // An explicit refresh or a new presenter can supply the first
+            // visible baseline before another stream change is admitted.
+            if continuity == nil, usesTranslationContinuity { continuity = TranslationContinuity() }
+            if frame.axPreview?.moved ?? 0 > 0 { continuity?.clear(frame.frameID, reason: "scroll") }
+            frame.continuity = continuity
+        }
         if let ocrPresentation, diagnostics.enabled {
             let fields = ["frameID": String(frame.frameID), "moved": String(ocrPresentation.moved),
                           "carried": String(ocrPresentation.carried),
                           "confirmed": String(ocrPresentation.hasCompleteMatch),
                           "yomi": String(frame.translatedItems.filter { $0.isTranslated && $0.ocrProvider == .yomi }.count)]
-            frame.onOCRDraw = { [weak diagnostics] painted in
-                diagnostics?.event("ocr.preview.drawn", fields.merging(["painted": String(painted)]) { _, value in value })
+            frame.onOCRDraw = { [weak diagnostics] painted, held in
+                diagnostics?.event("ocr.preview.drawn", fields.merging(
+                    ["painted": String(painted), "held": String(held)]) { _, value in value })
             }
         }
         if let preview = frame.axPreview, preview.canonicalFrameID == nil, let capture = previewCapture {
@@ -2487,8 +2533,8 @@ final class SessionCoordinator {
                               "painted": String(frame.axPaintCount)]
                 diagnostics.event("ax.preview.submitted", fields)
                 diagnostics.update(["axPreviewActive": "true", "axPreviewCaptureID": String(capture.id)])
-                frame.axPreview?.onDraw = { [weak diagnostics] in
-                    diagnostics?.event("ax.preview.drawn", fields)
+                frame.axPreview?.onDraw = { [weak diagnostics] held in
+                    diagnostics?.event("ax.preview.drawn", fields.merging(["held": String(held)]) { _, value in value })
                 }
             }
         } else if ocrPresentation == nil || ocrPresentation?.canonicalID != nil {
@@ -3270,6 +3316,7 @@ final class SessionCoordinator {
     }
 
     private func resetDetection() {
+        continuity = nil
         changes.reset()
         detectorScope = nil
         detectorReferenceID = nil
@@ -3312,6 +3359,7 @@ final class SessionCoordinator {
         if scopeChanged { resetDetection() }
         detectorScope = scope
         let id = frame.id
+        let previousSamples = changes.samples
 #if !LST_EXCLUDE_DEBUG_FEATURES
         let trace = RefreshTrace.shared
         let change = changes.analyze(frame.image, scale: frame.captureScale, sensitivity: capturePolicy.sensitivity, observation: trace.isRecording ? { current, previous in
@@ -3338,6 +3386,11 @@ final class SessionCoordinator {
         if change.changedRatio > 0 {
             detectorReferenceID = frame.id
             admittedFrame = frame
+            if usesTranslationContinuity {
+                if continuity == nil { continuity = TranslationContinuity() }
+                continuity?.admit(LocalPaintChange(change, size: scope.size, previous: previousSamples,
+                                                   current: frame.samples), id: id, at: frame.receivedAt)
+            } else { continuity = nil }
         } else if change.confirmsReference {
             // A matching stream sample can confirm stability. The comparison
             // baseline remains the last approved frame until the next change.
@@ -3484,6 +3537,7 @@ final class SessionCoordinator {
     ) {
         guard !modeTransitionInProgress else { return }
         if usesAXExtraction { scheduleAX(frame, origin:origin, bypassInterval:bypassInterval); return }
+        if origin == .userAction { continuity = nil }
         let activeGeneration = generation
         let activeRevision = contentRevision
         ocrTaskSequence &+= 1
@@ -3786,6 +3840,7 @@ final class SessionCoordinator {
             // downscaled comparison missed. Never acknowledge an empty patch.
             candidate.changedRegions = regions?.isEmpty == true ? nil : regions
             candidate.scrollPlan = scroll?.plan; candidate.scrollPixels = scroll?.current
+            if candidate.scrollPlan != nil { self.continuity?.clear(frame.id, reason: "scroll") }
 #if !LST_EXCLUDE_DEBUG_FEATURES
             if let scroll {
                 RefreshTrace.shared.detail("scroll",frame:frame.id,fields:["accepted":String(scroll.plan != nil),"deltaY":String(scroll.plan?.geometry.deltaY ?? 0),"referenceFrameID":String(rawReference?.frameID ?? 0)],
@@ -3971,7 +4026,9 @@ final class SessionCoordinator {
             if generation == activeGeneration, contentRevision == activeRevision {
                 if !(error is CancellationError) {
                     reportFailure(error, stage: .ocr, userInitiated: origin == .userAction, frameID: frame.id)
-                    if origin == .automatic { hybridOCR?.visionFailed(frameID: frame.id) }
+                    if origin == .automatic, hybridOCR?.visionFailed(frameID: frame.id) != true {
+                        continuity?.finish(frame.id, failed: true)
+                    }
                 }
             }
             return
@@ -4032,6 +4089,8 @@ final class SessionCoordinator {
             return line.translationSource == .excluded ? nil : line
         }
         let requestProtection = protectsNonSourceText
+        continuity?.recognizeOCR(lines, id: frame.id,
+                                 bounds: CGRect(x: 0, y: 0, width: frame.image.width, height: frame.image.height))
         PerformanceProfiler.shared.end(languageSpan)
         diagnostics.event("ocr.language_filter",frame:diagnosticID,["seconds":String(Double(DispatchTime.now().uptimeNanoseconds-languageStarted)/1e9)])
         PerformanceProfiler.shared.increment("ocr.observations", by: recognized.count)

@@ -942,6 +942,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         let p = convert(event.locationInWindow,from:nil)
         let pixel = CGPoint(x:(p.x-image.minX)*CGFloat(snapshot.image.width)/image.width,
                             y:(p.y-image.minY)*CGFloat(snapshot.image.height)/image.height)
+        guard !localPatches.contains(where: { $0.box.contains(pixel) }) else { closeFullText(); return }
         guard let target = (ax.fullTextHover + renderer.imageFullTextHover).last(where:{ $0.boxes.contains { $0.contains(pixel) } }) else { deferFullTextDismiss(); return }
         fullTextDismissTask?.cancel()
         guard target.itemID != fullTextID else { return }
@@ -1001,9 +1002,14 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         case move(CGPoint)
     }
 
+    private var localPatches: [TranslationContinuity.Patch] = []
+    private var needsLocalPaint = false
+
     var frameSnapshot: MirrorFrame? {
         didSet {
             closeFullText()
+            localPatches.removeAll(keepingCapacity: true)
+            needsLocalPaint = frameSnapshot?.continuity != nil
             if transformFinished {
                 interactiveTransform = nil
                 transformReferenceBounds = .zero
@@ -1237,9 +1243,20 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             NSImage(cgImage: imageToDraw, size: imageRect.size).draw(
                 in: imageRect, from: .zero, operation: .copy, fraction: 1
             )
+            if window?.inLiveResize != true, snapshot.continuity != nil {
+                resolveLocalPaint(snapshot, image: imageToDraw, displayed: window?.isVisible == true)
+                if !localPatches.isEmpty, let context = NSGraphicsContext.current?.cgContext {
+                    context.saveGState()
+                    context.translateBy(x: imageRect.minX, y: imageRect.minY)
+                    context.scaleBy(x: imageRect.width / CGFloat(imageToDraw.width),
+                                    y: imageRect.height / CGFloat(imageToDraw.height))
+                    for patch in localPatches { patch.draw(in: context) }
+                    context.restoreGState()
+                }
+            }
             if window?.isVisible == true, window?.inLiveResize != true {
-                snapshot.axPreview?.onDraw?()
-                snapshot.onOCRDraw?(renderer.renderedTextRects.count)
+                snapshot.axPreview?.onDraw?(localPatches.count)
+                snapshot.onOCRDraw?(renderer.renderedTextRects.count, localPatches.count)
             }
         }
         snapshot.diagnosticContext?.recorder?.mark("display.drawn", id: snapshot.diagnosticContext?.id, [
@@ -1287,11 +1304,56 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         NSGraphicsContext.current?.cgContext.restoreGState()
     }
 
+    // Only a visible draw can provide the next baseline. A coalesced frame,
+    // offscreen mirror or exported image must not replace what the user saw.
+    private func resolveLocalPaint(_ snapshot: MirrorFrame, image: CGImage, displayed: Bool) {
+        guard needsLocalPaint, let continuity = snapshot.continuity else { return }
+        localPatches = continuity.paint(snapshot, rects: renderer.renderedTextRects,
+                                        raster: image, displayed: displayed) { [weak self, weak continuity] in
+            guard let self, !self.needsLocalPaint, let current = self.frameSnapshot,
+                  current.continuity === continuity else { return }
+            self.needsLocalPaint = true
+            self.selectionGeometryDirty = true
+            // A recognition update can only change the mark or remove an
+            // existing patch. A replacement frame already invalidates itself.
+            let target = self.currentImageRect()
+            let transform = CGAffineTransform(translationX: target.minX, y: target.minY)
+                .scaledBy(x: target.width / CGFloat(current.image.width),
+                          y: target.height / CGFloat(current.image.height))
+            for patch in self.localPatches {
+                self.setNeedsDisplay(patch.box.applying(transform).insetBy(dx: -1, dy: -1).integral)
+            }
+        }
+        needsLocalPaint = !displayed
+        selectionGeometryDirty = true
+        if displayed, !searchQuery.isEmpty { rebuildSearchHighlights() }
+    }
+
+    // Full-size flattening is reserved for explicit export and diagnostics.
+    private func exportedImage(_ image: CGImage, snapshot: MirrorFrame) -> CGImage {
+        resolveLocalPaint(snapshot, image: image, displayed: false)
+        guard !localPatches.isEmpty, let context = CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        for patch in localPatches { patch.draw(in: context) }
+        return context.makeImage() ?? image
+    }
+
+#if DEBUG
+    func presentedImageForTesting() -> CGImage? {
+        guard let image = renderer.image, let snapshot = frameSnapshot else { return nil }
+        resolveLocalPaint(snapshot, image: image, displayed: true)
+        return exportedImage(image, snapshot: snapshot)
+    }
+    var heldLinesForTesting: [TranslationContinuity.Patch] { localPatches }
+#endif
+
     func compositedImage() -> NSImage? {
         renderCurrentFrame()
         guard let image = renderer.image, let snapshot = frameSnapshot else { return nil }
         return NSImage(
-            cgImage: image,
+            cgImage: exportedImage(image, snapshot: snapshot),
             size: CGSize(width: snapshot.image.width, height: snapshot.image.height)
         )
     }
@@ -1309,7 +1371,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         snapshot.diagnosticContext?.recordTiming("render.native_composition",started:diagnosticRenderStart,entered:diagnosticRenderStart,ended:DispatchTime.now().uptimeNanoseconds)
         if let context=snapshot.diagnosticContext,let recorder=context.recorder,recorder.enabled,recorder.matches(context.id) {
             recorder.mark(renderer.image == nil ? "render.failed":"render.composited",id:context.id,["backgroundOpacity":String(Double(backgroundOpacity))])
-            recorder.image("composite.png",renderer.image,to:context.id)
+            recorder.image("composite.png", renderer.image.map { exportedImage($0, snapshot: snapshot) }, to: context.id)
             recorder.image("native-background.png",renderer.diagnosticBackground,to:context.id)
             recorder.image("native-text.png",renderer.diagnosticText,to:context.id)
             let layouts=snapshot.translatedItems.compactMap { item -> DiagnosticNativeLayout? in
@@ -1501,13 +1563,23 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         }
     }
 
+    private func selectableItems(in snapshot: MirrorFrame) -> [MirrorItem] {
+        guard !localPatches.isEmpty else { return snapshot.translatedItems }
+        let bounds = CGRect(x: 0, y: 0, width: snapshot.image.width, height: snapshot.image.height)
+        return snapshot.translatedItems.filter { item in
+            guard !item.isTranslated else { return true }
+            let rect = mirrorItemRect(normalizedRect: item.normalizedRect, imageRect: bounds)
+            return !localPatches.contains { !$0.box.intersection(rect).isEmpty }
+        }
+    }
+
     private func rebuildSelectionFragments() {
         guard selectionGeometryDirty, let snapshot = frameSnapshot else { return }
         selectionFragments.removeAll(keepingCapacity: true)
         separatorBeforeItem.removeAll(keepingCapacity: true)
         let imageSize = CGSize(width: snapshot.image.width, height: snapshot.image.height)
         let imageRect = imageRect(for: imageSize)
-        let orderedItems = mirrorItemsInReadingOrder(snapshot.translatedItems)
+        let orderedItems = mirrorItemsInReadingOrder(selectableItems(in: snapshot))
         let selectableItems = snapshot.axArtwork != nil || showsCapturedImage ? orderedItems : orderedItems.filter(\.isTranslated)
         for item in selectableItems {
             if item.isTranslated || snapshot.axArtwork?.items.contains(where: { $0.id == item.id }) == true {
@@ -1525,7 +1597,8 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     }
 
     private var selectedRange: ClosedRange<Int>? {
-        guard let anchor = selectionAnchor, let focus = selectionFocus, !selectionFragments.isEmpty else { return nil }
+        guard let anchor = selectionAnchor, let focus = selectionFocus,
+              selectionFragments.indices.contains(anchor), selectionFragments.indices.contains(focus) else { return nil }
         return min(anchor, focus)...max(anchor, focus)
     }
 
@@ -1616,7 +1689,8 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     func copyAndClearSelection() { copy(nil); clearSelection(nil) }
 
     func clipboardText() -> String {
-        guard frameSnapshot?.axArtwork != nil else { return mirrorClipboardText(items:frameSnapshot?.translatedItems ?? []) }
+        guard let snapshot = frameSnapshot else { return "" }
+        guard snapshot.axArtwork != nil else { return mirrorClipboardText(items: selectableItems(in: snapshot)) }
         rebuildSelectionFragments()
         return selectionFragments.enumerated().reduce(into: "") { text, pair in
             if pair.offset > 0 {
@@ -1764,7 +1838,9 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
 
     override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
-        liveResizeCompositeImage = renderer.image
+        if let snapshot = frameSnapshot, let image = renderer.image {
+            liveResizeCompositeImage = exportedImage(image, snapshot: snapshot)
+        }
         needsDisplay = true
     }
 

@@ -34,7 +34,7 @@ extension MirrorItem {
                 .init(text: $0.text, normalizedRect: $0.normalizedRect.offsetBy(dx: 0, dy: shift))
             }, selectionGeometrySource: selectionGeometrySource?.mapped(
                 to: CGRect(x: 0, y: CGFloat(dy), width: size.width, height: size.height), frameSize: size),
-            ocrProvider: ocrProvider)
+            ocrProvider: ocrProvider, recognizedSource: recognizedSource)
     }
 }
 
@@ -55,6 +55,7 @@ struct OCRPreviewResult: Sendable {
     var localEdit = false
     var exposedBand: CGRect?
     var hasCompleteMatch = false
+    var finishedCurrent = false
 }
 
 /// Owns the expensive pixel comparisons off the main actor. Committed OCR
@@ -267,7 +268,10 @@ actor OCRPreviewWorker {
                 guard capture.id == live?.id else { continue }
                 let notify = observation
                 observation = nil
-                if let result {
+                if var result {
+                    if let update, !update.provisional, update.final, update.frame.frameID == capture.id {
+                        result.finishedCurrent = true
+                    }
                     notify?(result)
                     if !invalidated { display?(result) }
                 } else if let notify {

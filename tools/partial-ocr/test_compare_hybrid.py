@@ -40,6 +40,26 @@ class HybridMeasurementTests(unittest.TestCase):
             path.write_text(json.dumps(self.data))
             return summarize(path, self.applied)
 
+    def test_held_draws_never_certify_fresh_translations_or_count_an_edit_twice(self):
+        self.assertNotIn("heldDraws", self.score())
+        self.receive("edited", 3.02)
+        self.receive("next", 3.31)
+        for frame, t, held in [("edited", 3.05, 1), ("edited", 3.10, 1), ("edited", 3.33, 1), ("next", 3.35, 0)]:
+            self.run["events"].append(dict(name="ocr.preview.drawn", uptime=t, fields=dict(
+                frameID=frame, painted="0", held=str(held), moved="0", confirmed="false")))
+        for t in [2.8, 3.11, 3.7]:
+            self.run["events"].append(dict(name="ocr.preview.unchanged", uptime=t, fields={}))
+            self.run["events"].append(dict(name="translation.model.start", uptime=t, fields={}))
+        metrics = self.score()
+        self.assertEqual(metrics["heldDraws"], 3)
+        self.assertEqual(metrics["coalescedProgress"], 1)
+        self.assertEqual(metrics["modelStarts"], 1)
+        self.assertEqual(metrics["firstEditDraws"], 2)
+        self.assertEqual(metrics["firstEditDrawsWithHold"], 1)
+        self.assertEqual(metrics["heldOnMovement"], 0)
+        self.assertEqual(metrics["heldOnConfirmed"], 0)
+        self.assertEqual(metrics["freshTimely"], 0)
+
     def test_count_inputs_once_excluding_stale_and_late_draws(self):
         for i, received, drawn in [(1, 3.02, 3.05), (2, 3.08, 3.11), (3, 3.14, 3.17),
                                    (4, 3.35, 3.46), (5, 3.5, 3.53)]:
@@ -71,7 +91,22 @@ class HybridMeasurementTests(unittest.TestCase):
         self.applied[3] = 3.25
         self.receive("a", 3.05)
         self.run["burstDisplays"].append(dict(frameID="a", uptime=3.21))
-        self.assertEqual(self.score()["timely"], 0)
+        result = self.score()
+        self.assertEqual(result["timely"], 0)
+        self.assertAlmostEqual(result["captureToPaintMS"][0], 160)
+
+    def test_capture_latency_only_uses_burst_inputs_and_rejects_reversed_timestamps(self):
+        self.receive("a", 3.05)
+        self.receive("b", 3.65)
+        self.run["burstDisplays"] = [dict(frameID="initial", uptime=3.0),
+                                     dict(frameID="a", uptime=3.08),
+                                     dict(frameID="b", uptime=3.68)]
+        result = self.score()
+        self.assertEqual(len(result["captureToPaintMS"]), 1)
+        self.assertAlmostEqual(result["captureToPaintMS"][0], 30)
+        self.run["burstDisplays"][1]["uptime"] = 3.04
+        with self.assertRaisesRegex(ValueError, "predates the capture"):
+            self.score()
 
     def test_exact_revision_needs_a_matching_visible_draw_after_submission(self):
         self.receive("a", 3.01)
