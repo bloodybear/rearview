@@ -41,11 +41,14 @@ import AppKit
     }
     static func run() async -> Int32 {
         let defaults = UserDefaults.standard
-        let keys = [OCRPartialPreference.key, OCRScrollPreference.key, OCRProvider.defaultsKey,
+        let keys = OCRProfile.resetKeys + [ OCRScrollPreference.key, OCRProvider.defaultsKey,
             RefinementOCRPolicy.automaticStrategyKey, RefreshMode.defaultsKey,
             OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi),
             OCRProviderSettings.partialIntervalKey(for: .vision), OCRProviderSettings.partialIntervalKey(for: .yomi)]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        // Launch arguments override UserDefaults reads, but are not user preferences.
+        guard let domain = Bundle.main.bundleIdentifier else { return 1 }
+        let stored = defaults.persistentDomain(forName: domain) ?? [:]
+        let saved = keys.map { stored[$0] }
         defer { for (key,value) in zip(keys,saved) {
             if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) }
         } }
@@ -55,7 +58,7 @@ import AppKit
                   index+1 < CommandLine.arguments.count, let screen = NSScreen.main else { return 2 }
             let destination = URL(fileURLWithPath: CommandLine.arguments[index+1])
             try FileManager.default.createDirectory(at: destination,withIntermediateDirectories: true)
-            defaults.set(true,forKey: OCRPartialPreference.key)
+
             for provider in OCRProvider.allCases {
                 defaults.set(500,forKey: OCRProviderSettings.intervalKey(for:provider))
                 defaults.set(provider == .vision ? 100 : 50,forKey: OCRProviderSettings.partialIntervalKey(for:provider))
@@ -75,6 +78,7 @@ import AppKit
                 }
                 for provider in OCRProvider.allCases {
                     provider.save()
+                    defaults.set(true,forKey: OCRPartialPreference.key)
                     for enabled in (smoke ? [true] : [false,true]) {
                         defaults.set(enabled,forKey: OCRScrollPreference.key)
                         let capture = Capture(), output = Output()

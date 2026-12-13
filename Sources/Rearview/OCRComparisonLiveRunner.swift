@@ -55,9 +55,12 @@ struct OCRBurstTimeline {
         let profileKeys = [OCRMode.realtime, .refinement].flatMap { mode in
             ["engine", "level", "minimumTextHeight", "revision", "languageCorrection", "autoLanguage", "imageScale"].map { "ocr.\(mode.rawValue)." + $0 }
         }
-        let keys = profileKeys + [OCRProviderSettings.visionPartialIntervalKey, OCRProviderSettings.partialIntervalKey, OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
+        let keys = profileKeys + OCRProfile.resetKeys + [OCRProviderSettings.visionPartialIntervalKey, OCRProviderSettings.partialIntervalKey, OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
             CapturePolicy.targetFPSKey, MirrorFollowsSelectionSize.defaultsKey, TranslationDisplayMode.defaultsKey, MirrorDockingState.defaultsKey, MirrorDockingState.undockedFrameKey, "realtimeOCRIntervalMilliseconds", "ocr.yomi.minimumIntervalMilliseconds", RefreshMode.defaultsKey]
-        let saved = keys.map { defaults.object(forKey:$0) }
+        // Launch arguments override UserDefaults reads, but are not user preferences.
+        guard let domain = Bundle.main.bundleIdentifier else { return 1 }
+        let stored = defaults.persistentDomain(forName: domain) ?? [:]
+        let saved = keys.map { stored[$0] }
         defer {
             for (key,value) in zip(keys,saved) {if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}}
             defaults.synchronize()
@@ -91,7 +94,7 @@ struct OCRBurstTimeline {
             let content=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
             guard let window=content.windows.filter({$0.owningApplication?.processID==pid}).max(by:{$0.frame.width*$0.frame.height<$1.frame.width*$1.frame.height}),
                   let display=(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return 1 }
-            for mode in [OCRMode.realtime, .refinement] { OCRSettings.defaultProfile(for: mode).save(mode: mode) }
+
             let fps = min(CapturePolicy.targetFPSRange.upperBound, max(CapturePolicy.targetFPSRange.lowerBound, option("--capture-fps", 12)))
             let overlay = args.contains("--overlay")
             let hybrid = args.contains("--hybrid-only")
@@ -121,6 +124,7 @@ struct OCRBurstTimeline {
                     "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":fps,"overlay":overlay,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
                     "burstPeriodMS":burstPeriodMS, "sensitivity":ChangeSensitivity.load().rawValue,
                     "scrollEnabled":OCRScrollPreference.enabled(),
+                    "hybridTiming":try JSONSerialization.jsonObject(with:JSONEncoder().encode(HybridTiming.load())),
                     "profile":"\(FrameComparisonProfile.divisor):\(FrameComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
             }
             let partialModes: [Bool]
@@ -134,7 +138,16 @@ struct OCRBurstTimeline {
                 if (args.contains("--vision-only") || hybrid) && provider != .vision { continue }
                 let choice = hybrid ? OCRProviderChoice.hybrid : (provider == .vision ? .vision : .yomi)
                 for enabled in partialModes {
-                    choice.save();defaults.set(enabled,forKey:OCRPartialPreference.key)
+                    choice.save()
+                    for mode in [OCRMode.realtime, .refinement] { OCRSettings.defaultProfile(for: mode).save(mode: mode) }
+                    if hybrid {
+                        let plan: HybridTiming = args.contains("--responsive") ? .responsive :
+                            (args.contains("--efficient") ? .efficient : .balanced)
+                        HybridTiming(full: interval, partial: partialInterval, previewFull: option("--yomi-interval", 250),
+                                     previewPartial: partialInterval, previewFloor: plan.previewFloor,
+                                     localDelay: plan.localDelay, motionDelay: plan.motionDelay).save(to: defaults)
+                    }
+                    defaults.set(enabled,forKey:OCRPartialPreference.key)
                     guard OCRPartialPreference.enabled() == enabled else { throw CocoaError(.coderInvalidValue) }
                     _ = try await command(false)
                     try await Task.sleep(for:.milliseconds(250))
@@ -414,7 +427,7 @@ struct OCRBurstTimeline {
     private static func auditFinal(_ frame:MirrorFrame, provider:OCRProvider, scale:Double, output:URL) async throws {
         let reference = try await OCRService().recognize(image:frame.image,mode:.realtime,
             settings:OCRSettings.load(mode:.realtime),direction:.japaneseToKorean,
-            context:OCRRequestContext(provider:provider,captureScale:scale))
+            context:OCRRequestContext(captureScale:scale))
         func normalize(_ text:String) -> String {String(text.filter {!$0.isWhitespace})}
         func distance(_ a:String,_ b:String) -> Int {
             let left=Array(a),right=Array(b);var previous=Array(0...right.count)

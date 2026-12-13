@@ -24,9 +24,12 @@ import AppKit
     }
     static func run() async -> Int32 {
         let defaults = UserDefaults.standard
-        let keys = [OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
+        let keys = OCRProfile.resetKeys + [ OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
             CapturePolicy.targetFPSKey, "realtimeOCRIntervalMilliseconds", "ocr.yomi.minimumIntervalMilliseconds", RefreshMode.defaultsKey]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        // Launch arguments override UserDefaults reads, but are not user preferences.
+        guard let domain = Bundle.main.bundleIdentifier else { return 1 }
+        let stored = defaults.persistentDomain(forName: domain) ?? [:]
+        let saved = keys.map { stored[$0] }
         defer { for (key, value) in zip(keys, saved) { if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) } } }
         var active: SessionCoordinator?
         do {

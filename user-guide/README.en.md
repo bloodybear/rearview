@@ -25,7 +25,7 @@ Rearview is a menu bar app for recognizing and translating text in a selected ar
 
 Rearview aims to recognize text rendered on screen by apps or the system accurately and quickly. Handwriting and images captured with a camera may also be recognized by OCR, but they are not optimization targets, so recognition accuracy is not guaranteed.
 
-Both Japanese-to-Korean and Korean-to-Japanese translation are supported. The default setting is Japanese-to-Korean, and you can choose the translation direction in `Settings → General → Language & Translation`.
+Both Japanese-to-Korean and Korean-to-Japanese translation are supported. The default setting is Japanese-to-Korean, and you can choose the translation direction in `Settings → Translation & Recognition`.
 
 ## 2. Installation and First Launch
 
@@ -125,7 +125,7 @@ You can specify an app in **Choose Capture App** (`⌘E`) on the toolbar to use 
 
 ### Track Target App Window
 
-Enable `Settings → Capture & OCR → Capture → Track Target App Window` to keep the selection at the same distance from each edge as the target window moves or resizes.
+Enable `Settings → Region & Input → Track Target App Window` to keep the selection at the same distance from each edge as the target window moves or resizes.
 
 ## 6. Using Translation Results
 
@@ -142,7 +142,7 @@ Enable `Settings → Capture & OCR → Capture → Track Target App Window` to k
 
 - **Copy Image** (`⌃⌘C`): Copies an image of the current translation area to the clipboard.
 - **Save Image** (`⌘S`): Saves an image of the current translation area as a PNG file.
-- The image save folder and filename pattern can be changed in `Settings → Capture & OCR → Capture`.
+- The image save folder and filename pattern can be changed in `Settings → General → Save Image`.
 
 The following tokens can be used in the filename pattern.
 
@@ -150,7 +150,7 @@ The following tokens can be used in the filename pattern.
 
 ### Translate English Sentences Too
 
-Off by default. Enable it under Settings → General → Language and Translation or use the `EN` toolbar button. English is translated into Korean for Japanese→Korean and into Japanese for Korean→Japanese. Eligible sentences contain at least 80% Latin letters, three Latin words, and 12 Latin letters. Japanese characters take priority. URLs, emails, mentions, numbers, and punctuation are ignored only when deciding eligibility; they are not removed from the source. English prose is translated regardless of Protect Non-Source Text; AX code block protection remains unchanged. An English translation language pack may be required on first use.
+Off by default. Enable it under Settings → Translation & Recognition or use the `EN` toolbar button. English is translated into Korean for Japanese→Korean and into Japanese for Korean→Japanese. Eligible sentences contain at least 80% Latin letters, three Latin words, and 12 Latin letters. Japanese characters take priority. URLs, emails, mentions, numbers, and punctuation are ignored only when deciding eligibility; they are not removed from the source. English prose is translated regardless of Protect Non-Source Text; AX code block protection remains unchanged. An English translation language pack may be required on first use.
 
 ### Protect Non-Source Text
 
@@ -168,41 +168,47 @@ Choose **Settings…** (`⌘,`) from the Rearview icon in the menu bar.
 | --- | --- |
 | Launch at macOS Login | Launches Rearview automatically after login. |
 | Display Language | Selects the language used for menus, settings, and the translation UI. |
-| Translation Direction | Selects the source and output languages for translation. The default is Japanese→Korean. |
-| Protect Non-Source Text | Excludes English, the opposite language, and numbers from translation. |
 | Automatically Check for Updates | Checks for new updates in the background once a day. |
 | Automatically Download and Install Updates | Downloads updates and installs them the next time the app quits. |
 | **Reset All Settings** | Restores shortcut, display, capture, OCR, and update settings to their defaults. macOS permissions are not changed. |
+| Image Save Folder | The default folder for saved PNG files. |
+| Image Filename Pattern | The filename format used for saved images. |
+
+### Translation & Recognition
+
+Set the translation direction, English translation and non-source text protection. AX reads document structure when capturing Notion alone. AX coordinate correction aligns translations during scrolling. Other targets use OCR.
+
+- **Vision**, **Yomi** and **Hybrid** save their filters, font size corrections and refresh settings separately. Existing preferences are copied once on upgrade.
+- Hybrid reads with Yomi first and confirms with Vision. Manual refresh uses Vision. Font size and language apply to confirmation. Set the preview font size and confidence filter in **Advanced OCR**.
+- In standalone Vision, Advanced OCR includes automatic and manual strategies, refinement conditions, input scale and language correction.
+
+### Display
+
+**Translation updates** applies to the mirror and overlay. **Progressive** is the default. It keeps verified translations in place and shows results as they become ready. **All at Once** replaces the screen when the complete result is ready. Saved choices are preserved.
+
+Adjust the mirror’s always-on-top setting, background opacity and selection size tracking here, along with overlay and control bar opacity.
+
+### Region & Input
+
+- Area Interaction affects the border and move tab. They remain available whenever Rearview is active, even with **While Holding Modifiers** selected.
+- **Pass mouse input to the underlying app** lets you work through the overlay. Hold the interaction modifiers (⌥ Option by default) before clicking to select translated text, even with **Always Enabled** selected.
+- Adjust target window tracking and border opacity here.
+
+### Refresh & Performance
+
+| Setting | How to use it |
+| --- | --- |
+| Refresh Performance | Try **Reduce CPU Usage** (6 fps) for screen sharing, **Balanced** (default, 12 fps) for reading or **Responsive** (20 fps) for fast scrolling. FPS refers to capture speed. |
+| Change Sensitivity | Lower it for frequent unwanted updates or raise it for small edits. The default is **Normal** in both display styles. |
+| Advanced refresh settings | Adjust full and partial intervals, partial updates and scroll reuse for AX and all three OCR modes. Disabling partial updates suspends scroll reuse and preserves its saved state. |
+| Restore Custom | Restore your last manual timing changes after trying a preset. |
+| Restore Performance Defaults | Reset timing, sensitivity and refresh optimizations. Shortcuts, recognition mode and display style stay unchanged. |
+
+Presets adjust capture speed, intervals and delays across modes. Sensitivity, partial updates and scroll reuse are independent. Minimum intervals limit automatic restarts. Hybrid has separate preview and confirmation intervals, a minimum delay between Yomi previews and a wait for motion to stop before Vision confirms. A single vertical stroke may take up to 800 ms to distinguish from a blinking caret.
 
 ### Shortcuts
 
 In Shortcut settings, you can change or remove global shortcuts, translation session controls, text selection, mirror size, and area-selection shortcuts. If a new shortcut is already in use, **Already Used — Try Again** is displayed.
-
-### Display
-
-You can adjust the mirror and overlay display modes, the mirror window's always-on-top setting, background opacity, selection-size linking, overlay mouse input, and selection-area border opacity.
-
-### Capture & OCR
-
-| Setting | Description |
-| --- | --- |
-| Refresh Performance | Choose **Reduce CPU Usage** (6 fps), **Balanced** (12 fps), or **Prioritize Responsiveness** (20 fps). Each preset adjusts the capture rate and the AX, Vision, and Yomi refresh intervals together. Editing a value switches to **Custom**. You can return to your last custom values after trying another preset. |
-| Change Sensitivity | Choose **Low** if small changes during screen sharing cause too many refreshes, or **High** if small edits are missed. The default is **Normal**. This setting is independent of Refresh Performance. Higher sensitivity can increase CPU usage. |
-| Capture Frame Rate | Checks for screen changes at 1–30 fps. Translation time varies with the document and translation engine. |
-| Track Target App Window | Keeps the selection at the same distance from each edge as the target window moves or resizes. |
-| Image Save Folder | The default folder for saved PNG files. |
-| Image Filename Pattern | The filename format used for saved images. |
-| OCR Engine | Choose Vision, Yomi or Hybrid (Yomi + Vision). Hybrid uses Vision for manual refreshes. |
-| Minimum Full OCR Interval | Sets the minimum time between full recognition starts (100–2000 ms). Applies to all automatic OCR when partial updates are off. |
-| Minimum Partial OCR Interval | Sets the minimum time between partial recognition starts (0–2000 ms). Set it to 0 ms for no extra delay. |
-| Mirror Update Style | **All at Once** keeps the previous screen until the next result is ready. **Progressive** shows translations whose positions are verified and adds newly translated lines as they finish. |
-| OCR Execution Mode | Selects the OCR flow used in automatic and manual modes. |
-| Recognition Language | Selects the order of Japanese, Korean, and English passed to OCR. |
-| Low-Confidence Line Filter | The threshold for excluding OCR lines with low confidence. |
-
-Hybrid follows the selected update style in both the mirror and overlay. Small edits are detected in either style. A single vertical stroke can take up to 800 ms to distinguish from a blinking caret.
-
-Change advanced OCR settings only when adjusting recognition results or processing time. In general use, keeping the defaults is recommended.
 
 ## 8. Default Shortcuts
 
@@ -306,11 +312,11 @@ Check that `Settings → Display → Overlay → Ignore Mouse Events in Selectio
 
 ### The Translation Area Does Not Follow a Moved Target App
 
-Enable `Settings → Capture & OCR → Capture → Track Target App Window`, and make sure the correct capture app is specified.
+Enable `Settings → Region & Input → Track Target App Window`, and make sure the correct capture app is specified.
 
 ### An Image Cannot Be Saved
 
-Make sure the image save folder exists and is writable. You can select another folder in `Settings → Capture & OCR → Capture → Image Save Folder`.
+Make sure the image save folder exists and is writable. You can select another folder in `Settings → Region & Input → Image Save Folder`.
 
 ### A Shortcut Cannot Be Assigned
 

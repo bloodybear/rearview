@@ -104,8 +104,6 @@ enum L10n {
 선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다.	Minimum interval for automatic OCR with this engine. Does not apply to AX refresh or manual runs. Range: 100–2000 ms.	選択したエンジンの自動OCR開始間隔です。AX更新と手動実行には適用しません。範囲は100～2000msです。
 단축키, 표시 방식, 캡처, 모든 OCR 엔진 및 업데이트 설정을 기본값으로 되돌립니다. macOS 시스템 권한은 변경하지 않습니다.	Reset shortcuts, display, capture, all OCR engines and update settings. macOS permissions are unchanged.	ショートカット、表示、キャプチャ、すべてのOCRエンジン、更新設定を初期化します。macOSの権限は変更しません。
 OCR 엔진	OCR Engine	OCRエンジン
-전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.	Full and partial minimum intervals and recognition filter are specific to Vision.	全体・部分更新の最小間隔と認識フィルターはVision専用の設定です。
-전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.	The full and partial intervals and recognition filter are specific to Yomi.	全体・部分の最小間隔と認識フィルターはYomi専用の設定です。
 인식에 사용할 OCR 엔진을 선택합니다.	Choose the engine used for OCR.	文字認識に使用するOCRエンジンを選択します。
 화면 번역	Screen Translation	画面翻訳
 미러 도킹	Mirror Docking	ミラードッキング
@@ -280,12 +278,60 @@ Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올�
 영역 테두리 불투명도	Area Border Opacity	範囲枠線の不透明度
 선택 영역 테두리와 이동 탭의 투명도를 조절합니다.	Adjusts the transparency of the selection border and move tab.	選択範囲の枠線と移動タブの透明度を調整します。
 캡처	Capture	キャプチャ
+번역 결과 표시	Translation updates	翻訳結果の表示
+미러 창과 오버레이 모두에 적용됩니다. 점진 표시는 기존 번역을 유지하며 준비된 결과부터 보여줍니다.	Applies to both the mirror and overlay. Progressive display keeps existing translations and shows new results as they become ready.	ミラーとオーバーレイの両方に適用されます。段階表示では既存の翻訳を保持し、準備できた結果から表示します。
+테두리와 이동 탭을 조작할 때 적용됩니다. Rearview가 활성 상태이면 항상 조작할 수 있습니다.	Controls the border and move tab. Both are always available while Rearview is active.	枠と移動タブの操作に適用されます。Rearview がアクティブな間は常に操作できます。
+원래 앱으로 마우스 입력 전달	Pass mouse input to the underlying app	背面のアプリにマウス入力を渡す
+오버레이를 클릭하거나 스크롤하면 아래 앱이 동작합니다. 조작 기능키를 누르면 번역문을 선택할 수 있습니다.	Clicks and scrolling pass through the overlay. Hold the modifier keys to select translated text.	クリックやスクロールは背面のアプリに届きます。修飾キーを押すと翻訳文を選択できます。
+조작 기능키	Interaction modifiers	操作用の修飾キー
+테두리 조작과 오버레이 입력 전환에 함께 사용합니다. 항상 활성화에서도 입력 전달이 켜져 있으면 사용할 수 있습니다.	Use these keys for the border and overlay. Even with the border always active, these keys override mouse pass-through.	枠とオーバーレイで共通のキーです。枠が常に有効でもマウス入力の転送を一時解除できます。
+번역 및 인식	Translation & Recognition	翻訳と認識
+영역 및 조작	Region & Input	範囲と操作
+갱신 및 성능	Refresh & Performance	更新とパフォーマンス
+영어와 숫자 등 원문 언어 밖의 내용을 그대로 유지합니다. 문맥이 나뉘어 번역될 수 있습니다.	Preserve content outside the source language, including English and numbers. This may split the context.	英語や数字など原文の言語以外の部分を保持します。文脈が分かれることがあります。
+하이브리드 · 선행	Hybrid · Preview	ハイブリッド・先行
+Yomi로 먼저 표시하는 번역에 적용됩니다.	Applies to translations shown early using Yomi.	Yomi による先行表示の翻訳に適用します。
+선행 인식에서 신뢰도가 낮은 줄을 제외합니다.	Exclude low-confidence lines from the preview.	先行認識で信頼度の低い行を除外します。
+인식 필터	Recognition filter	認識フィルタ
+Yomi로 먼저 인식하고 Vision으로 확인합니다. 아래 글자 크기와 언어는 확인 및 수동 갱신용입니다. 선행 인식은 고급 OCR에서 조정하세요.	Yomi runs first and Vision confirms. Size and language below apply to confirmation and manual refresh. Adjust the preview in Advanced OCR.	Yomi で先に認識し、Vision で確認します。以下の文字サイズと言語は確認と手動更新用です。先行認識は詳細 OCR で設定できます。
+사용자 지정 복원	Restore Custom	カスタムに戻す
+캡처 속도와 AX, Vision, Yomi, 하이브리드의 갱신 간격을 함께 바꿉니다.	Adjust the capture rate and refresh intervals for AX, Vision, Yomi and Hybrid together.	キャプチャ速度と AX、Vision、Yomi、ハイブリッドの更新間隔をまとめて調整します。
+화면 변화	Screen changes	画面の変化
+화면 공유 중 너무 자주 갱신되면 낮추고, 작은 글자 변화를 놓치면 높이세요. 성능 설정과 독립적으로 적용됩니다.	Lower sensitivity if screen sharing triggers frequent updates. Raise it for small text edits. This is independent of the preset.	画面共有で更新が多い場合は下げ、小さな編集を見逃す場合は上げてください。プリセットとは独立しています。
+고급 갱신 설정	Advanced refresh settings	更新の詳細設定
+성능 기본값 복원	Restore Performance Defaults	パフォーマンスを初期化
+갱신 간격, 민감도와 갱신 최적화를 초기화합니다. 마지막 사용자 지정 간격은 보관합니다.	Reset intervals, sensitivity and refresh optimizations. Keep the last custom intervals.	間隔、感度、更新の最適化を初期化します。前回のカスタム間隔は保持します。
+최소 갱신 간격	Minimum refresh intervals	最小更新間隔
+초당 화면을 확인하는 횟수입니다. 실제 번역 속도는 문서와 인식 방식에 따라 달라집니다.	How often to check the screen. Translation speed depends on the document and recognition mode.	毎秒画面を確認する回数です。翻訳速度は文書と認識方式によって異なります。
+간격은 작업을 다시 시작하기까지의 최소 시간입니다. 부분 갱신을 끄면 스크롤 재사용도 중지됩니다.	Intervals limit how soon work can restart. Disabling partial updates also disables scroll reuse.	間隔は処理を再開するまでの最短時間です。部分更新をオフにするとスクロール時の再利用も停止します。
+화면이 멈춘 뒤	After motion stops	画面が静止した後
+AX 안정 갱신 대기	AX final refresh delay	AX 最終更新の待ち時間
+화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다.	How long to wait before the final refresh when the screen stops changing.	画面の変化が止まってから最終更新までの待ち時間です。
+Vision 보정 대기	Vision refinement delay	Vision 補正の待ち時間
+Vision 단독 모드에서 보정 인식을 시작하기 전 대기 시간입니다.	Delay before refinement in standalone Vision mode.	Vision 単独モードで補正認識を開始するまでの待ち時間です。
+하이브리드 세부 설정	Hybrid settings	ハイブリッドの詳細設定
+선행 인식 최소 간격	Minimum preview interval	先行認識の最小間隔
+Yomi 선행 인식은 위 표의 간격과 이 값 중 더 긴 시간을 적용합니다.	Yomi previews use the longer of this interval and the interval in the table.	Yomi の先行認識にはこの値と表の間隔の長い方を適用します。
+작은 변화 확인 대기	Small change delay	小さな変化の待ち時間
+연속 편집이나 작은 스크롤 뒤 Vision 확인을 기다리는 시간입니다.	Delay before Vision checks repeated edits or small scrolls.	連続編集や小さなスクロールの後、Vision で確認するまでの待ち時間です。
+큰 변화 확인 대기	Large change delay	大きな変化の待ち時間
+화면이 계속 크게 바뀔 때 Vision 확인을 기다리는 시간입니다.	Delay before Vision checks large, continuous changes.	大きな変化が続くときに Vision で確認するまでの待ち時間です。
+전체 (ms)	Full (ms)	全体 (ms)
+부분 (ms)	Partial (ms)	部分 (ms)
+스크롤 재사용	Scroll reuse	スクロール再利用
+부분 갱신	Partial updates	部分更新
+인식 방식	Recognition mode	認識方式
+하이브리드 · 확인	Hybrid · Confirm	ハイブリッド・確認
+화면 공유나 영상에서 CPU 사용량을 줄입니다.	Reduce CPU use during screen sharing or video playback.	画面共有や動画再生中の CPU 使用率を抑えます。
+일반 문서에 권장합니다. 반응 속도와 CPU 사용량의 균형을 맞춥니다.	Recommended for reading. Balances responsiveness and CPU use.	一般的な文書におすすめです。応答速度と CPU 使用率のバランスを取ります。
+스크롤과 편집을 빠르게 따라갑니다. CPU 사용량이 늘 수 있습니다.	Follow scrolling and edits quickly. CPU use may increase.	スクロールや編集に素早く追従します。CPU 使用率が上がることがあります。
+사용자 지정 간격을 사용 중입니다.	Using custom intervals.	カスタム間隔を使用しています。
+모드마다 설정을 따로 저장합니다. 갱신 간격은 갱신 및 성능에서 조절하세요.	Each mode saves its own settings. Adjust intervals in Refresh & Performance.	設定はモード別に保存されます。更新間隔は「更新とパフォーマンス」で調整してください。
 갱신 성능	Refresh Performance	更新パフォーマンス
 CPU 절약	Reduce CPU Usage	CPU使用量を抑える
 균형	Balanced	バランス
-반응 속도 우선	Prioritize Responsiveness	応答速度を優先
+반응 속도 우선	Responsive	応答速度を優先
 사용자 지정	Custom	カスタム
-캡처 속도와 AX·Vision·Yomi 갱신 간격을 함께 조정합니다. 개별 값을 바꾸면 사용자 지정으로 전환됩니다.	Sets the capture rate and AX, Vision, and Yomi intervals together. Editing a value switches to Custom.	キャプチャ速度とAX・Vision・Yomiの更新間隔をまとめて調整します。個別に変更するとカスタムに切り替わります。
 변화 감지 민감도	Change Sensitivity	変化検出の感度
 낮음	Low	低
 보통	Normal	標準
@@ -318,18 +364,14 @@ OCR 최소 간격	Minimum OCR Interval	OCRの最小間隔
 전체 OCR의 최소 시작 간격입니다. 정기 실행 주기가 아닙니다. 부분 갱신을 끄면 모든 자동 OCR에 적용합니다. 범위는 100–2000ms입니다.	Minimum interval between full OCR starts, not a periodic timer. Applies to all automatic OCR when partial updates are off. Range: 100–2000ms.	全体OCRの最小開始間隔です。定期実行の周期ではありません。部分更新がオフの場合はすべての自動OCRに適用します。範囲は100–2000msです。
 선택한 엔진의 부분 갱신 시작 간격입니다. 0ms: 추가 대기 없음. 처리 중에는 최신 화면으로 합칩니다. 범위는 0–2000ms입니다.	Minimum interval for partial updates with the selected engine. 0ms: no extra delay. While processing, only the latest frame is kept. Range: 0–2000ms.	選択したエンジンの部分更新の開始間隔です。0msは追加待機なしです。処理中は最新の画面だけを保持します。範囲は0–2000msです。
 화면이 변해도 이 시간이 지난 뒤 다음 OCR을 시작합니다. 설정 범위는 100–2000ms입니다.	Waits this long before starting the next OCR after a screen change. Range: 100–2000 ms.	画面が変化しても、この時間が経過してから次のOCRを開始します。範囲は100～2000msです。
-미러 갱신 방식	Mirror Update Style	ミラー更新方式
-번역을 한 번에 표시하거나, 완료되는 줄부터 점진적으로 표시합니다.	Show translations all at once or progressively as lines complete.	翻訳を一度に表示するか、完了した行から順に表示します。
 한 번에	All at Once	まとめて
 점진 표시	Progressive	順次表示
 하이브리드 (Yomi + Vision)	Hybrid (Yomi + Vision)	ハイブリッド (Yomi + Vision)
-점진 표시에서는 Yomi로 빈 곳을 먼저 채우고, 한 번에 표시할 때는 Vision 확인 후 결과를 모아 보여줍니다. 수동 갱신과 아래 설정은 Vision용입니다. Yomi 설정은 Yomi를 선택해 조절하세요.	Progressive mode uses Yomi to fill gaps early. All at Once shows the completed translation after Vision checks the text. Manual refresh and the settings below use Vision. Select Yomi to adjust its settings.	順次表示では Yomi で空きを先に埋め、まとめて表示では Vision による確認後に翻訳を一括表示します。手動更新と以下の設定は Vision 用です。Yomi の設定は Yomi を選択して調整してください。
 OCR 실행 방식	OCR Execution	OCR実行方式
 본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 수집합니다.	Collect only newly exposed or changed areas after identifying vertical body scrolling.	本文の縦スクロールを確認すると、新しく表示された領域や変更された領域だけを収集します。
 스크롤 시 기존 결과 재사용	Reuse Results While Scrolling	スクロール時に既存の結果を再利用
 본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 인식합니다.	Recognizes only newly exposed or changed regions after confirming vertical body movement.	本文の縦移動を確認すると、新しく表示された領域や変更領域のみ認識します。
 변경 영역만 갱신	Update Changed Regions Only	変更領域のみ更新
-Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다.	Applies to automatic OCR in Vision and Yomi. Uses full recognition when changes are large or uncertain.	VisionとYomiの自動OCRに共通です。変更範囲が広いか不明な場合は全体を認識します。
 자동 모드	Automatic Mode	自動モード
 수동 모드	Manual Mode	手動モード
 자동 갱신에서 사용할 OCR 실행 흐름을 선택합니다.	Choose the OCR workflow for automatic refresh.	自動更新で使用するOCRの実行フローを選択します。
@@ -616,7 +658,6 @@ OCR이 가장 큰 비중을 차지합니다. 미러의 프레임 일관성을 �
 테두리가 마우스 입력을 통과시킬 때의 불투명도입니다.	Opacity while the border passes mouse input through.	枠線がマウス入力を透過するときの不透明度です。
 테두리와 이동 탭을 드래그할 수 있을 때의 불투명도입니다.	Opacity while the border and move tab can be dragged.	枠線と移動タブをドラッグできるときの不透明度です。
 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다.	Opacity of the entire area showing the captured image and translation.	キャプチャ画像と翻訳結果を表示する領域全体の不透明度です。
-Rearview가 활성 상태이면 항상 조작할 수 있습니다. 지정 기능키는 오버레이 입력 무시의 일시 해제에도 사용합니다.	Always interactive while Rearview is active. These modifiers also temporarily enable overlay input.	Rearviewがアクティブな間は常に操作できます。指定した修飾キーはオーバーレイの入力透過の一時解除にも使用します。
 앱 종료	Quit App	アプリを終了
 창 추적과 AX 텍스트 수집을 위해 손쉬운 사용 권한이 필요합니다. 시스템 설정에서 Rearview의 권한을 켜 주세요.	Accessibility permission is required for window tracking and AX text collection. Enable Rearview in System Settings.	ウインドウ追跡とAXテキスト収集にはアクセシビリティ権限が必要です。システム設定でRearviewを許可してください。
 """

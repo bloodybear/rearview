@@ -11,6 +11,9 @@ struct RefreshTiming: Equatable, Codable, Sendable {
     let visionPartial: Int
     let yomiFull: Int
     let yomiPartial: Int
+    // Only blobs saved before profile separation omit hybrid timing.
+    var hybrid: HybridTiming? = .balanced
+    var refinement: Int? = RefinementOCRPolicy.defaultDelayMilliseconds
 
     static let customKey = "capture.lastCustomTiming"
 
@@ -21,16 +24,24 @@ struct RefreshTiming: Equatable, Codable, Sendable {
                     visionFull: policy.realtimeOCRIntervalMilliseconds,
                     visionPartial: OCRProviderSettings.partialInterval(provider: .vision, from: defaults),
                     yomiFull: OCRProviderSettings.load(provider: .yomi, from: defaults).minimumIntervalMilliseconds,
-                    yomiPartial: OCRProviderSettings.partialInterval(provider: .yomi, from: defaults))
+                    yomiPartial: OCRProviderSettings.partialInterval(provider: .yomi, from: defaults),
+                    hybrid: .load(from: defaults), refinement: RefinementOCRPolicy.load(from: defaults).delayMilliseconds)
     }
 
     static func savedCustom(in defaults: UserDefaults = .standard) -> Self? {
         guard let data = defaults.data(forKey: customKey),
-              let saved = try? PropertyListDecoder().decode(Self.self, from: data),
-              CapturePolicy.targetFPSRange.contains(saved.fps),
+              var saved = try? PropertyListDecoder().decode(Self.self, from: data),
+              CapturePolicy.targetFPSRange.contains(saved.fps), saved.hybrid?.valid != false,
               [saved.axFull, saved.visionFull, saved.yomiFull].allSatisfy(CapturePolicy.refreshIntervalMillisecondsRange.contains),
               [saved.axPartial, saved.visionPartial, saved.yomiPartial, saved.axSettle].allSatisfy((0...2000).contains)
         else { return nil }
+        if saved.hybrid == nil {
+            saved.hybrid = HybridTiming(full: saved.visionFull, partial: saved.visionPartial,
+                previewFull: saved.yomiFull, previewPartial: saved.yomiPartial,
+                previewFloor: 250, localDelay: 190, motionDelay: 320)
+        }
+        if saved.refinement == nil { saved.refinement = RefinementOCRPolicy.defaultDelayMilliseconds }
+        guard let delay = saved.refinement, RefinementOCRPolicy.delayMillisecondsRange.contains(delay) else { return nil }
         return saved
     }
 
@@ -38,7 +49,9 @@ struct RefreshTiming: Equatable, Codable, Sendable {
         RefreshPreset.allCases.first { $0.timing == self } ?? .custom
     }
 
-    fileprivate func save(to defaults: UserDefaults) {
+    func save(to defaults: UserDefaults) {
+        hybrid?.save(to: defaults)
+        defaults.set(refinement, forKey: RefinementOCRPolicy.delayMillisecondsKey)
         defaults.set(fps, forKey: CapturePolicy.targetFPSKey)
         defaults.set(axFull, forKey: CapturePolicy.axRefreshIntervalMillisecondsKey)
         defaults.set(axPartial, forKey: AXPartialPreference.intervalKey)
@@ -66,7 +79,7 @@ enum RefreshPreset: CaseIterable {
         switch self {
         case .efficient:
             .init(fps: 6, axFull: 500, axPartial: 150, axSettle: 500,
-                  visionFull: 500, visionPartial: 150, yomiFull: 500, yomiPartial: 150)
+                  visionFull: 500, visionPartial: 150, yomiFull: 500, yomiPartial: 150, hybrid: .efficient, refinement: 650)
         case .balanced:
             .init(fps: AppDefaults.captureTargetFPS, axFull: AppDefaults.axRefreshIntervalMilliseconds,
                   axPartial: AXPartialPreference.defaultIntervalMilliseconds, axSettle: CapturePolicy.defaultAXSettleMilliseconds,
@@ -76,7 +89,7 @@ enum RefreshPreset: CaseIterable {
                   yomiPartial: OCRProviderSettings.defaultPartialIntervalMilliseconds)
         case .responsive:
             .init(fps: 20, axFull: 150, axPartial: 33, axSettle: 100,
-                  visionFull: 200, visionPartial: 33, yomiFull: 150, yomiPartial: 33)
+                  visionFull: 200, visionPartial: 33, yomiFull: 150, yomiPartial: 33, hybrid: .responsive, refinement: 250)
         case .custom: nil
         }
     }

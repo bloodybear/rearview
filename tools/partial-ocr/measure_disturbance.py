@@ -24,6 +24,7 @@ def measure(app, fixture, cell, kind, sensitivity, preparation):
                        "--interval", "250", "--partial-interval", "50", "--capture-fps", "12", "--burst", "--burst-period-ms", "100",
                        "--scenario", preparation, "--repeats", "2", "-translation.protectNonSourceText", "NO",
                        "-translation.includeEnglish", "NO", "-ocr.scrollUpdates.enabled", "YES",
+                       "-ocr.vision.scrollUpdates.enabled", "YES", "-ocr.yomi.scrollUpdates.enabled", "YES", "-ocr.hybrid.scrollUpdates.enabled", "YES",
                        "-captureChangeSensitivity", sensitivity]
             with (cell / "app.log").open("w") as stream:
                 subprocess.run(command, check=True, stdout=stream, stderr=stream, timeout=90)

@@ -4,12 +4,12 @@ import Foundation
 extension OCRRefreshSchedule {
     // Avoid saturating the machine with optional recognition. Beyond this
     // floor use the same full / partial deadlines as standalone OCR.
-    func hybridYomiWait(for kind: Kind, fullMilliseconds: Int, partialMilliseconds: Int,
+    func hybridYomiWait(for kind: Kind, fullMilliseconds: Int, partialMilliseconds: Int, floor: Int = 250,
                         now: ContinuousClock.Instant) -> Duration {
         let configured = remaining(for: kind, fullMilliseconds: fullMilliseconds,
                                    partialMilliseconds: partialMilliseconds, now: now)
         guard let lastAny else { return configured }
-        return max(configured, .milliseconds(250) - lastAny.duration(to: now))
+        return max(configured, .milliseconds(floor) - lastAny.duration(to: now))
     }
 }
 
@@ -22,7 +22,8 @@ struct HybridOCRPlan: Equatable {
     let minimumConfidence: Float
     let characterBudget = 320
 
-    init(_ observation: OCRPreviewResult, first: Bool, scene: Bool, continuous: Bool = false) {
+    init(_ observation: OCRPreviewResult, first: Bool, scene: Bool, continuous: Bool = false,
+         timing: HybridTiming = .balanced, partial: Bool = true) {
         let local = !first && !scene && observation.localEdit && observation.moved == 0
         let covered = observation.confirmedCount > 0 &&
             observation.confirmedVisible * 4 >= observation.confirmedCount * 3
@@ -31,15 +32,15 @@ struct HybridOCRPlan: Equatable {
         if first || (!continuous && (scene || local || covered)) {
             delay = .zero
         } else if local || (covered && observation.exposedBand != nil) {
-            delay = .milliseconds(190)
+            delay = .milliseconds(timing.localDelay)
         } else {
-            delay = .milliseconds(320)
+            delay = .milliseconds(timing.motionDelay)
         }
         let sparse = observation.confirmedCount == 0 || observation.confirmedVisible * 2 < observation.confirmedCount
         if local || covered { budget = 0 }
         else if first || scene { budget = 4 }
         else { budget = sparse ? 16 : 8 }
-        roi = observation.exposedBand
+        roi = partial ? observation.exposedBand : nil
         minimumConfidence = first || scene ? 0.90 : 0.70
     }
 }
@@ -150,6 +151,7 @@ enum HybridOCRLines {
     private var lastAttempt: UInt64?
     private var retriedVision: UInt64?
     private var previousChange: ContinuousClock.Instant?
+    var timing = HybridTiming.load()
     private var closed = false
     private var visionReady = false
     private var memo: [HybridOCRText: String] = [:]
@@ -199,7 +201,8 @@ enum HybridOCRLines {
         let now = ContinuousClock.now
         let continuous = previousChange.map { $0.duration(to: now) < .milliseconds(350) } ?? false
         previousChange = now
-        let plan = HybridOCRPlan(observation, first: latest == nil, scene: scene, continuous: continuous)
+        let plan = HybridOCRPlan(observation, first: latest == nil, scene: scene, continuous: continuous,
+                                 timing: timing, partial: OCRProfile.confirmation.partialEnabled())
         let input = Input(preview: observation, plan: plan)
         latest = input
         waiting?.cancel()
@@ -267,8 +270,8 @@ enum HybridOCRLines {
                   target.plan.budget > 0, lastAttempt != target.id else { return }
             let kind: OCRRefreshSchedule.Kind = target.plan.roi == nil ? .full : .partial
             let delay = yomiSchedule.hybridYomiWait(for: kind,
-                fullMilliseconds: OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds,
-                partialMilliseconds: OCRProviderSettings.partialInterval(provider: .yomi), now: .now)
+                fullMilliseconds: timing.previewFull,
+                partialMilliseconds: timing.previewPartial, floor: timing.previewFloor, now: .now)
             if delay > .zero {
                 waitingForYomiInterval = true
                 do { try await Task.sleep(for: delay) } catch { return }
@@ -287,7 +290,7 @@ enum HybridOCRLines {
         do {
             let batch = try await ocr.recognize(image: frame.image, mode: .realtime,
                 regionOfInterest: input.plan.roi, includeRejectedAlternatives: false, settings: nil,
-                direction: direction, includesEnglish: includesEnglish, context: .init(provider: .yomi, captureScale: scale))
+                direction: direction, includesEnglish: includesEnglish, context: .init(profile: .preview, captureScale: scale))
             guard !closed, !visionReady, !Task.isCancelled, let target = latest else { return }
             var lines = HybridOCRLines.eligible(batch, roi: input.plan.roi, height: frame.image.height,
                 direction: direction, includesEnglish: includesEnglish)

@@ -50,11 +50,8 @@ final class AXPartialSettingsTests: XCTestCase {
         defer { controller.close() }
         func views(_ view:NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let root = try XCTUnwrap(controller.window?.contentView)
-        let ocrCategory = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == "OCR" })
-        ocrCategory.performClick(nil)
-        let ocrScroll = try XCTUnwrap(views(root).compactMap { $0 as? NSSwitch }.first {
-            $0.action.map(NSStringFromSelector) == "scrollOCRChanged:"
-        })
+        try revealTiming(root)
+        let ocrScroll = try control(NSSwitch.self, OCRScrollPreference.key, in: root)
         XCTAssertEqual(ocrScroll.state, .on)
         defaults.set(false, forKey: OCRScrollPreference.key)
         controller.refresh()
@@ -62,7 +59,7 @@ final class AXPartialSettingsTests: XCTestCase {
         defaults.removeObject(forKey: OCRScrollPreference.key)
         controller.refresh()
         XCTAssertEqual(ocrScroll.state, .on)
-        let category = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == "AX" })
+        let category = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == L10n.text("번역 및 인식") })
         category.performClick(nil)
         func row(_ title:String) throws -> NSView {
             let label = try XCTUnwrap(views(root).compactMap { $0 as? NSTextField }.first { $0.stringValue == L10n.text(title) })
@@ -80,18 +77,18 @@ final class AXPartialSettingsTests: XCTestCase {
         }
         XCTAssertEqual(changes, 2)
         XCTAssertFalse(views(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "스크롤 이동량 계산" })
-        let partialRow = try row("부분 AX 최소 간격")
-        let field = try XCTUnwrap(views(partialRow).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        try revealTiming(root)
+        let field = try control(NSTextField.self, AXPartialPreference.intervalKey, in: root)
         XCTAssertEqual(field.integerValue,50)
         field.integerValue = 0
         XCTAssertTrue(field.sendAction(try XCTUnwrap(field.action),to:field.target))
         XCTAssertEqual(AXPartialPreference.interval(),0)
-        let scroll = try XCTUnwrap(views(try row("스크롤 시 기존 결과 재사용")).compactMap { $0 as? NSSwitch }.first)
+        let scroll = try control(NSSwitch.self, AXScrollPreference.key, in: root)
         XCTAssertEqual(scroll.state, .on)
         scroll.state = .on
         XCTAssertTrue(scroll.sendAction(try XCTUnwrap(scroll.action),to:scroll.target))
         XCTAssertTrue(AXScrollPreference.enabled())
-        let toggle = try XCTUnwrap(views(try row("변경 영역만 갱신")).compactMap { $0 as? NSSwitch }.first)
+        let toggle = try control(NSSwitch.self, AXPartialPreference.key, in: root)
         toggle.state = .off
         XCTAssertTrue(toggle.sendAction(try XCTUnwrap(toggle.action),to:toggle.target))
         XCTAssertFalse(AXPartialPreference.enabled())
@@ -108,7 +105,7 @@ final class AXPartialSettingsTests: XCTestCase {
         controller.refresh()
         XCTAssertEqual(scroll.state, .on, "Reset restores the displayed default")
         XCTAssertTrue(scroll.isEnabled)
-        _ = try row("전체 AX 최소 간격")
+        _ = try control(NSTextField.self, CapturePolicy.axRefreshIntervalMillisecondsKey, in: root)
         XCTAssertEqual(AXPartialPreference.interval(),0)
         defaults.removeObject(forKey: AXPartialPreference.intervalKey)
         controller.refresh()

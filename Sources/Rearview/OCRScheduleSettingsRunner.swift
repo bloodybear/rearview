@@ -1,7 +1,7 @@
 #if !LST_EXCLUDE_DEBUG_FEATURES
 import AppKit
 
-/// Two separate signed app invocations verify real preference persistence and
+/// Separate signed app invocations verify real preference persistence and
 /// the actual reset confirmation. Only an isolated validation bundle may run it.
 @MainActor enum OCRScheduleSettingsRunner {
     private struct Failure: Error { let message: String }
@@ -18,6 +18,7 @@ import AppKit
             }
             let phase=args[index+1], root=URL(fileURLWithPath:args[index+2])
             try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+            OCRProfile.migrate()
             let settings=SettingsWindowController();controller=settings
             let window=settings.window!
             window.orderFrontRegardless()
@@ -27,12 +28,14 @@ import AppKit
                 guard let button=views(rootView()).compactMap({$0 as? NSButton}).first(where:{$0.title == L10n.text(title)}) else {throw Failure(message:"Category missing: \(title)")}
                 button.performClick(nil)
             }
-            func row(_ title:String) throws -> NSView {
-                guard let label=views(rootView()).compactMap({$0 as? NSTextField}).first(where:{$0.stringValue == L10n.text(title)}),let row=label.superview?.superview else {throw Failure(message:"Row missing: \(title)")}
-                return row
-            }
-            func field(_ title:String) throws -> NSTextField {
-                guard let field=views(try row(title)).compactMap({$0 as? NSTextField}).first(where:{$0.isEditable}) else {throw Failure(message:"Editable control missing: \(title)")}
+            func field(_ key: String) throws -> NSTextField {
+                try category("갱신 및 성능")
+                let buttons = views(rootView()).compactMap { $0 as? NSButton }
+                if let button = buttons.first(where: { $0.identifier?.rawValue == "performance.advanced" }),
+                   button.state != .on { button.performClick(nil) }
+                guard let field = views(rootView()).compactMap({ $0 as? NSTextField }).first(where: { $0.identifier?.rawValue == key })
+                else { throw Failure(message: "Editable control missing: \(key)") }
+                field.scrollToVisible(field.bounds)
                 return field
             }
             func set(_ field:NSTextField,_ value:Int) throws {
@@ -41,6 +44,7 @@ import AppKit
                 try require(field.sendAction(action,to:field.target),"Field action did not dispatch")
             }
             func enginePopup() throws -> NSPopUpButton {
+                try category("번역 및 인식")
                 guard let popup=views(rootView()).compactMap({$0 as? NSPopUpButton}).first(where:{$0.itemTitles == OCRProviderChoice.allCases.map(\.title)}) else {throw Failure(message:"Engine popup missing")}
                 return popup
             }
@@ -50,21 +54,46 @@ import AppKit
                 try require(popup.sendAction(popup.action!,to:popup.target),"Engine action did not dispatch")
                 try require(OCRProviderChoice.load() == choice, "OCR choice did not save")
             }
-            try category("OCR")
+            try category("번역 및 인식")
             let defaults=UserDefaults.standard
             var result:[String:Any]=["phase":phase,"bundle":Bundle.main.bundleIdentifier!]
-            if phase == "write" {
+            if phase == "overlay" {
+                let panel = TranslationOverlayPanel(selection: window.frame.insetBy(dx: 160, dy: 160), opacity: 1, ignoresMouseEvents: true)
+                defer { panel.close() }
+                panel.translationView.setRenderingActive(true)
+                panel.orderFrontRegardless()
+                guard let content = panel.contentView else { throw Failure(message: "No overlay") }
+                content.layoutSubtreeIfNeeded()
+                let center = CGPoint(x: content.bounds.midX, y: content.bounds.midY)
+                for requires in [false, true] {
+                    defaults.set(requires, forKey: RegionInteractionPreference.modeKey)
+                    defaults.set(Int(NSEvent.ModifierFlags.option.rawValue), forKey: RegionInteractionPreference.modifiersKey)
+                    NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
+                    try require(panel.observesInputForTesting, "Missing input observer")
+                    panel.refreshInteractionForTesting(flags: [])
+                    try require(panel.ignoresMouseEvents && content.hitTest(center) == nil, "Pass-through failed")
+                    panel.refreshInteractionForTesting(flags: .option, pressedButtons: 1)
+                    try require(panel.ignoresMouseEvents, "Must not steal an existing drag")
+                    panel.refreshInteractionForTesting(flags: .option)
+                    try require(!panel.ignoresMouseEvents && content.hitTest(center) === panel.translationView, "Modifier failed")
+                    panel.refreshInteractionForTesting(flags: [])
+                    try require(panel.ignoresMouseEvents && content.hitTest(center) == nil, "Release failed")
+                }
+                panel.orderOut(nil)
+                try require(!panel.observesInputForTesting, "Observer still active")
+                result["overlayVerified"] = true
+            } else if phase == "write" {
                 try select(.vision)
-                try set(field("전체 OCR 최소 간격"),750)
+                try set(field(OCRProfile.active().fullKey),750)
                 defaults.set(true,forKey:OCRPartialPreference.key)
                 settings.refresh()
-                try set(field("부분 OCR 최소 간격"),350)
+                try set(field(OCRProfile.active().partialKey),350)
                 try select(.yomi)
-                try set(field("전체 OCR 최소 간격"),260)
-                guard let toggle=views(try row("변경 영역만 갱신")).compactMap({$0 as? NSSwitch}).first else {throw Failure(message:"Partial switch missing")}
+                try set(field(OCRProfile.active().fullKey),260)
+                guard let toggle=views(rootView()).compactMap({$0 as? NSSwitch}).first(where: { $0.identifier?.rawValue == OCRPartialPreference.key }) else {throw Failure(message:"Partial switch missing")}
                 toggle.state = .on
                 _ = toggle.sendAction(toggle.action!,to:toggle.target)
-                try set(field("부분 OCR 최소 간격"),0)
+                try set(field(OCRProfile.active().partialKey),0)
                 try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 750,"Vision setting changed")
                 try require(OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 260,"Yomi full setting did not save")
                 try require(OCRProviderSettings.partialInterval() == 0 && OCRPartialPreference.enabled(),"Yomi partial setting did not save")
@@ -73,20 +102,30 @@ import AppKit
                 if phase == "write-hybrid" { try select(.hybrid) }
                 try require(OCRProviderChoice.load() == .hybrid && OCRProvider.load() == .vision, "Hybrid engine mapping failed")
                 try require(try enginePopup().titleOfSelectedItem == OCRProviderChoice.hybrid.title, "Hybrid was not selected")
-                try require(try field("전체 OCR 최소 간격").integerValue == 750, "Hybrid must edit the Vision full interval")
-                try require(try field("부분 OCR 최소 간격").integerValue == 350, "Hybrid must edit the Vision partial interval")
+                if phase == "write-hybrid" {
+                    try set(field(OCRProfile.confirmation.fullKey), 610)
+                    try set(field(OCRProfile.confirmation.partialKey), 75)
+                    try set(field(OCRProfile.preview.fullKey), 280)
+                    try set(field(OCRProfile.preview.partialKey), 85)
+                }
+                for (key, expected) in [(OCRProfile.confirmation.fullKey,610), (OCRProfile.confirmation.partialKey,75),
+                                        (OCRProfile.preview.fullKey,280), (OCRProfile.preview.partialKey,85),
+                                        (OCRProfile(.vision).fullKey,750), (OCRProfile(.vision).partialKey,350)] {
+                    try require(try field(key).integerValue == expected, "Profile isolation failed for \(key)")
+                }
                 try require(OCRProviderSettings.load(provider: .yomi).minimumIntervalMilliseconds == 260 &&
                             OCRProviderSettings.partialInterval(provider: .yomi) == 0, "Hybrid changed Yomi settings")
                 result["hybridVerified"] = true
+                if phase == "verify-hybrid" { try select(.yomi) }
             } else if phase == "verify-reset" {
                 try require(OCRProvider.load() == .yomi,"Engine did not survive app relaunch")
-                try require(try field("전체 OCR 최소 간격").integerValue == 260,"Full interval did not survive app relaunch")
-                try require(try field("부분 OCR 최소 간격").integerValue == 0,"Partial interval did not survive app relaunch")
+                try require(try field(OCRProfile.active().fullKey).integerValue == 260,"Full interval did not survive app relaunch")
+                try require(try field(OCRProfile.active().partialKey).integerValue == 0,"Partial interval did not survive app relaunch")
                 try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 750,"Vision interval did not survive app relaunch")
-                try require(OCRPartialPreference.enabled(),"Shared preference did not survive app relaunch")
+                try require(OCRPartialPreference.enabled(),"Partial update setting did not survive app relaunch")
                 try require(OCRProviderSettings.partialInterval(provider:.vision) == 350,"Vision partial did not survive relaunch")
                 try select(.vision)
-                try require(try field("부분 OCR 최소 간격").integerValue == 350,"Vision UI partial mismatch")
+                try require(try field(OCRProfile.active().partialKey).integerValue == 350,"Vision UI partial mismatch")
                 try select(.yomi)
                 result["relaunchVerified"]=true
                 try category("일반")
@@ -111,10 +150,11 @@ import AppKit
                 try require(defaults.object(forKey:OCRProviderSettings.partialIntervalKey) == nil,"Reset retained the new partial setting")
                 try require(OCRProviderSettings.load(provider:.vision).minimumIntervalMilliseconds == 500 && OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds == 250,"Reset did not clear both engine intervals")
                 try require(defaults.object(forKey:OCRProviderSettings.visionPartialIntervalKey) == nil,"Reset retained Vision partial")
+                try require(HybridTiming.load() == .balanced && MirrorUpdateStyle.load() == .progressive, "Reset retained hybrid settings or the old display style")
                 result["resetDefaultProvider"]="vision";result["resetSharedPartialEnabled"]=true
-                try category("OCR");try select(.yomi)
-                try require(try field("전체 OCR 최소 간격").integerValue == 250,"Reset UI full value mismatch")
-                let partial=try field("부분 OCR 최소 간격")
+                try category("번역 및 인식");try select(.yomi)
+                try require(try field(OCRProfile.active().fullKey).integerValue == 250,"Reset UI full value mismatch")
+                let partial=try field(OCRProfile.active().partialKey)
                 try require(partial.integerValue == OCRProviderSettings.defaultPartialIntervalMilliseconds && partial.isEnabled,"Reset UI partial value/state mismatch")
                 result["resetConfirmationClicked"]=true;result["resetVerified"]=true
                 result["resetPartialMS"]=partial.integerValue

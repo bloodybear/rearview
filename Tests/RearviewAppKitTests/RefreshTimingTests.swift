@@ -33,9 +33,9 @@ final class RefreshTimingTests: XCTestCase {
         XCTAssertEqual(ChangeSensitivity.load(from: defaults), .normal)
         defaults.set(ChangeSensitivity.low.rawValue, forKey: ChangeSensitivity.key)
         defaults.set(false, forKey: AXPartialPreference.key)
-        defaults.set(false, forKey: OCRPartialPreference.key)
+        defaults.set(false, forKey: OCRProfile.confirmation.partialEnabledKey)
         defaults.set(true, forKey: AXScrollPreference.key)
-        defaults.set(true, forKey: OCRScrollPreference.key)
+        defaults.set(true, forKey: OCRProfile.confirmation.scrollEnabledKey)
         OCRProviderChoice.hybrid.save(to: defaults)
         defaults.set(812, forKey: OCRProviderSettings.intervalKey(for: .vision))
         defaults.set(374, forKey: OCRProviderSettings.intervalKey(for: .yomi))
@@ -67,7 +67,7 @@ final class RefreshTimingTests: XCTestCase {
 
     @MainActor func testControlsReflectManualChangesAndPublishOnePolicy() throws {
         let defaults = UserDefaults.standard
-        let keys = [ChangeSensitivity.key, RefreshTiming.customKey, CapturePolicy.targetFPSKey,
+        let keys = OCRProfile.resetKeys + [RefinementOCRPolicy.delayMillisecondsKey, ChangeSensitivity.key, RefreshTiming.customKey, CapturePolicy.targetFPSKey,
                     CapturePolicy.axRefreshIntervalMillisecondsKey, AXPartialPreference.intervalKey,
                     CapturePolicy.axSettleMillisecondsKey, OCRProviderSettings.visionPartialIntervalKey,
                     OCRProviderSettings.partialIntervalKey, OCRProviderSettings.intervalKey(for: .vision),
@@ -79,30 +79,35 @@ final class RefreshTimingTests: XCTestCase {
         defer { window.close() }
         let root = try XCTUnwrap(window.window?.contentView)
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-        try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == L10n.text("캡처") }).performClick(nil)
+        try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == L10n.text("갱신 및 성능") }).performClick(nil)
         func popup(_ name: String) throws -> NSPopUpButton {
             try XCTUnwrap(views(root).compactMap { $0 as? NSPopUpButton }.first { $0.action.map(NSStringFromSelector) == name })
         }
-        let preset = try popup("refreshPresetChanged:")
+        let preset = try XCTUnwrap(views(root).compactMap { $0 as? NSSegmentedControl }.first { $0.identifier?.rawValue == "performance.presets" })
         let sensitivity = try popup("sensitivityChanged:")
-        XCTAssertEqual(preset.titleOfSelectedItem, RefreshPreset.balanced.title)
-        XCTAssertFalse(try XCTUnwrap(preset.item(withTitle: RefreshPreset.custom.title)).isEnabled)
+        let custom = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == L10n.text("사용자 지정 복원") })
+        XCTAssertEqual(preset.selectedSegment, 1)
+        XCTAssertTrue(custom.isHidden)
         var updates = [CapturePolicy]()
         window.onCapturePolicyChange = { updates.append($0) }
         sensitivity.selectItem(withTitle: ChangeSensitivity.high.title)
         XCTAssertTrue(sensitivity.sendAction(try XCTUnwrap(sensitivity.action), to: sensitivity.target))
         XCTAssertEqual(updates.last?.sensitivity, .high)
-        XCTAssertEqual(preset.titleOfSelectedItem, RefreshPreset.balanced.title)
-        let fps = try XCTUnwrap(views(root).compactMap { $0 as? NSTextField }.first {
-            $0.isEditable && $0.action.map(NSStringFromSelector) == "capturePolicyChanged:"
-        })
+        XCTAssertEqual(preset.selectedSegment, 1)
+        try revealTiming(root)
+        let fps = try control(NSTextField.self, CapturePolicy.targetFPSKey, in: root)
         fps.integerValue = 19
-        XCTAssertTrue(fps.sendAction(try XCTUnwrap(fps.action), to: fps.target))
-        XCTAssertEqual(preset.titleOfSelectedItem, RefreshPreset.custom.title)
+        try send(fps)
+        XCTAssertEqual(preset.selectedSegment, -1)
         for selection in [RefreshPreset.efficient, .responsive, .custom] {
-            preset.selectItem(withTitle: selection.title)
             let count = updates.count
-            XCTAssertTrue(preset.sendAction(try XCTUnwrap(preset.action), to: preset.target))
+            if selection == .custom {
+                XCTAssertFalse(custom.isHidden)
+                try send(custom)
+            } else {
+                preset.selectedSegment = selection == .efficient ? 0 : 2
+                try send(preset)
+            }
             XCTAssertEqual(updates.count, count+1)
             XCTAssertEqual(updates.last, CapturePolicy.load())
             XCTAssertEqual(updates.last?.sensitivity, .high)

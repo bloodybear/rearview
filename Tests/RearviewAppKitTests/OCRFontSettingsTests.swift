@@ -17,7 +17,7 @@ import XCTest
         defer {settings.close()}
         let content=try XCTUnwrap(settings.window?.contentView)
         func views(_ view:NSView)->[NSView] {[view]+view.subviews.flatMap(views)}
-        let category=try XCTUnwrap(views(content).compactMap{$0 as? NSButton}.first{$0.title==L10n.text("OCR")})
+        let category=try XCTUnwrap(views(content).compactMap{$0 as? NSButton}.first{$0.title==L10n.text("번역 및 인식")})
         category.performClick(nil)
         func correctionField() throws -> NSTextField {
             let label=try XCTUnwrap(views(content).compactMap{$0 as? NSTextField}.first{$0.stringValue==L10n.text("번역 글자 크기 보정")})

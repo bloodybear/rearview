@@ -29,11 +29,11 @@ import XCTest
         func buttons(_ view:NSView) -> [NSButton] {
             (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
         }
-        let category = try XCTUnwrap(buttons(root).first { $0.title == "OCR" })
+        let category = try XCTUnwrap(buttons(root).first { $0.title == L10n.text("번역 및 인식") })
         category.performClick(nil)
         let popup = try XCTUnwrap(popups(root).first { $0.itemTitles == OCRProviderChoice.allCases.map(\.title) })
         XCTAssertEqual(popup.titleOfSelectedItem,"Vision")
-        var selected: OCRProvider?
+        var selected: OCRProviderChoice?
         controller.onOCRProviderChange = { selected = $0 }
         popup.selectItem(at:1)
         XCTAssertTrue(popup.sendAction(popup.action!,to:popup.target))
@@ -47,7 +47,7 @@ import XCTest
         XCTAssertTrue(popup.sendAction(popup.action!, to: popup.target))
         XCTAssertEqual(OCRProviderChoice.load(), .hybrid)
         XCTAssertEqual(OCRProvider.load(), .vision)
-        XCTAssertEqual(selected, .vision)
+        XCTAssertEqual(selected, .hybrid)
         XCTAssertTrue(languages.isEnabled)
         XCTAssertEqual(OCRSettings.load(mode: .realtime), profile)
         XCTAssertTrue(controller.layoutContractViolationsForSelfTest().isEmpty)
@@ -75,52 +75,41 @@ import XCTest
     }
     func testPartialIntervalUIIsIndependentForBothEngines() throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, OCRProviderSettings.visionPartialIntervalKey, OCRProviderSettings.partialIntervalKey, OCRPartialPreference.key,
-                    OCRProviderSettings.intervalKey(for:.vision), OCRProviderSettings.intervalKey(for:.yomi)]
-        let saved = keys.map {defaults.object(forKey:$0)}
-        defer {for (key,value) in zip(keys,saved) {if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}}}
-        OCRProvider.yomi.save(); defaults.set(true,forKey:OCRPartialPreference.key)
-        defaults.set(600,forKey:OCRProviderSettings.intervalKey(for:.yomi))
+        let keys = OCRProfile.resetKeys + [OCRProvider.defaultsKey, OCRProviderSettings.visionPartialIntervalKey,
+            OCRProviderSettings.partialIntervalKey, OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi)]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        keys.forEach { defaults.removeObject(forKey: $0) }
+        OCRProvider.yomi.save()
         let controller = SettingsWindowController()
+        defer { controller.close() }
         let root = try XCTUnwrap(controller.window?.contentView)
-        func views(_ view:NSView) -> [NSView] {[view]+view.subviews.flatMap(views)}
-        var all = views(root)
-        let category = try XCTUnwrap(all.compactMap {$0 as? NSButton}.first {$0.title == "OCR"})
-        category.performClick(nil)
-        all = views(root)
-        func row(_ title:String) throws -> NSView {
-            try XCTUnwrap(all.compactMap {$0 as? NSTextField}.first {$0.stringValue == L10n.text(title)}?.superview?.superview)
+        try revealTiming(root)
+        let profiles = [OCRProfile(.vision), OCRProfile(.yomi), .confirmation, .preview]
+        for (index, profile) in profiles.enumerated() {
+            let field = try control(NSTextField.self, profile.partialKey, in: root)
+            let full = try control(NSTextField.self, profile.fullKey, in: root)
+            field.integerValue = index * 100
+            field.delegate?.controlTextDidEndEditing?(Notification(name: NSControl.textDidEndEditingNotification, object: field))
+            full.integerValue = 600 + index
+            try send(full)
+            let toggle = try control(NSSwitch.self, profile.partialEnabledKey, in: root)
+            toggle.state = .off
+            try send(toggle)
+            XCTAssertFalse(field.isEnabled)
+            XCTAssertFalse(try control(NSSwitch.self, profile.scrollEnabledKey, in: root).isEnabled)
+            toggle.state = .on
+            try send(toggle)
+            XCTAssertTrue(field.isEnabled)
+            XCTAssertEqual(OCRProviderChoice.load(), .yomi)
         }
-        let partialRow = try row("부분 OCR 최소 간격")
-        let field = try XCTUnwrap(views(partialRow).compactMap {$0 as? NSTextField}.first {$0.isEditable})
-        XCTAssertTrue(field.isEnabled)
-        field.integerValue = 0
-        controller.controlTextDidEndEditing(Notification(name:NSControl.textDidEndEditingNotification,object:field))
-        XCTAssertEqual(OCRProviderSettings.partialInterval(),0)
-        XCTAssertEqual(OCRProviderSettings.load(provider:.yomi).minimumIntervalMilliseconds,600)
-        let popup = try XCTUnwrap(all.compactMap {$0 as? NSPopUpButton}.first {$0.itemTitles == OCRProviderChoice.allCases.map(\.title)})
-        popup.selectItem(at:0);_ = popup.sendAction(popup.action!,to:popup.target)
-        XCTAssertFalse(partialRow.isHidden)
-        field.integerValue = 350
-        controller.controlTextDidEndEditing(Notification(name:NSControl.textDidEndEditingNotification,object:field))
-        XCTAssertEqual(OCRProviderSettings.partialInterval(provider: .vision),350)
-        popup.selectItem(at:1);_ = popup.sendAction(popup.action!,to:popup.target)
-        XCTAssertFalse(partialRow.isHidden);XCTAssertEqual(field.integerValue,0)
-        let toggle = try XCTUnwrap(views(try row("변경 영역만 갱신")).compactMap {$0 as? NSSwitch}.first)
-        toggle.state = .off;_ = toggle.sendAction(toggle.action!,to:toggle.target)
-        XCTAssertFalse(field.isEnabled)
-        toggle.state = .on;_ = toggle.sendAction(toggle.action!,to:toggle.target)
         controller.refresh()
-        XCTAssertTrue(field.isEnabled);XCTAssertEqual(field.integerValue,0)
-        root.layoutSubtreeIfNeeded();field.scrollToVisible(field.bounds.insetBy(dx:0,dy:-100));root.layoutSubtreeIfNeeded()
-        if let bitmap = root.bitmapImageRepForCachingDisplay(in:root.bounds) {
-            root.cacheDisplay(in:root.bounds,to:bitmap)
-            let directory = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".local/ocr-yomi-schedule")
-            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-            try bitmap.representation(using:.png,properties:[:])?.write(to:directory.appendingPathComponent("settings-yomi.png"))
+        for (index, profile) in profiles.enumerated() {
+            XCTAssertEqual(profile.partial(), index * 100)
+            XCTAssertEqual(profile.full(), 600 + index)
+            XCTAssertEqual(try control(NSTextField.self, profile.partialKey, in: root).integerValue, index * 100)
         }
         XCTAssertTrue(controller.layoutContractViolationsForSelfTest().isEmpty)
     }
-
 }
 #endif

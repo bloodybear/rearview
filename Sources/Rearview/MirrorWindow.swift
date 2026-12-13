@@ -1172,7 +1172,7 @@ final class TranslationOverlayPanel: NSPanel {
         trackingBadge.refreshLocalization()
     }
 
-#if DEBUG
+#if DEBUG || !LST_EXCLUDE_DEBUG_FEATURES
     var observesInputForTesting: Bool { inputLocalMonitor != nil || inputGlobalMonitor != nil || inputTimer != nil }
     func refreshInteractionForTesting(flags: NSEvent.ModifierFlags, pressedButtons: Int = 0) {
         updateInteraction(flags: flags, pressedButtons: pressedButtons)

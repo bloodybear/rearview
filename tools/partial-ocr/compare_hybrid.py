@@ -157,15 +157,21 @@ def main():
     parser.add_argument("--partial-ms", type=int, default=50)
     parser.add_argument("--hybrid-yomi-ms", type=int, default=250)
     parser.add_argument("--sensitivity", choices=["low", "normal", "high"], default="normal")
+    parser.add_argument("--preview-floor-ms", type=int, help="Override the hybrid preview floor (100–2000 ms)")
+    parser.add_argument("--confirmation-ms", type=int, nargs=2, metavar=("LOCAL", "MOTION"),
+                        help="Override the hybrid confirmation waits (0–2000 ms each)")
+    parser.add_argument("--hybrid-timing", choices=["balanced", "efficient", "responsive"], default="balanced")
     parser.add_argument("--no-scroll", action="store_true")
     parser.add_argument("--no-partial", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.fps <= 30 or not 0 <= args.partial_ms <= 2000:
         parser.error("invalid fps (1–30) or partial interval (0–2000 ms)")
-    if any(value is not None and not 100 <= value <= 2000 for value in (args.full_ms, args.hybrid_yomi_ms)):
+    if any(value is not None and not 100 <= value <= 2000 for value in (args.full_ms, args.hybrid_yomi_ms, args.preview_floor_ms)):
         parser.error("full interval must be 100–2000 ms")
     if args.burst_period_ms is not None and not 50 <= args.burst_period_ms <= 500:
         parser.error("burst period must be 50–500 ms")
+    if args.confirmation_ms and not all(0 <= value <= 2000 for value in args.confirmation_ms):
+        parser.error("confirmation waits must be 0–2000 ms")
     selected = [(name, *VARIANTS[name]) for name in args.variants]
     if args.pair_builds:
         selected = [(f"{build}-{name}", build, interval, flags)
@@ -198,6 +204,16 @@ def main():
                                    "-translation.protectNonSourceText", "NO", "-translation.includeEnglish", "NO",
                                    "-ocr.recognitionLanguages", "unset", "-ocr.scrollUpdates.enabled", "NO" if args.no_scroll else "YES",
                                    "-captureChangeSensitivity", args.sensitivity]
+                        if args.preview_floor_ms is not None:
+                            command.extend(["-hybrid.previewFloor", str(args.preview_floor_ms)])
+                        if args.confirmation_ms:
+                            command.extend(["-hybrid.localDelay", str(args.confirmation_ms[0]),
+                                            "-hybrid.motionDelay", str(args.confirmation_ms[1])])
+                        if args.hybrid_timing != "balanced":
+                            command.append("--" + args.hybrid_timing)
+                        command.extend(["-hybrid.ocr.recognitionLanguages", "unset"])
+                        for mode in ("vision", "yomi", "hybrid"):
+                            command.extend([f"-ocr.{mode}.scrollUpdates.enabled", "NO" if args.no_scroll else "YES"])
                         if args.audit_final:
                             command.append("--audit-final")
                         if args.burst_period_ms is not None:
@@ -216,6 +232,10 @@ def main():
                                     raise ValueError("unexpected capture or refresh interval")
                                 if data.get("sensitivity", "normal") != args.sensitivity:
                                     raise ValueError("unexpected change sensitivity")
+                                if args.preview_floor_ms is not None and data["hybridTiming"]["previewFloor"] != args.preview_floor_ms:
+                                    raise ValueError("unexpected preview floor")
+                                if args.confirmation_ms and [data["hybridTiming"][k] for k in ("localDelay", "motionDelay")] != args.confirmation_ms:
+                                    raise ValueError("unexpected confirmation waits")
                                 if data["runs"][0]["enabled"] == args.no_partial:
                                     raise ValueError("unexpected partial setting")
                                 if "scrollEnabled" in data and data["scrollEnabled"] != (not args.no_partial and not args.no_scroll):

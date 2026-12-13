@@ -27,6 +27,27 @@ import XCTest
                                carried: 0, moved: moved)
     }
 
+    func testPreviewBoundsAndConfirmationRespectTheHybridPreset() {
+        for timing in [HybridTiming.balanced, .responsive, .efficient] {
+            var input = preview(moved: 3)
+            input.exposedBand = CGRect(x: 0, y: 0, width: 1, height: 0.18)
+            let large = HybridOCRPlan(input, first: false, scene: false, continuous: true, timing: timing)
+            XCTAssertEqual(large.roi, input.exposedBand)
+            XCTAssertEqual(large.delay, .milliseconds(timing.motionDelay))
+            input.confirmedCount = 4
+            input.confirmedVisible = 3
+            let small = HybridOCRPlan(input, first: false, scene: false, continuous: true, timing: timing, partial: false)
+            XCTAssertNil(small.roi)
+            XCTAssertEqual(small.delay, .milliseconds(timing.localDelay))
+            var schedule = OCRRefreshSchedule()
+            let start = ContinuousClock.now
+            schedule.started(.full, at: start)
+            let remaining = schedule.hybridYomiWait(for: .partial, fullMilliseconds: timing.previewFull,
+                partialMilliseconds: timing.previewPartial, floor: timing.previewFloor, now: start)
+            XCTAssertEqual(remaining, .milliseconds(max(timing.previewPartial, timing.previewFloor)))
+        }
+    }
+
     func testColdStartAndContinuousEditsHaveSeparateBudgets() {
         var input = preview()
         let first = HybridOCRPlan(input, first: true, scene: false)
@@ -121,9 +142,11 @@ import XCTest
 
     func testMixedLineCorrectionAndSavedGeometryDoNotDependOnTheCurrentProvider() throws {
         let d = UserDefaults.standard
-        let keys = [OCRFontCorrection.key(.vision), OCRFontCorrection.key(.yomi)]
+        let keys = [OCRFontCorrection.key(.vision), OCRFontCorrection.key(.yomi),
+                    OCRProvider.defaultsKey, OCRProfile.confirmation.fontKey, OCRProfile.preview.fontKey]
         let old = keys.map { d.object(forKey: $0) }
         defer { for (key, value) in zip(keys, old) { d.set(value, forKey: key) } }
+        OCRProvider.vision.save()
         d.set(80, forKey: keys[0])
         d.set(135, forKey: keys[1])
         let image = OCRPreviewFixture.capture(1, blank: true).image
@@ -150,6 +173,16 @@ import XCTest
         view.frameSnapshot = frame
         XCTAssertEqual(try height(0), vision)
         XCTAssertLessThan(try height(1), yomi * 0.8)
+        d.set(135, forKey: OCRProfile.confirmation.fontKey)
+        d.set(80, forKey: OCRProfile.preview.fontKey)
+        OCRProviderChoice.hybrid.save()
+        let hybrid = MirrorFrame(image: image, translatedItems: restored.items, frameID: 2)
+        OCRProvider.yomi.save()
+        view.frameSnapshot = hybrid
+        XCTAssertGreaterThan(try height(0), try height(1) * 1.3)
+        view.frameSnapshot = frame
+        XCTAssertEqual(try height(0), vision)
+
     }
 
     func testOpaquePreviewMatchesLayeredArtworkAndSwitchingOpacityRebuildsLayers() throws {

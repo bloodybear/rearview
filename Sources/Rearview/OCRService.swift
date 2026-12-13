@@ -46,7 +46,6 @@ func ocrVisionCrop(_ image: CGImage, to crop: CGRect) -> CGImage? {
 }
 
 enum OCRRecognitionPolicy {
-    static var minimumConfidenceKey: String { key(for: .load()) }
     static func key(for provider: OCRProvider) -> String { provider == .vision ? "ocr.filter.minimumConfidence" : "ocr.yomi.minimumConfidence" }
     @TaskLocal static var requestMinimumTextHeight: Float?
     @TaskLocal static var requestLanguageChoice: OCRRecognitionLanguageChoice?
@@ -56,16 +55,12 @@ enum OCRRecognitionPolicy {
 
     static var minimumConfidence: Float { load() }
 
-    static func load(from defaults: UserDefaults = .standard, provider: OCRProvider = .load()) -> Float {
-        let minimumConfidenceKey = key(for: provider)
-        guard defaults.object(forKey: minimumConfidenceKey) != nil else {
-            return defaultMinimumConfidence
-        }
-        return clamp(defaults.float(forKey: minimumConfidenceKey))
+    static func load(from defaults: UserDefaults = .standard, provider: OCRProvider? = nil) -> Float {
+        (provider.map(OCRProfile.standalone) ?? .active(in: defaults)).confidence(in: defaults)
     }
 
     static func save(_ confidence: Float, to defaults: UserDefaults = .standard) {
-        defaults.set(clamp(confidence), forKey: minimumConfidenceKey)
+        defaults.set(clamp(confidence), forKey: OCRProfile.active(in: defaults).confidenceKey)
     }
 
     static func clamp(_ confidence: Float) -> Float {

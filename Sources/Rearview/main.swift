@@ -194,6 +194,7 @@ if anotherInstanceIsRunning {
 }
 
 let application = NSApplication.shared
+OCRProfile.migrate()
 let delegate = AppDelegate()
 application.delegate = delegate
 #if !LST_EXCLUDE_DEBUG_FEATURES

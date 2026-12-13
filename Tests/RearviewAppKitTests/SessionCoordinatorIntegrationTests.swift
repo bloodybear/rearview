@@ -2161,17 +2161,17 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         partial: Bool = true, run: (SessionCoordinator, TestCaptureProvider, TestOutputSink) async throws -> Void
     ) async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key, OCRScrollPreference.key,
-                    OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi),
-                    OCRProviderSettings.visionPartialIntervalKey, RefreshMode.defaultsKey]
+        let keys = OCRProfile.resetKeys + [OCRProvider.defaultsKey, OCRPartialPreference.key, OCRScrollPreference.key,
+                    OCRProfile.confirmation.fullKey, OCRProfile.preview.fullKey,
+                    OCRProfile.confirmation.partialKey, RefreshMode.defaultsKey]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
         OCRProviderChoice.hybrid.save()
         defaults.set(partial, forKey: OCRPartialPreference.key)
         defaults.set(true, forKey: OCRScrollPreference.key)
-        defaults.set(100, forKey: OCRProviderSettings.intervalKey(for: .vision))
-        defaults.set(250, forKey: OCRProviderSettings.intervalKey(for: .yomi))
-        defaults.set(0, forKey: OCRProviderSettings.visionPartialIntervalKey)
+        defaults.set(100, forKey: OCRProfile.confirmation.fullKey)
+        defaults.set(250, forKey: OCRProfile.preview.fullKey)
+        defaults.set(0, forKey: OCRProfile.confirmation.partialKey)
         let (screen, selection) = try makeScreenAndSelection()
         let capture = TestCaptureProvider(), output = TestOutputSink()
         let coordinator = SessionCoordinator(broker: translator, capture: capture, targetResolver: TestTargetResolver(),
@@ -2188,7 +2188,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     func testAdmissionIsIndependentOfEngineAndPresentation() async throws {
         typealias Page = PreviewTestPage
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, AXScrollPreference.key, OCRScrollPreference.key, OCRPartialPreference.key, AXPartialPreference.key,
+        let keys = OCRProfile.resetKeys + [OCRProvider.defaultsKey, AXScrollPreference.key, OCRScrollPreference.key, OCRPartialPreference.key, AXPartialPreference.key,
                     AXCoordinateCorrection.enabledKey, RefreshMode.defaultsKey, RefinementOCRPolicy.automaticStrategyKey]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
@@ -2202,12 +2202,12 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                            confidence: 0.98, background: .lightBackground, foreground: .darkText)
         }
         for (partial, scroll) in [(true, true), (true, false), (false, true), (false, false)] {
-            defaults.set(scroll, forKey: OCRScrollPreference.key)
             defaults.set(scroll, forKey: AXScrollPreference.key)
-            defaults.set(partial, forKey: OCRPartialPreference.key)
             defaults.set(partial, forKey: AXPartialPreference.key)
             for choice in [nil, .vision, .yomi, .hybrid] as [OCRProviderChoice?] {
                 (choice ?? .vision).save()
+                defaults.set(scroll, forKey: OCRScrollPreference.key)
+                defaults.set(partial, forKey: OCRPartialPreference.key)
                 for style in MirrorUpdateStyle.allCases {
                     let label = "\(choice?.rawValue ?? "AX") \(style) partial=\(partial) scroll=\(scroll)"
                     let capture = TestCaptureProvider(), output = TestOutputSink()
@@ -2611,6 +2611,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         }
         try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:]),
                                         partial: false) { coordinator, capture, output in
+            let d = UserDefaults.standard
+            d.set(0.24, forKey: OCRProfile.confirmation.confidenceKey)
+            d.set(0.68, forKey: OCRProfile.preview.confidenceKey)
+            d.set(OCRRecognitionLanguageChoice.koreanFirst.rawValue, forKey: OCRProfile.confirmation.languageKey)
             capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1)
             try await waitFor { output.frames.last?.translatedItems.count == 3 && coordinator.automaticOCRSettled }
             XCTAssertEqual(ocr.contexts.filter { $0.provider == .yomi }.count, 1)
@@ -2621,12 +2625,17 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
             XCTAssertEqual(ocr.contexts.filter { $0.provider == .vision }.count, 2)
             XCTAssertEqual(ocr.contexts.filter { $0.provider == .yomi }.count, 1)
+            for context in ocr.contexts {
+                XCTAssertEqual(context.choice, .hybrid)
+                XCTAssertEqual(context.minimumConfidence, context.provider == .vision ? 0.24 : 0.68)
+                if context.provider == .vision { XCTAssertEqual(context.recognitionLanguageChoice, .koreanFirst) }
+            }
         }
     }
 
     func testOCRProgressiveMovesWhileTranslationIsBlockedAndCannotRepaintAfterPause() async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key, OCRScrollPreference.key,
+        let keys = OCRProfile.resetKeys + [OCRProvider.defaultsKey, OCRPartialPreference.key, OCRScrollPreference.key,
                     RefinementOCRPolicy.automaticStrategyKey]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
@@ -2677,8 +2686,8 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     private func verifyScrollRecognition(provider selectedProvider: OCRProvider) async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRPartialPreference.key, OCRScrollPreference.key, OCRProvider.defaultsKey,
-            RefinementOCRPolicy.automaticStrategyKey, OCRRecognitionPolicy.minimumConfidenceKey,
+        let keys = OCRProfile.resetKeys + [OCRPartialPreference.key, OCRScrollPreference.key, OCRProvider.defaultsKey,
+            RefinementOCRPolicy.automaticStrategyKey, OCRProfile.active().confidenceKey,
             OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi),
             OCRProviderSettings.partialIntervalKey(for: .vision), OCRProviderSettings.partialIntervalKey(for: .yomi)]
         let saved = keys.map { defaults.object(forKey: $0) }
@@ -2741,7 +2750,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     func testPartialOCRReplacesOnlyIntersectingLinesForBothProviders() async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
+        let keys = OCRProfile.resetKeys + [OCRPartialPreference.key, OCRProvider.defaultsKey, RefinementOCRPolicy.automaticStrategyKey,
                     "realtimeOCRIntervalMilliseconds", "ocr.yomi.minimumIntervalMilliseconds"]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) } } }
@@ -2877,7 +2886,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     func testVisionIdleRefinementBypassesAutomaticFullInterval() async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key,
+        let keys = OCRProfile.resetKeys + [OCRProvider.defaultsKey, OCRPartialPreference.key,
             OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.visionPartialIntervalKey,
             RefinementOCRPolicy.automaticStrategyKey, RefinementOCRPolicy.manualStrategyKey,
             RefinementOCRPolicy.alwaysRunKey, RefinementOCRPolicy.confidenceThresholdKey,
@@ -2922,7 +2931,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     }
     private func verifySeparateIntervals(provider: OCRProvider) async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRPartialPreference.key, OCRProvider.defaultsKey, OCRProviderSettings.partialIntervalKey(for: provider),
+        let keys = OCRProfile.resetKeys + [OCRPartialPreference.key, OCRProvider.defaultsKey, OCRProviderSettings.partialIntervalKey(for: provider),
                     OCRProviderSettings.intervalKey(for: .vision), OCRProviderSettings.intervalKey(for: .yomi), RefinementOCRPolicy.automaticStrategyKey]
         let saved = keys.map { defaults.object(forKey:$0) }
         defer { for (key,value) in zip(keys,saved) { if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)} } }

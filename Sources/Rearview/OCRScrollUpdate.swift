@@ -2,12 +2,12 @@ import CoreGraphics
 import Foundation
 
 enum OCRScrollPreference {
-    static let key = "ocr.scrollUpdates.enabled"
+    static var key: String { OCRProfile.active().scrollEnabledKey }
     static func enabled(in defaults: UserDefaults = .standard) -> Bool {
         OCRPartialPreference.enabled(in: defaults) && load(from: defaults)
     }
     static func load(from defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+        OCRProfile.active(in: defaults).scrollSelected(in: defaults)
     }
 }
 

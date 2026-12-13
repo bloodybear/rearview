@@ -131,10 +131,10 @@ private final class NativeMirrorRenderer {
     }
 
     func render(frame: MirrorFrame, backgroundOpacity: CGFloat, correctionOverride: Int? = nil) {
-        fontCorrectionPercent = correctionOverride ?? OCRFontCorrection.percent(frame.ocrProvider)
+        fontCorrectionPercent = correctionOverride ?? frame.fontPercent(frame.ocrProvider)
         corrections.removeAll(keepingCapacity: true)
         for provider in frame.translatedItems.compactMap(\.ocrProvider) where corrections[provider] == nil {
-            corrections[provider] = correctionOverride ?? OCRFontCorrection.percent(provider)
+            corrections[provider] = correctionOverride ?? frame.fontPercent(provider)
         }
         let direct = frame.isTransientOCR && backgroundOpacity == 1 && frame.axArtwork == nil
         let fingerprint = fingerprint(for: frame, direct: direct)
@@ -203,7 +203,7 @@ private final class NativeMirrorRenderer {
         hasher.combine(frame.axArtwork?.identity)
         for layer in frame.imageOCRLayers {
             hasher.combine(layer.ocrProvider)
-            hasher.combine(OCRFontCorrection.percent(layer.ocrProvider))
+            hasher.combine(frame.fontPercent(layer.ocrProvider))
         }
         hasher.combine(frame.image.width)
         hasher.combine(frame.image.height)
@@ -259,7 +259,7 @@ private final class NativeMirrorRenderer {
                 if layer.displayPixelBoxes?.isEmpty == true { continue }
                 let child = NativeMirrorRenderer()
                 let local = MirrorFrame(image:layer.image,translatedItems:layer.items,frameID:frame.frameID,ocrProvider:layer.ocrProvider)
-                child.fontCorrectionPercent = OCRFontCorrection.percent(layer.ocrProvider)
+                child.fontCorrectionPercent = frame.fontPercent(layer.ocrProvider)
                 guard let artwork = child.buildArtwork(for:local) else { continue }
                 // Local OCR layout can expand within its crop, never outside it.
                 background.saveGState(); text.saveGState()
@@ -2140,4 +2140,11 @@ public enum NativeMirrorViewTesting {
 func trackedResizeImageRect(reference: CGRect, previousBounds: CGRect, bounds: CGRect) -> CGRect {
     reference.offsetBy(dx: bounds.minX - previousBounds.minX,
                        dy: bounds.maxY - previousBounds.maxY)
+}
+
+private extension MirrorFrame {
+    func fontPercent(_ provider: OCRProvider) -> Int {
+        let profile = usesHybridProfile ? OCRProfile(.hybrid, stage: provider) : .standalone(provider)
+        return profile.font()
+    }
 }

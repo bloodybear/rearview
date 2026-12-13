@@ -328,7 +328,7 @@ final class SessionCoordinator {
             opacity: overlaySettings.regionBorderOpacity, initiallyActive: false)
     }
     private var regionBorder: RegionBorderController?
-    private var mirrorUpdateStyle: MirrorUpdateStyle = .atomic
+    private var mirrorUpdateStyle = AppDefaults.mirrorUpdateStyle
     private var translationDirection = TranslationDirection.load()
     private var protectsNonSourceText = TranslationTextProtection.load()
     private var displayMode = TranslationDisplayMode.load()
@@ -1356,7 +1356,7 @@ final class SessionCoordinator {
         screen: NSScreen, selection: CGRect,
         initialDockingState: MirrorDockingState? = nil,
         initialDisplayMode: TranslationDisplayMode? = nil,
-        mirrorUpdateStyle: MirrorUpdateStyle = .atomic,
+        mirrorUpdateStyle: MirrorUpdateStyle = .load(),
         captureTarget: CaptureTarget = .allContent,
         benchmarkDiagnostics: Bool = false,
         debugCaptureTranscript: DebugCaptureTextTranscript? = nil,
@@ -1894,7 +1894,15 @@ final class SessionCoordinator {
     }
 
     func ocrProviderChanged() {
+        for mode in [OCRMode.realtime, .refinement] {
+            ocrSettings[mode] = OCRSettings.load(mode: mode)
+        }
         partialRefreshSchedule = OCRRefreshSchedule()
+        comparisonReference = nil
+        scrollReference = nil
+        partialSnapshot = nil
+        comparisonDisabledKey = nil
+        fullComparisonAfterFrame = nil
         capturePolicy = CapturePolicy.load()
         let captured = latestCapturedFrame
         invalidateCapturedContent()
@@ -1912,7 +1920,7 @@ final class SessionCoordinator {
         guard ocrSettings[mode] != settings else { return }
         ocrSettings[mode] = settings
         settings.save(mode: mode)
-        if mode == .realtime, usesAutomaticHybrid {
+        if mode == .realtime, !usesAXExtraction {
             ocrProviderChanged()
         } else if mode == .realtime, usesAXExtraction {
             let captured = latestCapturedFrame
@@ -2037,6 +2045,14 @@ final class SessionCoordinator {
 
     func setCapturePolicy(_ policy: CapturePolicy) async {
         let previous = capturePolicy
+        hybridOCR?.timing = .load()
+        let nextRefinement = RefinementOCRPolicy.load()
+        if visionRefinementOCRPolicy.delayMilliseconds != nextRefinement.delayMilliseconds {
+            visionRefinementOCRPolicy = nextRefinement
+            if delayedRefinementTask != nil, let frame = latestCapturedFrame, !paused, !usesAXExtraction {
+                scheduleRefinementAfterDelay(frame, generation: generation, revision: contentRevision)
+            }
+        }
         if axIntervalWaiting {
             ocrTaskSequence &+= 1
             ocrTask?.cancel(); ocrTask = nil; ocrTaskRevision = nil
@@ -2275,7 +2291,7 @@ final class SessionCoordinator {
         fields["ocrPartialEnabled"] = String(OCRPartialPreference.enabled())
         fields["ocrScrollEnabled"] = String(OCRScrollPreference.enabled())
         fields["ocrProvider"] = selectedOCRName
-        fields["ocrPartialInterval"] = String(OCRProviderSettings.partialInterval(provider:OCRProvider.load()))
+        fields["ocrPartialInterval"] = String(OCRProfile.active().partial())
         fields["axCoordinateCorrection"] = String(AXCoordinateCorrection.load())
         return fields
     }
@@ -3088,7 +3104,7 @@ final class SessionCoordinator {
                 "axPartial":String(AXPartialPreference.enabled()),"axScroll":String(AXScrollPreference.enabled()),
                 "coordinateCorrection":String(AXCoordinateCorrection.load()),"axSettleMS":String(capturePolicy.axSettleMilliseconds),
                 "axFullMS":String(capturePolicy.axRefreshIntervalMilliseconds),"axPartialMS":String(capturePolicy.axPartialIntervalMilliseconds),
-                "ocrFullMS":String(capturePolicy.realtimeOCRIntervalMilliseconds),"ocrPartialMS":String(OCRProviderSettings.partialInterval(provider:OCRProvider.load()))])
+                "ocrFullMS":String(capturePolicy.realtimeOCRIntervalMilliseconds),"ocrPartialMS":String(OCRProfile.active().partial())])
         }
         RefreshTrace.shared.capture(image, id: frameID, session:diagnostics.session, generation:generation,
             stream:"\(captureEpoch):\(String(describing:stamp))", fields:["scale":String(captureScale),
@@ -3679,7 +3695,7 @@ final class SessionCoordinator {
     private func deferAutomaticOCR(_ frame: FrameEnvelope, kind: OCRRefreshSchedule.Kind, diagnosticID: UUID? = nil) -> Bool {
         let remaining = partialRefreshSchedule.remaining(for: kind,
             fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
-            partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now)
+            partialMilliseconds: OCRProfile.active().partial(), now: .now)
         guard remaining > .zero else { return false }
         storePendingAutomaticFrame(usesAutomaticHybrid ? frame : (admittedFrame ?? frame))
         cancelOCRWake()
@@ -3711,7 +3727,7 @@ final class SessionCoordinator {
         if usesPartialRefreshSchedule, !idleOCRRefinementIsDue,
            let kind = partialRefreshSchedule.comparisonWaitKind(
                fullMilliseconds: capturePolicy.realtimeOCRIntervalMilliseconds,
-               partialMilliseconds: OCRProviderSettings.partialInterval(provider: OCRProvider.load()), now: .now),
+               partialMilliseconds: OCRProfile.active().partial(), now: .now),
            deferAutomaticOCR(frame, kind: kind) { return }
         let key = comparisonKey(frame)
         let reference = comparisonReference?.key == key ? comparisonReference?.image : nil
@@ -3798,7 +3814,7 @@ final class SessionCoordinator {
 
     private func partialKey(_ frame: FrameEnvelope, mode: OCRMode) -> String {
         let context = OCRRequestContext(captureScale: frame.captureScale)
-        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(selectedOCRName):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(OCRRecognitionLanguageChoice.load()):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
+        return "\(generation):\(contentRevision):\(captureEpoch):\(String(describing: comparisonStreamIdentity)):\(frame.image.width)x\(frame.image.height):\(selectedOCRName):\(context.cacheIdentity):\(mode):\(String(reflecting: ocrSettings[mode])):\(translationDirection):\(includesEnglish):\(protectsNonSourceText):\(context.recognitionLanguageChoice):\(OCRPartialPreference.enabled()):\(OCRScrollPreference.enabled())"
     }
 
     private func planPartialOCR(_ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?,

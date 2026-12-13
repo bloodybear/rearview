@@ -77,8 +77,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
     var onDisplayLanguageChange: ((AppDisplayLanguage) -> Void)?
     var onExtractionModeChange: ((TextExtractionMode) -> Void)?
-    private let extractionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    @objc private func changeExtractionMode() {
+    let extractionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    @objc func changeExtractionMode() {
         onExtractionModeChange?(extractionPopup.indexOfSelectedItem == 0 ? .ax : .ocr)
     }
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
@@ -109,8 +109,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onSelectionShortcutRemove: ((SelectionShortcutAction) -> Bool)?
     var onAXCoordinateCorrectionChange: (() -> Void)?
     var onCapturePolicyChange: ((CapturePolicy) -> Void)?
-    private let ocrProviderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    var onOCRProviderChange: ((OCRProvider) -> Void)?
+    let ocrProviderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var onOCRProviderChange: ((OCRProviderChoice) -> Void)?
     var onOCRSettingsChange: ((OCRMode, OCRSettings) -> Void)?
     var onRefinementOCRPolicyChange: ((RefinementOCRPolicy) -> Void)?
 #if LST_EXCLUDE_DEBUG_FEATURES
@@ -120,25 +120,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 #endif
 
     private let debugFeatures = NSSwitch()
-    private let mirrorBackgroundOpacityField = NSTextField()
-    private let mirrorBackgroundOpacityStepper = NSStepper()
-    private let displayModeControl = NSSegmentedControl()
-    private let displayLanguagePopup = NSPopUpButton()
-    private let translationDirectionControl = NSSegmentedControl()
-    private let translateEnglish = NSSwitch()
-    private let protectNonSourceText = NSSwitch()
-    private let overlayOpacityField = NSTextField()
-    private let overlayOpacityStepper = NSStepper()
-    private let inactiveRegionBorderOpacityField = NSTextField()
-    private let inactiveRegionBorderOpacityStepper = NSStepper()
-    private let overlayControlBarOpacityField = NSTextField()
-    private let overlayControlBarOpacityStepper = NSStepper()
-    private let activeOverlayControlBarOpacityField = NSTextField()
-    private let activeOverlayControlBarOpacityStepper = NSStepper()
-    private let overlayIgnoresMouseEvents = NSSwitch()
-    private let regionInteractionMode = NSPopUpButton()
+    let mirrorBackgroundOpacityField = NSTextField()
+    let mirrorBackgroundOpacityStepper = NSStepper()
+    let displayModeControl = NSSegmentedControl()
+    let displayLanguagePopup = NSPopUpButton()
+    let translationDirectionControl = NSSegmentedControl()
+    let translateEnglish = NSSwitch()
+    let protectNonSourceText = NSSwitch()
+    let overlayOpacityField = NSTextField()
+    let overlayOpacityStepper = NSStepper()
+    let inactiveRegionBorderOpacityField = NSTextField()
+    let inactiveRegionBorderOpacityStepper = NSStepper()
+    let overlayControlBarOpacityField = NSTextField()
+    let overlayControlBarOpacityStepper = NSStepper()
+    let activeOverlayControlBarOpacityField = NSTextField()
+    let activeOverlayControlBarOpacityStepper = NSStepper()
+    let overlayIgnoresMouseEvents = NSSwitch()
+    let regionInteractionMode = NSPopUpButton()
     private var regionModifierButtons: [NSButton] = []
-    private func makeRegionInteractionControl() -> NSView {
+    func makeRegionInteractionControl() -> NSView {
         regionInteractionMode.removeAllItems()
         regionInteractionMode.addItems(withTitles: [L10n.text("항상 활성화"), L10n.text("기능키를 누를 때만")])
         regionInteractionMode.target = self
@@ -157,10 +157,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         keys.orientation = .vertical
         keys.alignment = .leading
         keys.spacing = 6
-        let stack = NSStackView(views: [regionInteractionMode, keys])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        return stack
+        return keys
     }
     private func updateRegionInteractionControls() {
         regionInteractionMode.selectItem(at: RegionInteractionPreference.requiresModifiers ? 1 : 0)
@@ -179,75 +176,57 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateRegionInteractionControls()
         NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
     }
-    private let regionBorderOpacityField = NSTextField()
-    private let regionBorderOpacityStepper = NSStepper()
-    private let mirrorAlwaysOnTop = NSSwitch()
-    private let mirrorFollowSize = NSSwitch()
-    private let targetApplicationTracking = NSSwitch()
-    private let launchAtLogin = NSSwitch()
-    private let mirrorUpdateStylePopup = NSPopUpButton()
-    private let selectionHotKeyButton = NSButton()
-    private let immediateTranslationHotKeyButton = NSButton()
-    private let mirrorActivationHotKeyButton = NSButton()
-    private let selectionHotKeyRemoveButton = NSButton()
-    private let immediateTranslationHotKeyRemoveButton = NSButton()
-    private let mirrorActivationHotKeyRemoveButton = NSButton()
+    let regionBorderOpacityField = NSTextField()
+    let regionBorderOpacityStepper = NSStepper()
+    let mirrorAlwaysOnTop = NSSwitch()
+    let mirrorFollowSize = NSSwitch()
+    let targetApplicationTracking = NSSwitch()
+    let launchAtLogin = NSSwitch()
+    let mirrorUpdateStylePopup = NSPopUpButton()
+    let selectionHotKeyButton = NSButton()
+    let immediateTranslationHotKeyButton = NSButton()
+    let mirrorActivationHotKeyButton = NSButton()
+    let selectionHotKeyRemoveButton = NSButton()
+    let immediateTranslationHotKeyRemoveButton = NSButton()
+    let mirrorActivationHotKeyRemoveButton = NSButton()
     private var hotKeyMonitor: Any?
     private var toolbarHotKeyButtons: [ToolbarShortcutAction: NSButton] = [:]
     private var toolbarHotKeyRemoveButtons: [ToolbarShortcutAction: NSButton] = [:]
     private var selectionShortcutButtons: [SelectionShortcutAction: NSButton] = [:]
     private var selectionShortcutRemoveButtons: [SelectionShortcutAction: NSButton] = [:]
-    private let refreshPresetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let sensitivityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let captureFPSField = NSTextField()
-    private let captureFPSStepper = NSStepper()
+    private let performance = RefreshSettingsPane()
+    let previewFont = NSTextField()
+    let previewFontStepper = NSStepper()
+    let previewConfidence = NSTextField()
+    let previewConfidenceStepper = NSStepper()
+    var previewSection: NSView?
     private let imageSaveDirectoryField = NSTextField(labelWithString: "")
     private let imageSaveDirectoryButton = NSButton()
-    private let imageSaveFilenameField = NSTextField()
-    private var visionOnlySections: [NSView] = []
-    private var visionOnlyRows: [NSView] = []
-    private var strategyRows: [NSView] = []
-    private var engineInfo: NSTextField?
-    private var advancedOCRBody: NSView?
-    private var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
-    private let partialAXSwitch = NSSwitch()
-    private let scrollAXSwitch = NSSwitch()
-    private let partialAXIntervalField = NSTextField()
-    private let partialAXIntervalStepper = NSStepper()
-    private let partialOCRSwitch = NSSwitch()
-    private let scrollOCRSwitch = NSSwitch()
-    private let fontCorrectionField = NSTextField()
-    private let fontCorrectionStepper = NSStepper()
+    let imageSaveFilenameField = NSTextField()
+    var visionOnlyRows: [NSView] = []
+    var strategyRows: [NSView] = []
+    var engineInfo: NSTextField?
+    var advancedOCRBody: NSView?
+    var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
+    let fontCorrectionField = NSTextField()
+    let fontCorrectionStepper = NSStepper()
     var onFontCorrectionChange: (() -> Void)?
-    private let partialIntervalField = NSTextField()
-    private let partialIntervalStepper = NSStepper()
-    private var partialIntervalRow: NSView?
-    private var ocrIntervalTitleLabel: NSTextField?
-    private var ocrIntervalDescriptionLabel: NSTextField?
-    private let ocrIntervalField = NSTextField()
-    private let ocrIntervalStepper = NSStepper()
-    private let axCoordinateCorrectionSwitch = NSSwitch()
-    private let axSettleField = NSTextField()
-    private let axSettleStepper = NSStepper()
-    private let axIntervalField = NSTextField()
-    private let axIntervalStepper = NSStepper()
-    private let ocrFilterConfidenceField = NSTextField()
-    private let ocrFilterConfidenceStepper = NSStepper()
-    private let ocrHeightFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
-    private let ocrScaleFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
-    private let ocrCorrectionSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
-    private let ocrAutoLanguageSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
-    private let refinementDelayField = NSTextField()
-    private let refinementDelayStepper = NSStepper()
-    private let automaticStrategyPopup = NSPopUpButton()
-    private let manualStrategyPopup = NSPopUpButton()
-    private let refinementAlwaysRunSwitch = NSSwitch()
-    private let refinementConfidenceField = NSTextField()
-    private let recognitionLanguagesPopup = NSPopUpButton()
-    private let resetButton = NSButton()
+    let axCoordinateCorrectionSwitch = NSSwitch()
+    let ocrFilterConfidenceField = NSTextField()
+    let ocrFilterConfidenceStepper = NSStepper()
+    let ocrHeightFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
+    let ocrScaleFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
+    let ocrCorrectionSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
+    let ocrAutoLanguageSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
+    let automaticStrategyPopup = NSPopUpButton()
+    let manualStrategyPopup = NSPopUpButton()
+    let refinementAlwaysRunSwitch = NSSwitch()
+    let refinementConfidenceField = NSTextField()
+    let recognitionLanguagesPopup = NSPopUpButton()
+    let resetButton = NSButton()
 #if LST_EXCLUDE_DEBUG_FEATURES
-    private let automaticChecks = NSSwitch()
-    private let automaticDownloads = NSSwitch()
+    let automaticChecks = NSSwitch()
+    let automaticDownloads = NSSwitch()
 #endif
     private weak var settingsScrollView: NSScrollView?
     private var activeDocumentWidthConstraint: NSLayoutConstraint?
@@ -382,25 +361,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         imageSaveDirectoryField.stringValue = ImageSaveSettings.directoryURL().path
         imageSaveFilenameField.stringValue = ImageSaveSettings.filenameTemplate()
-        updateCapturePolicyControls(CapturePolicy.load())
-        ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRRecognitionPolicy.minimumConfidence)
-        ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
-        partialAXSwitch.state = AXPartialPreference.enabled() ? .on : .off
-        partialAXIntervalField.integerValue = AXPartialPreference.interval()
-        partialAXIntervalStepper.integerValue = partialAXIntervalField.integerValue
-        partialAXIntervalField.isEnabled = AXPartialPreference.enabled()
-        partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
-        scrollAXSwitch.state = AXScrollPreference.load() ? .on : .off
-        scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
-        partialOCRSwitch.state = OCRPartialPreference.enabled() ? .on : .off
-        scrollOCRSwitch.state = OCRScrollPreference.load() ? .on : .off
+        performance.refresh()
+        ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRProfile.active().confidence())
+        ocrFilterConfidenceStepper.doubleValue = Double(OCRProfile.active().confidence())
         let refinementPolicy = RefinementOCRPolicy.load()
         automaticStrategyPopup.selectItem(withTitle: refinementPolicy.automaticStrategy.title)
         manualStrategyPopup.selectItem(withTitle: refinementPolicy.manualStrategy.title)
         refinementAlwaysRunSwitch.state = refinementPolicy.alwaysRun ? .on : .off
         refinementConfidenceField.stringValue = String(format: "%.2f", refinementPolicy.confidenceThreshold)
-        refinementDelayField.integerValue = refinementPolicy.delayMilliseconds
-        refinementDelayStepper.integerValue = refinementPolicy.delayMilliseconds
         for mode in [OCRMode.realtime, .refinement] {
             let settings = OCRSettings.load(mode: mode)
             ocrHeightFields[mode]?.stringValue = String(format: "%.3f", settings.minimumTextHeight)
@@ -410,7 +378,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         ocrProviderPopup.selectItem(at: OCRProviderChoice.allCases.firstIndex(of: .load()) ?? 0)
         updateOCRProviderControls()
-        recognitionLanguagesPopup.selectItem(withTitle: OCRRecognitionLanguageChoice.load().title)
+        recognitionLanguagesPopup.selectItem(withTitle: OCRProfile.active().language().title)
 #if LST_EXCLUDE_DEBUG_FEATURES
         if let updateSettings = updateSettingsProvider?() {
             automaticChecks.state = updateSettings.automaticallyChecksForUpdates ? .on : .off
@@ -433,254 +401,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         settingsScrollView = scrollView
 
-        let globalShortcutSection = makeSection(title: L10n.text("전역 단축키"), rows: [
-            makePreferenceRow(
-                title: L10n.text("영역 선택"),
-                description: L10n.text("새 번역 영역을 선택합니다."),
-                control: makeHotKeyControl(selectionHotKeyButton, remove: selectionHotKeyRemoveButton)
-            ),
-            makePreferenceRow(
-                title: L10n.text("즉시 번역"),
-                description: L10n.text("현재 영역을 즉시 캡처하고 번역합니다."),
-                control: makeHotKeyControl(immediateTranslationHotKeyButton, remove: immediateTranslationHotKeyRemoveButton)
-            ),
-            makePreferenceRow(
-                title: L10n.text("번역 표시 활성화"),
-                description: L10n.text("현재 번역 표시를 활성화하고 조작 대상으로 만듭니다."),
-                control: makeHotKeyControl(mirrorActivationHotKeyButton, remove: mirrorActivationHotKeyRemoveButton)
-            ),
-        ])
-        let generalShortcutSection = makeSection(title: L10n.text("일반"), rows:
-            makeToolbarShortcutRows(for: [.openSettings, .stopTranslation])
-        )
-        let sessionControlShortcutSection = makeSection(title: L10n.text("번역 세션 제어"), rows:
-            makeToolbarShortcutRows(for: [
-                .applicationCapture, .extractionMode, .displayMode, .translationDirection,
-                .translateEnglish, .protectNonSourceText,
-                .refreshMode, .modeSpecificDisplayControl, .sessionControlSingleKey, .overlayOriginalView,
-            ])
-        )
-        let textSelectionShortcutSection = makeSection(title: L10n.text("텍스트 및 선택"), rows:
-            makeToolbarShortcutRows(for: [
-                .selectAll, .copySelection, .copyAndClearSelection,
-                .copyAll, .copyImage, .saveImage, .search, .selectionMode,
-            ])
-        )
-        let mirrorSizeShortcutSection = makeSection(title: L10n.text("미러 크기"), rows:
-            makeToolbarShortcutRows(for: [
-                .zoomOut, .zoomActual, .zoomIn, .fitWindowToContent, .followSelectionSize,
-                .dockTop, .dockBottom, .dockLeft, .dockRight,
-            ])
-        )
-        let selectionShortcutSection = makeSection(
-            title: L10n.text("영역 선택"),
-            rows: makeSelectionShortcutRows()
-        )
-        let regionInteractionSection = makeSection(title: L10n.text("영역 조작"), rows: [
-            makePreferenceRow(title: L10n.text("영역 조작 방식"), description: L10n.text("Rearview가 활성 상태이면 항상 조작할 수 있습니다. 지정 기능키는 오버레이 입력 무시의 일시 해제에도 사용합니다."), control: makeRegionInteractionControl()),
-        ])
-        var shortcutSections = [
-            globalShortcutSection,
-            generalShortcutSection,
-            sessionControlShortcutSection,
-            textSelectionShortcutSection,
-            mirrorSizeShortcutSection,
-            selectionShortcutSection,
-            regionInteractionSection,
-        ]
-        if ToolbarShortcutAction.configurableActions.contains(.debugOverlay) {
-            shortcutSections.append(makeSection(title: L10n.text("개발자 도구"), rows:
-                makeToolbarShortcutRows(for: [.debugOverlay])
-            ))
-        }
-
-        let startupSection = makeSection(title: L10n.text("시작 및 실행"), rows: [
-            makePreferenceRow(
-                title: L10n.text("macOS 시작 시 자동 실행"),
-                description: L10n.text("사용자 로그인 후 Rearview를 자동으로 실행합니다."),
-                control: launchAtLogin
-            ),
-        ])
-        let languageAndTranslationSection = makeSection(title: L10n.text("언어 및 번역"), rows: [
-            makePreferenceRow(
-                title: L10n.text("표시 언어"),
-                description: L10n.text("앱의 메뉴, 설정 및 번역 UI에 사용할 언어를 선택합니다."),
-                control: displayLanguagePopup
-            ),
-            makePreferenceRow(
-                title: L10n.text("번역 방향"),
-                description: L10n.text("화면에서 번역할 소스 언어와 결과 언어를 선택합니다."),
-                control: translationDirectionControl
-            ),
-            makePreferenceRow(
-                title: L10n.text("영어 문장도 번역"),
-                description: L10n.text("영어 중심 문장을 현재 목표 언어로 번역합니다. 원문 외 텍스트 보호가 켜져 있어도 적용하며, 코드 블록의 보호 정책은 유지합니다."),
-                control: translateEnglish
-            ),
-            makePreferenceRow(
-                title: L10n.text("원문 외 텍스트 보호"),
-                description: L10n.text("활성화하면 원문 언어 이외의 텍스트(영어·반대 언어·숫자)를 번역 대상에서 제외하고 원문 그대로 유지합니다. 번역은 분리된 텍스트 단위로 처리되므로 전체 문맥이 나뉠 수 있습니다. 비활성화하면 혼합된 텍스트 전체를 하나의 번역 단위로 처리해 문맥을 반영할 수 있지만, 영어·반대 언어·숫자도 번역되거나 변경될 수 있습니다."),
-                control: protectNonSourceText,
-                verticalInset: SettingsLayoutMetrics.compoundRowVerticalInset
-            ),
-        ])
-#if LST_EXCLUDE_DEBUG_FEATURES
-        let updateSettingsSection = makeSection(title: L10n.text("업데이트"), rows: [
-            makePreferenceRow(
-                title: L10n.text("업데이트 자동 확인"),
-                description: L10n.text("새 업데이트를 백그라운드에서 자동으로 확인합니다. 확인 주기는 하루에 한 번입니다."),
-                control: automaticChecks
-            ),
-            makePreferenceRow(
-                title: L10n.text("업데이트 자동 다운로드 및 설치"),
-                description: L10n.text("업데이트를 백그라운드에서 다운로드하고 다음 앱 종료 시 설치합니다."),
-                control: automaticDownloads,
-                verticalInset: SettingsLayoutMetrics.compoundRowVerticalInset
-            ),
-        ])
-#endif
-        let settingsManagementSection = makeSection(title: L10n.text("설정 관리"), rows: [
-            makePreferenceRow(
-                title: L10n.text("모든 설정 초기화"),
-                description: L10n.text("단축키, 표시 방식, 캡처, 모든 OCR 엔진 및 업데이트 설정을 기본값으로 되돌립니다. macOS 시스템 권한은 변경하지 않습니다."),
-                control: resetButton
-            ),
-        ])
-
-        let displayModeSection = makeSection(title: L10n.text("표시 방식"), rows: [
-            makePreferenceRow(
-                title: L10n.text("번역 표시 모드"),
-                description: L10n.text("별도 미러창 또는 선택 영역 위 오버레이에 번역 결과를 표시합니다."),
-                control: displayModeControl
-            ),
-        ])
-        let mirrorDisplaySection = makeSection(title: L10n.text("미러 창"), rows: [
-            makePreferenceRow(title: L10n.text("미러 갱신 방식"), description: L10n.text("번역을 한 번에 표시하거나, 완료되는 줄부터 점진적으로 표시합니다."), control: mirrorUpdateStylePopup),
-            makePreferenceRow(title: L10n.text("항상 위"), description: L10n.text("미러창을 다른 창 위에 유지합니다. 설정값은 미러 모드에 적용됩니다."), control: mirrorAlwaysOnTop),
-            makePreferenceRow(title: L10n.text("번역 배경 불투명도"), description: L10n.text("번역 배경의 불투명도를 조절합니다. 설정값은 미러 모드에 적용됩니다."), control: makeNumberControl(field: mirrorBackgroundOpacityField, stepper: mirrorBackgroundOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("선택 영역 크기 연동"), description: L10n.text("영역 크기가 바뀌면 현재 확대 비율을 유지하여 미러창 크기를 맞춥니다. 설정값은 미러 모드에 적용됩니다."), control: mirrorFollowSize),
-        ])
-        let overlayDisplaySection = makeSection(title: L10n.text("오버레이"), rows: [
-            makePreferenceRow(title: L10n.text("번역 표시 영역 불투명도"), description: L10n.text("캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: overlayOpacityField, stepper: overlayOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("비활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 비활성이고 마우스가 컨트롤 바 밖에 있을 때의 불투명도입니다."), control: makeNumberControl(field: overlayControlBarOpacityField, stepper: overlayControlBarOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올렸을 때의 불투명도입니다."), control: makeNumberControl(field: activeOverlayControlBarOpacityField, stepper: activeOverlayControlBarOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("선택 영역 마우스 이벤트 무시"), description: L10n.text("평소에는 아래 앱으로 입력을 전달하며, 지정 기능키를 누르면 번역 영역을 조작할 수 있습니다."), control: overlayIgnoresMouseEvents),
-        ])
-        let selectionDisplaySection = makeSection(title: L10n.text("선택 영역"), rows: [
-            makePreferenceRow(title: L10n.text("활성 테두리 불투명도"), description: L10n.text("테두리와 이동 탭을 드래그할 수 있을 때의 불투명도입니다."), control: makeNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("비활성 테두리 불투명도"), description: L10n.text("테두리가 마우스 입력을 통과시킬 때의 불투명도입니다."), control: makeNumberControl(field: inactiveRegionBorderOpacityField, stepper: inactiveRegionBorderOpacityStepper, unit: "%")),
-        ])
-
-        refreshPresetPopup.removeAllItems()
-        refreshPresetPopup.addItems(withTitles: RefreshPreset.allCases.map(\.title))
-        refreshPresetPopup.autoenablesItems = false
-        refreshPresetPopup.target = self
-        refreshPresetPopup.action = #selector(refreshPresetChanged(_:))
-        sensitivityPopup.removeAllItems()
-        sensitivityPopup.addItems(withTitles: ChangeSensitivity.allCases.map(\.title))
-        sensitivityPopup.target = self
-        sensitivityPopup.action = #selector(sensitivityChanged(_:))
-        let captureSection = makeSection(title: L10n.text("캡처"), rows: [
-            makePreferenceRow(title: L10n.text("갱신 성능"), description: L10n.text("캡처 속도와 AX·Vision·Yomi 갱신 간격을 함께 조정합니다. 개별 값을 바꾸면 사용자 지정으로 전환됩니다."), control: refreshPresetPopup),
-            makePreferenceRow(title: L10n.text("변화 감지 민감도"), description: L10n.text("낮추면 화면 공유 중 잦은 갱신을 줄이지만 작은 글자 변화를 놓칠 수 있습니다. 높이면 작은 편집에 더 빠르게 반응하며 CPU 사용량이 늘 수 있습니다."), control: sensitivityPopup),
-            makePreferenceRow(title: L10n.text("화면 캡처 속도"), description: L10n.text("화면 변화를 확인할 초당 프레임 수입니다. 설정 범위는 1–30fps입니다."), control: makeNumberControl(field: captureFPSField, stepper: captureFPSStepper, unit: "fps")),
-            makePreferenceRow(title: L10n.text("타겟 앱 창 추적"), description: L10n.text("대상 창이 이동하거나 크기가 바뀌면 선택 영역도 창의 네 변과 같은 간격을 유지합니다."), control: targetApplicationTracking),
-            makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("이미지를 저장할 폴더를 선택합니다."), control: makeImageSaveDirectoryControl()),
-            makePreferenceRow(title: L10n.text("이미지 파일명 규칙"), description: L10n.text("{yyyy}, {MM}, {dd}, {HH}, {mm}, {ss}, {counter} 토큰을 사용할 수 있습니다."), control: imageSaveFilenameField),
-        ])
-        scrollAXSwitch.state = AXScrollPreference.load() ? .on : .off
-        scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
-        scrollAXSwitch.target = self
-        scrollAXSwitch.action = #selector(scrollAXChanged(_:))
-        partialAXSwitch.state = AXPartialPreference.enabled() ? .on : .off
-        partialAXSwitch.target = self
-        partialAXSwitch.action = #selector(partialAXChanged(_:))
-        configureNumberControl(field: partialAXIntervalField, stepper: partialAXIntervalStepper,
-            range: 0...2000, increment: 50, action: #selector(partialAXChanged(_:)))
-        partialAXIntervalField.integerValue = AXPartialPreference.interval()
-        partialAXIntervalStepper.integerValue = AXPartialPreference.interval()
-        partialAXIntervalField.isEnabled = AXPartialPreference.enabled()
-        partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
-        let updateSection = makeSection(title: L10n.text("갱신"), rows: [
-            makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("변경된 영역의 AX 정보를 다시 수집하고 나머지는 재사용합니다."), control: partialAXSwitch),
-            makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 수집합니다."), control: scrollAXSwitch),
-            makePreferenceRow(title: L10n.text("AX 좌표 보정"), description: L10n.text("현재 화면의 텍스트 위치를 확인하여 AX 본문 좌표를 보정합니다."), control: axCoordinateCorrectionSwitch),
-            makePreferenceRow(title: L10n.text("AX 안정 갱신 간격"), description: L10n.text("화면 변화가 멈춘 뒤 최종 갱신까지 기다리는 시간입니다. 설정 범위는 0–2000ms입니다."), control: makeNumberControl(field: axSettleField, stepper: axSettleStepper, unit: "ms")),
-            makePreferenceRow(title: L10n.text("전체 AX 최소 간격"), description: L10n.text("전체 AX 갱신의 최소 시작 간격입니다. 부분 갱신을 끄면 모든 자동 AX 갱신에 적용합니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: axIntervalField, stepper: axIntervalStepper, unit: "ms")),
-            makePreferenceRow(title: L10n.text("부분 AX 최소 간격"), description: L10n.text("부분 AX 갱신의 최소 시작 간격입니다. 0ms: 추가 대기 없음. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialAXIntervalField, stepper: partialAXIntervalStepper, unit: "ms")),
-        ])
-        ocrProviderPopup.removeAllItems()
-        ocrProviderPopup.addItems(withTitles: OCRProviderChoice.allCases.map(\.title))
-        ocrProviderPopup.target = self
-        ocrProviderPopup.action = #selector(ocrProviderChanged(_:))
-        let automaticRow = makePreferenceRow(title: L10n.text("자동 모드"), description: L10n.text("자동 갱신에서 사용할 OCR 실행 흐름을 선택합니다."), control: automaticStrategyPopup)
-        let manualRow = makePreferenceRow(title: L10n.text("수동 모드"), description: L10n.text("수동 실행에서 사용할 OCR 실행 흐름을 선택합니다."), control: manualStrategyPopup)
-        let info = NSTextField(wrappingLabelWithString: "")
-        info.font = .systemFont(ofSize: 12)
-        info.textColor = .secondaryLabelColor
-        engineInfo = info
-        let partialRow = makePreferenceRow(title: L10n.text("부분 OCR 최소 간격"), description: L10n.text("선택한 엔진의 부분 갱신 시작 간격입니다. 0ms: 추가 대기 없음. 처리 중에는 최신 화면으로 합칩니다. 범위는 0–2000ms입니다."), control: makeNumberControl(field: partialIntervalField, stepper: partialIntervalStepper, unit: "ms"))
-        partialIntervalRow = partialRow
-        configureNumberControl(field: fontCorrectionField, stepper: fontCorrectionStepper,
-            range: 50...150, increment: 1, action: #selector(fontCorrectionChanged(_:)))
-        let fontCorrectionRow = makePreferenceRow(title: L10n.text("번역 글자 크기 보정"), description: L10n.text("선택한 OCR 엔진의 번역 글자 크기를 조절합니다. 100%는 보정 없음입니다."), control: makeNumberControl(field: fontCorrectionField, stepper: fontCorrectionStepper, unit: "%"))
-        let ocrExecutionSection = makeSection(title: L10n.text("OCR 실행 방식"), rows: [
-            makePreferenceRow(title: L10n.text("OCR 엔진"), description: L10n.text("인식에 사용할 OCR 엔진을 선택합니다."), control: ocrProviderPopup),
-            info,
-            fontCorrectionRow,
-            makePreferenceRow(title: L10n.text("OCR 최소 간격"), description: L10n.text("선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다."), control: makeNumberControl(field: ocrIntervalField, stepper: ocrIntervalStepper, unit: "ms")),
-            makePreferenceRow(title: L10n.text("변경 영역만 갱신"), description: L10n.text("Vision과 Yomi의 자동 OCR에 공통 적용합니다. 변경 범위가 크거나 불확실하면 전체를 인식합니다."), control: partialOCRSwitch),
-            makePreferenceRow(title: L10n.text("스크롤 시 기존 결과 재사용"), description: L10n.text("본문의 세로 이동을 확인하면 새로 드러나거나 변경된 영역만 인식합니다."), control: scrollOCRSwitch),
-            partialRow,
-            automaticRow,
-            manualRow,
-        ])
-        let refinementConditionSection = makeSection(title: L10n.text("Refinement 실행 조건"), rows: [
-            makePreferenceRow(title: L10n.text("항상 실행"), description: L10n.text("일본어 줄의 신뢰도와 관계없이 보정 OCR을 실행합니다."), control: refinementAlwaysRunSwitch),
-            makePreferenceRow(title: L10n.text("일본어 줄 신뢰도 <"), description: L10n.text("일본어 줄이 이 값보다 낮은 경우 보정 OCR을 실행합니다."), control: refinementConfidenceField),
-            makePreferenceRow(title: L10n.text("대기 시간"), description: L10n.text("화면 움직임이 멈춘 뒤 보정 OCR을 시작하기 전 대기 시간입니다."), control: makeNumberControl(field: refinementDelayField, stepper: refinementDelayStepper, unit: "ms")),
-        ])
-        let languageRow = makePreferenceRow(title: L10n.text("인식 언어"), description: L10n.text("Vision OCR에 전달할 지원 언어 순서를 선택합니다."), control: recognitionLanguagesPopup)
-        let languageSection = makeSection(title: L10n.text("OCR 언어 및 필터"), rows: [
-            languageRow,
-            makePreferenceRow(title: L10n.text("저신뢰도 라인 필터"), description: L10n.text("일본어가 포함되지 않은 OCR 라인을 버릴 최소 confidence입니다. 0.00–1.00 범위이며 일본어 라인은 보호됩니다."), control: makeDecimalControl(field: ocrFilterConfidenceField, stepper: ocrFilterConfidenceStepper)),
-        ])
-        visionOnlyRows = [languageRow]
-        strategyRows = [automaticRow, manualRow]
-        let body = NSStackView(views: [refinementConditionSection, makeSection(title: L10n.text("고급 OCR"), rows: makeAdvancedOCRRows())])
-        body.orientation = .vertical
-        body.alignment = .leading
-        body.isHidden = true
-        advancedOCRBody = body
-        let disclosure = NSButton(title: L10n.text("고급 OCR"), target: self, action: #selector(toggleAdvancedOCR(_:)))
-        disclosure.setButtonType(.onOff)
-        disclosure.bezelStyle = .disclosure
-        let advancedOCRSection = NSStackView(views: [disclosure, body])
-        advancedOCRSection.orientation = .vertical
-        advancedOCRSection.alignment = .leading
-        visionOnlySections = [advancedOCRSection]
-
-        extractionPopup.removeAllItems()
-        extractionPopup.addItems(withTitles: ["AX", "OCR"])
-        extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
-        extractionPopup.target = self
-        extractionPopup.action = #selector(changeExtractionMode)
-        let extractionSection = makeSection(title: L10n.text("추출 방식"), rows: [
-            makePreferenceRow(title: L10n.text("AX/OCR 모드"), description: L10n.text("AX는 Notion 단일 앱에서 지원합니다. 다른 앱 또는 모든 앱 대상에서는 OCR을 사용합니다."), control: extractionPopup)
-        ])
-        var generalSections: [NSView] = [startupSection, languageAndTranslationSection]
-#if LST_EXCLUDE_DEBUG_FEATURES
-        generalSections.append(updateSettingsSection)
-#endif
-        generalSections.append(settingsManagementSection)
-
         var definitions: [(String, String, String, [NSView])] = [
-            ("general", L10n.text("일반"), "gearshape", generalSections),
-            ("shortcuts", L10n.text("단축키"), "keyboard", shortcutSections),
-            ("display", L10n.text("화면 표시"), "rectangle.on.rectangle", [displayModeSection, mirrorDisplaySection, overlayDisplaySection, selectionDisplaySection]),
-            ("captureOCR", L10n.text("캡처"), "viewfinder", [extractionSection, captureSection]),
-            ("ocr", "OCR", "text.viewfinder", [ocrExecutionSection, languageSection, advancedOCRSection]),
-            ("ax", "AX", "accessibility", [updateSection]),
+            ("general", L10n.text("일반"), "gearshape", generalSections()),
+            ("recognition", L10n.text("번역 및 인식"), "text.viewfinder", recognitionSections()),
+            ("display", L10n.text("화면 표시"), "rectangle.on.rectangle", displaySections()),
+            ("region", L10n.text("영역 및 조작"), "selection.pin.in.out", regionSections()),
+            ("performance", L10n.text("갱신 및 성능"), "speedometer", performance.sections(in: self)),
+            ("shortcuts", L10n.text("단축키"), "keyboard", shortcutSections()),
         ]
 #if !LST_EXCLUDE_DEBUG_FEATURES
         definitions.append((
@@ -808,6 +535,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func showSettingsCategory(at index: Int) {
         guard settingsPages.indices.contains(index), let scrollView = settingsScrollView else { return }
+        window?.makeFirstResponder(nil)
         activeDocumentWidthConstraint?.isActive = false
         scrollView.documentView = settingsPages[index].documentView
         let widthConstraint = settingsPages[index].documentView.widthAnchor.constraint(
@@ -822,48 +550,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    @objc private func partialAXChanged(_ sender: Any?) {
-        if sender as AnyObject === partialAXIntervalStepper { partialAXIntervalField.integerValue = partialAXIntervalStepper.integerValue }
-        UserDefaults.standard.set(partialAXSwitch.state == .on, forKey: AXPartialPreference.key)
-        UserDefaults.standard.set(min(2000, max(0, partialAXIntervalField.integerValue)), forKey: AXPartialPreference.intervalKey)
-        partialAXIntervalField.integerValue = AXPartialPreference.interval()
-        partialAXIntervalStepper.integerValue = AXPartialPreference.interval()
-        partialAXIntervalField.isEnabled = AXPartialPreference.enabled()
-        partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
-        scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
-        updatePresetSelection()
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
-    @objc private func scrollAXChanged(_ sender: NSSwitch) {
-        UserDefaults.standard.set(sender.state == .on, forKey: AXScrollPreference.key)
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
-    @objc private func partialOCRChanged(_ sender: NSSwitch) {
-        UserDefaults.standard.set(sender.state == .on, forKey: OCRPartialPreference.key)
-        updateOCRProviderControls()
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
-    @objc private func scrollOCRChanged(_ sender: NSSwitch) {
-        UserDefaults.standard.set(sender.state == .on, forKey: OCRScrollPreference.key)
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
-    @objc private func partialIntervalChanged(_ sender: Any?) {
-        if sender as AnyObject === partialIntervalStepper { partialIntervalField.integerValue = partialIntervalStepper.integerValue }
-        UserDefaults.standard.set(min(2000, max(0, partialIntervalField.integerValue)), forKey: OCRProviderSettings.partialIntervalKey(for: OCRProvider.load()))
-        updateOCRProviderControls()
-        updatePresetSelection()
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
     private func configureControls() {
-        scrollOCRSwitch.target = self
-        scrollOCRSwitch.action = #selector(scrollOCRChanged(_:))
-        partialOCRSwitch.target = self
-        partialOCRSwitch.action = #selector(partialOCRChanged(_:))
         selectionHotKeyButton.bezelStyle = .rounded
         selectionHotKeyButton.target = self
         selectionHotKeyButton.action = #selector(recordSelectionHotKey)
@@ -979,28 +666,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         configureNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper,
                                range: 0...100, increment: 5, action: #selector(regionBorderOpacityChanged(_:)))
 
-        configureNumberControl(
-            field: captureFPSField, stepper: captureFPSStepper,
-            range: CapturePolicy.targetFPSRange, increment: 1,
-            action: #selector(capturePolicyChanged)
-        )
-        configureNumberControl(field: partialIntervalField, stepper: partialIntervalStepper,
-            range: 0...2000, increment: 50, action: #selector(partialIntervalChanged(_:)))
-        configureNumberControl(
-            field: ocrIntervalField, stepper: ocrIntervalStepper,
-            range: CapturePolicy.refreshIntervalMillisecondsRange, increment: 50,
-            action: #selector(capturePolicyChanged)
-        )
-        configureNumberControl(
-            field: axIntervalField, stepper: axIntervalStepper,
-            range: CapturePolicy.refreshIntervalMillisecondsRange, increment: 50,
-            action: #selector(capturePolicyChanged)
-        )
-        configureNumberControl(
-            field: axSettleField, stepper: axSettleStepper,
-            range: CapturePolicy.axSettleMillisecondsRange, increment: 25,
-            action: #selector(capturePolicyChanged)
-        )
         configureDecimalControl(
             field: ocrFilterConfidenceField, stepper: ocrFilterConfidenceStepper,
             range: OCRRecognitionPolicy.minimumConfidenceRange, increment: 0.05,
@@ -1031,15 +696,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         recognitionLanguagesPopup.addItems(withTitles: OCRRecognitionLanguageChoice.allCases.map(\.title))
         recognitionLanguagesPopup.target = self
         recognitionLanguagesPopup.action = #selector(recognitionLanguagesChanged)
-        configureNumberControl(
-            field: refinementDelayField, stepper: refinementDelayStepper,
-            range: RefinementOCRPolicy.delayMillisecondsRange, increment: 50,
-            action: #selector(refinementOCRPolicyChanged(_:))
-        )
-        refinementDelayField.toolTip = L10n.text("화면 움직임이 멈춘 뒤 refinement OCR을 시작할 때까지의 시간")
     }
 
-    private func makeImageSaveDirectoryControl() -> NSView {
+    func makeImageSaveDirectoryControl() -> NSView {
         let stack = NSStackView(views: [imageSaveDirectoryField, imageSaveDirectoryButton])
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -1050,7 +709,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
-    private func makeAdvancedOCRRows() -> [NSView] {
+    func makeAdvancedOCRRows() -> [NSView] {
         [OCRMode.realtime, .refinement].map { mode in
             makePreferenceRow(title: "\(mode.rawValue) OCR",
                 description: mode == .realtime
@@ -1061,7 +720,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    private func makeToolbarShortcutRows(for actions: [ToolbarShortcutAction]) -> [NSView] {
+    func makeToolbarShortcutRows(for actions: [ToolbarShortcutAction]) -> [NSView] {
         let configurableActions = ToolbarShortcutAction.configurableActions
         return actions.map { action in
             let button = NSButton()
@@ -1084,7 +743,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    private func makeSelectionShortcutRows() -> [NSView] {
+    func makeSelectionShortcutRows() -> [NSView] {
         let actions = SelectionShortcutAction.availableActions
         return actions.map { action in
             let button = NSButton()
@@ -1142,106 +801,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return row
     }
 
-    @objc private func refinementOCRPolicyChanged(_ sender: Any?) {
-        if sender as AnyObject === refinementDelayStepper {
-            refinementDelayField.integerValue = refinementDelayStepper.integerValue
-        }
-        let automaticIndex = automaticStrategyPopup.indexOfSelectedItem
-        let manualIndex = manualStrategyPopup.indexOfSelectedItem
-        let policy = RefinementOCRPolicy(
-            automaticStrategy: OCRExecutionStrategy.allCases.indices.contains(automaticIndex)
-                ? OCRExecutionStrategy.allCases[automaticIndex]
-                : RefinementOCRPolicy.defaultAutomaticStrategy,
-            manualStrategy: OCRExecutionStrategy.allCases.indices.contains(manualIndex)
-                ? OCRExecutionStrategy.allCases[manualIndex]
-                : RefinementOCRPolicy.defaultManualStrategy,
-            alwaysRun: refinementAlwaysRunSwitch.state == .on,
-            confidenceThreshold: Float(refinementConfidenceField.stringValue) ?? RefinementOCRPolicy.defaultConfidenceThreshold,
-            delayMilliseconds: refinementDelayField.integerValue)
-        refinementConfidenceField.stringValue = String(format: "%.2f", policy.confidenceThreshold)
-        refinementDelayField.integerValue = policy.delayMilliseconds
-        refinementDelayStepper.integerValue = policy.delayMilliseconds
-        policy.save()
-        onRefinementOCRPolicyChange?(policy)
-    }
-
-    @objc private func toggleAdvancedOCR(_ sender: NSButton) {
-        advancedOCRBody?.isHidden = sender.state != .on
-    }
-
-    @objc private func fontCorrectionChanged(_ sender: Any?) {
-        if sender as AnyObject === fontCorrectionStepper { fontCorrectionField.integerValue = fontCorrectionStepper.integerValue }
-        UserDefaults.standard.set(min(150, max(50, fontCorrectionField.integerValue)), forKey: OCRFontCorrection.key(OCRProvider.load()))
-        updateOCRProviderControls()
-        onFontCorrectionChange?()
-    }
-
-    private func updateOCRProviderControls() {
-        fontCorrectionField.integerValue = OCRFontCorrection.percent(OCRProvider.load())
-        fontCorrectionStepper.integerValue = fontCorrectionField.integerValue
-        let choice = OCRProviderChoice.load()
-        let vision = choice.provider == .vision
-        let hasStrategies = choice == .vision
-        strategyRows.forEach { $0.isHidden = !hasStrategies }
-        partialIntervalRow?.isHidden = false
-        partialIntervalField.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
-        partialIntervalStepper.integerValue = OCRProviderSettings.partialInterval(provider: OCRProvider.load())
-        scrollOCRSwitch.isEnabled = OCRPartialPreference.enabled()
-        partialIntervalField.isEnabled = OCRPartialPreference.enabled()
-        partialIntervalStepper.isEnabled = OCRPartialPreference.enabled()
-        ocrIntervalTitleLabel?.stringValue = L10n.text("전체 OCR 최소 간격")
-        ocrIntervalDescriptionLabel?.stringValue = L10n.text("전체 OCR의 최소 시작 간격입니다. 정기 실행 주기가 아닙니다. 부분 갱신을 끄면 모든 자동 OCR에 적용합니다. 범위는 100–2000ms입니다.")
-        visionOnlySections.forEach { $0.isHidden = !hasStrategies }
-        visionOnlyRows.forEach { $0.isHidden = !vision }
-        for item in conditionalSeparators {
-            item.separator.isHidden = item.row.isHidden || !item.preceding.contains { !$0.isHidden }
-        }
-        switch choice {
-        case .hybrid: engineInfo?.stringValue = L10n.text("점진 표시에서는 Yomi로 빈 곳을 먼저 채우고, 한 번에 표시할 때는 Vision 확인 후 결과를 모아 보여줍니다. 수동 갱신과 아래 설정은 Vision용입니다. Yomi 설정은 Yomi를 선택해 조절하세요.")
-        case .vision: engineInfo?.stringValue = L10n.text("전체·부분 최소 간격과 인식 필터는 Vision 전용 설정입니다.")
-        case .yomi: engineInfo?.stringValue = L10n.text("전체·부분 최소 간격과 인식 필터는 Yomi 전용 설정입니다.")
-        }
-        recognitionLanguagesPopup.isEnabled = vision
-        [automaticStrategyPopup, manualStrategyPopup, refinementAlwaysRunSwitch, refinementConfidenceField, refinementDelayField, refinementDelayStepper].forEach { $0.isEnabled = hasStrategies }
-        for mode in [OCRMode.realtime, .refinement] {
-            ocrHeightFields[mode]?.isEnabled = vision
-            ocrScaleFields[mode]?.isEnabled = vision
-            ocrCorrectionSwitches[mode]?.isEnabled = vision
-            ocrAutoLanguageSwitches[mode]?.isEnabled = vision
-        }
-    }
-
-    @objc private func ocrProviderChanged(_ sender: Any?) {
-        let index = ocrProviderPopup.indexOfSelectedItem
-        guard OCRProviderChoice.allCases.indices.contains(index) else { return }
-        let choice = OCRProviderChoice.allCases[index]
-        window?.makeFirstResponder(nil)
-        choice.save()
-        let provider = choice.provider
-        updateCapturePolicyControls(CapturePolicy.load())
-        ocrFilterConfidenceField.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
-        ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
-        updateOCRProviderControls()
-        onOCRProviderChange?(provider)
-    }
-
-    @objc private func ocrDebugSettingChanged(_ sender: Any?) {
-        for mode in [OCRMode.realtime, .refinement] {
-            let previousSettings = OCRSettings.load(mode: mode)
-            let height = Float(ocrHeightFields[mode]!.stringValue) ?? previousSettings.minimumTextHeight
-            let scale = Float(ocrScaleFields[mode]!.stringValue) ?? previousSettings.imageScale
-            let finalSettings = OCRSettings(
-                minimumTextHeight: height,
-                usesLanguageCorrection: ocrCorrectionSwitches[mode]!.state == .on,
-                automaticallyDetectsLanguage: ocrAutoLanguageSwitches[mode]!.state == .on, imageScale: scale)
-            finalSettings.save(mode: mode)
-            ocrHeightFields[mode]?.stringValue = String(format: "%.3f", finalSettings.minimumTextHeight)
-            ocrScaleFields[mode]?.stringValue = String(format: "%.1f", finalSettings.imageScale)
-            onOCRSettingsChange?(mode, finalSettings)
-        }
-    }
-
-    private func makeSection(title: String, rows: [NSView]) -> NSView {
+    func makeSection(title: String, rows: [NSView]) -> NSView {
         let sectionTitle = NSTextField(labelWithString: title)
         sectionTitle.font = .systemFont(ofSize: 15, weight: .semibold)
 
@@ -1283,19 +843,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return section
     }
 
-    private func makePreferenceRow(
+    func makePreferenceRow(
         title: String, description: String, control: NSView,
-        verticalInset: CGFloat = SettingsLayoutMetrics.rowVerticalInset
+        verticalInset: CGFloat = SettingsLayoutMetrics.rowVerticalInset,
+        detail: NSTextField? = nil
     ) -> NSView {
         let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        let descriptionLabel = NSTextField(wrappingLabelWithString: description)
+        let descriptionLabel = detail ?? NSTextField(wrappingLabelWithString: description)
         descriptionLabel.font = .systemFont(ofSize: 12)
         descriptionLabel.textColor = .secondaryLabelColor
-        if title == L10n.text("OCR 최소 간격") {
-            ocrIntervalTitleLabel = titleLabel
-            ocrIntervalDescriptionLabel = descriptionLabel
-        }
 
         let labels = NSStackView(views: [titleLabel, descriptionLabel])
         labels.orientation = .vertical
@@ -1317,6 +874,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             right: 0
         )
         row.translatesAutoresizingMaskIntoConstraints = false
+        // Wrapped multi-line descriptions must keep the same padding as numeric controls.
+        row.heightAnchor.constraint(greaterThanOrEqualTo: labels.heightAnchor, constant: 2 * verticalInset).isActive = true
         preferenceRowLayoutRecords.append(
             (title: title, row: row, controlColumn: controlColumn, control: control)
         )
@@ -1340,7 +899,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return column
     }
 
-    private func makeHotKeyControl(_ hotKey: NSButton, remove: NSButton) -> NSView {
+    func makeHotKeyControl(_ hotKey: NSButton, remove: NSButton) -> NSView {
         hotKey.widthAnchor.constraint(equalToConstant: 100).isActive = true
         let stack = NSStackView(views: [hotKey, remove])
         stack.orientation = .horizontal
@@ -1387,7 +946,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return separator
     }
 
-    private func configureNumberControl(
+    func configureNumberControl(
         field: NSTextField, stepper: NSStepper, range: ClosedRange<Int>,
         increment: Double, action: Selector
     ) {
@@ -1410,7 +969,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         stepper.action = action
     }
 
-    private func makeNumberControl(field: NSTextField, stepper: NSStepper, unit: String) -> NSView {
+    func makeNumberControl(field: NSTextField, stepper: NSStepper, unit: String) -> NSView {
         let unitLabel = NSTextField(labelWithString: unit)
         unitLabel.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [field, stepper, unitLabel])
@@ -1420,7 +979,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
-    private func configureDecimalControl(
+    func configureDecimalControl(
         field: NSTextField, stepper: NSStepper, range: ClosedRange<Float>,
         increment: Double, action: Selector
     ) {
@@ -1444,7 +1003,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         stepper.action = action
     }
 
-    private func makeDecimalControl(field: NSTextField, stepper: NSStepper) -> NSView {
+    func makeDecimalControl(field: NSTextField, stepper: NSStepper) -> NSView {
         let stack = NSStackView(views: [field, stepper])
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -1452,83 +1011,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
-    private func updatePresetSelection() {
-        let preset = RefreshTiming.load().preset
-        refreshPresetPopup.selectItem(withTitle: preset.title)
-        refreshPresetPopup.item(withTitle: RefreshPreset.custom.title)?.isEnabled =
-            preset == .custom || RefreshTiming.savedCustom() != nil
-    }
-
-    @objc private func refreshPresetChanged(_ sender: NSPopUpButton) {
-        let index = sender.indexOfSelectedItem
-        guard RefreshPreset.allCases.indices.contains(index) else { return }
-        RefreshPreset.allCases[index].apply()
-        refresh()
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
-    @objc private func sensitivityChanged(_ sender: NSPopUpButton) {
-        let index = sender.indexOfSelectedItem
-        guard ChangeSensitivity.allCases.indices.contains(index) else { return }
-        UserDefaults.standard.set(ChangeSensitivity.allCases[index].rawValue, forKey: ChangeSensitivity.key)
-        onCapturePolicyChange?(CapturePolicy.load())
-    }
-
-    @objc private func capturePolicyChanged(_ sender: Any?) {
-        if sender as AnyObject === captureFPSStepper {
-            captureFPSField.integerValue = captureFPSStepper.integerValue
-        } else if sender as AnyObject === ocrIntervalStepper {
-            ocrIntervalField.integerValue = ocrIntervalStepper.integerValue
-        } else if sender as AnyObject === axIntervalStepper {
-            axIntervalField.integerValue = axIntervalStepper.integerValue
-        } else if sender as AnyObject === axSettleStepper {
-            axSettleField.integerValue = axSettleStepper.integerValue
-        }
-        let policy = CapturePolicy(
-            targetFPS: captureFPSField.integerValue,
-            sensitivity: ChangeSensitivity.load(),
-            realtimeOCRIntervalMilliseconds: ocrIntervalField.integerValue,
-            axRefreshIntervalMilliseconds: axIntervalField.integerValue,
-            axPartialIntervalMilliseconds: AXPartialPreference.interval(),
-            axSettleMilliseconds: axSettleField.integerValue
-        )
-        policy.save(includesOCRInterval: sender as AnyObject === ocrIntervalField || sender as AnyObject === ocrIntervalStepper)
-        updateCapturePolicyControls(policy)
-        onCapturePolicyChange?(policy)
-    }
-
-    private func updateCapturePolicyControls(_ policy: CapturePolicy) {
-        updatePresetSelection()
-        sensitivityPopup.selectItem(withTitle: policy.sensitivity.title)
-        captureFPSField.integerValue = policy.targetFPS
-        captureFPSStepper.integerValue = policy.targetFPS
-        ocrIntervalField.integerValue = policy.realtimeOCRIntervalMilliseconds
-        ocrIntervalStepper.integerValue = policy.realtimeOCRIntervalMilliseconds
-        axIntervalField.integerValue = policy.axRefreshIntervalMilliseconds
-        axIntervalStepper.integerValue = policy.axRefreshIntervalMilliseconds
-        axSettleField.integerValue = policy.axSettleMilliseconds
-        axSettleStepper.integerValue = policy.axSettleMilliseconds
-    }
-
-    @objc private func ocrFilterConfidenceChanged(_ sender: Any?) {
-        if sender as AnyObject === ocrFilterConfidenceStepper {
-            ocrFilterConfidenceField.doubleValue = ocrFilterConfidenceStepper.doubleValue
-        }
-        let confidence = OCRRecognitionPolicy.clamp(Float(ocrFilterConfidenceField.doubleValue))
-        ocrFilterConfidenceField.stringValue = String(format: "%.2f", confidence)
-        ocrFilterConfidenceStepper.doubleValue = Double(confidence)
-        OCRRecognitionPolicy.save(confidence)
-        onOCRProviderChange?(OCRProvider.load())
-    }
-
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        if field === partialAXIntervalField { partialAXChanged(field); return }
+        if field === previewFont || field === previewConfidence { previewChanged(field); return }
         if field === fontCorrectionField { fontCorrectionChanged(field); return }
-        if field === partialIntervalField { partialIntervalChanged(field); return }
-        if field === captureFPSField || field === ocrIntervalField || field === axIntervalField || field === axSettleField {
-            capturePolicyChanged(field)
-        }
         if field === ocrFilterConfidenceField {
             ocrFilterConfidenceChanged(field)
         }
@@ -1550,7 +1036,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if field === regionBorderOpacityField {
             regionBorderOpacityChanged(field)
         }
-        if field === refinementDelayField || field === refinementConfidenceField {
+        if field === refinementConfidenceField {
             refinementOCRPolicyChanged(field)
         }
         if field === imageSaveFilenameField {
@@ -1681,15 +1167,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         regionBorderOpacityField.integerValue = Int((opacity * 100).rounded())
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
         onRegionBorderOpacityChange?(opacity)
-    }
-    @objc private func recognitionLanguagesChanged() {
-        guard OCRRecognitionLanguageChoice.allCases.indices.contains(
-            recognitionLanguagesPopup.indexOfSelectedItem
-        ) else { return }
-        let choice = OCRRecognitionLanguageChoice.allCases[
-            recognitionLanguagesPopup.indexOfSelectedItem
-        ]
-        choice.save()
     }
 
     @objc private func mirrorFollowSizeChanged() {
@@ -1917,5 +1394,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
         stopRecordingHotKey()
+    }
+}
+
+
+extension NSButton {
+    /// AppKit's disclosure bezel draws only a triangle. Keep the title and arrow in one hit target.
+    static func settingsDisclosure(_ title: String, target: AnyObject, action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: target, action: action)
+        button.isBordered = false
+        button.setButtonType(.toggle)
+        button.font = .systemFont(ofSize: 13, weight: .medium)
+        button.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        button.alternateImage = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.alternateTitle = title
+        button.setAccessibilityLabel(title)
+        return button
     }
 }

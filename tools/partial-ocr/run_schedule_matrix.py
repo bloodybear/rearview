@@ -29,6 +29,7 @@ fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
 bundle='io.github.bloodybear.rearview.dev'
 preference_keys=['ocr.vision.partialMinimumIntervalMilliseconds','ocr.yomi.partialMinimumIntervalMilliseconds','ocr.partialUpdates.enabled','ocr.provider','ocr.automatic.strategy','captureTargetFPS','mirrorFollowsSelectionSize','translationDisplayMode','mirror.dockingState','mirror.lastUndockedFrame','realtimeOCRIntervalMilliseconds','ocr.yomi.minimumIntervalMilliseconds','refreshMode']
 preference_keys += [f"ocr.{mode}.{key}" for mode in ["realtime","refinement"] for key in ["engine","level","minimumTextHeight","revision","languageCorrection","autoLanguage","imageScale"]]
+preference_keys += [f"ocr.{mode}.partialUpdates.enabled" for mode in ["vision","yomi","hybrid"]]
 def preferences():
     result=subprocess.run(['defaults','export',bundle,'-'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     values=plistlib.loads(result.stdout) if result.returncode==0 else {}

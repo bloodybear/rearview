@@ -3,16 +3,22 @@ import Darwin
 
 /// Snapshot taken when work is scheduled; never consult preferences midway through a request.
 struct OCRRequestContext: Sendable, Equatable {
+    let choice: OCRProviderChoice
     var provider: OCRProvider
     var minimumConfidence: Float
     var recognitionLanguageChoice: OCRRecognitionLanguageChoice
     var captureScale: Double
-    init(provider: OCRProvider = .load(), captureScale: Double = 1) {
-        self.provider = provider; self.captureScale = captureScale
-        self.recognitionLanguageChoice = .load()
-        self.minimumConfidence = OCRRecognitionPolicy.load(provider: provider)
+    init(provider: OCRProvider? = nil, captureScale: Double = 1) {
+        self.init(profile: provider.map(OCRProfile.standalone) ?? .active(), captureScale: captureScale)
     }
-    var cacheIdentity: String { "\(provider.rawValue):\(provider == .yomi ? YomiOCR.modelVersion : "vision"):confidence=\(minimumConfidence):scale=\(captureScale):languages=\(recognitionLanguageChoice.rawValue)" }
+    init(profile: OCRProfile, captureScale: Double = 1, defaults: UserDefaults = .standard) {
+        choice = profile.choice
+        provider = profile.provider
+        self.captureScale = captureScale
+        recognitionLanguageChoice = profile.language(in: defaults)
+        minimumConfidence = profile.confidence(in: defaults)
+    }
+    var cacheIdentity: String { "\(choice.rawValue):\(provider.rawValue):\(provider == .yomi ? YomiOCR.modelVersion : "vision"):confidence=\(minimumConfidence):scale=\(captureScale):languages=\(recognitionLanguageChoice.rawValue)" }
 }
 
 struct YomiOCRResult: Codable, Sendable {
