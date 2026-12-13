@@ -150,7 +150,18 @@ def main():
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--burst-period-ms", type=int, help="Override the default 150 ms and verify fixture revisions")
     parser.add_argument("--audit-final", action="store_true", help="Check final OCR geometry against a fresh full pass after timing.")
+    parser.add_argument("--fps", type=int, default=12)
+    parser.add_argument("--full-ms", type=int, help="Override the selected engine's full interval")
+    parser.add_argument("--partial-ms", type=int, default=50)
+    parser.add_argument("--hybrid-yomi-ms", type=int, default=250)
+    parser.add_argument("--sensitivity", choices=["low", "normal", "high"], default="normal")
+    parser.add_argument("--no-scroll", action="store_true")
+    parser.add_argument("--no-partial", action="store_true")
     args = parser.parse_args()
+    if not 1 <= args.fps <= 30 or not 0 <= args.partial_ms <= 2000:
+        parser.error("invalid fps (1–30) or partial interval (0–2000 ms)")
+    if any(value is not None and not 100 <= value <= 2000 for value in (args.full_ms, args.hybrid_yomi_ms)):
+        parser.error("full interval must be 100–2000 ms")
     if args.burst_period_ms is not None and not 50 <= args.burst_period_ms <= 500:
         parser.error("burst period must be 50–500 ms")
     selected = [(name, *VARIANTS[name]) for name in args.variants]
@@ -178,11 +189,13 @@ def main():
                         cell = root / f"{name}-{scenario}-{turn}"
                         cell.mkdir()
                         command = [str(app), "--verify-comparison-live", str(proc.pid), str(control), str(cell),
-                                   "--document", "--overlay", "--capture-fps", "12", "--only-enabled",
-                                   "--interval", str(interval), "--partial-interval", "50", "--repeats", str(args.repeats),
+                                   "--document", "--overlay", "--capture-fps", str(args.fps), "--only-disabled" if args.no_partial else "--only-enabled",
+                                   "--interval", str(args.full_ms or interval), "--partial-interval", str(args.partial_ms),
+                                   "--yomi-interval", str(args.hybrid_yomi_ms), "--repeats", str(args.repeats),
                                    "--burst", "--scenario", scenario, "--fresh-text", *args_for_mode,
                                    "-translation.protectNonSourceText", "NO", "-translation.includeEnglish", "NO",
-                                   "-ocr.recognitionLanguages", "unset", "-ocr.scrollUpdates.enabled", "YES"]
+                                   "-ocr.recognitionLanguages", "unset", "-ocr.scrollUpdates.enabled", "NO" if args.no_scroll else "YES",
+                                   "-captureChangeSensitivity", args.sensitivity]
                         if args.audit_final:
                             command.append("--audit-final")
                         if args.burst_period_ms is not None:
@@ -194,7 +207,12 @@ def main():
                             try:
                                 applied = {e["serial"]: e["appliedAt"] for e in map(json.loads,
                                     (root / "control.json.events.jsonl").read_text().splitlines())}
-                                actual = json.loads((cell / "live.json").read_text())["progressive"]
+                                data = json.loads((cell / "live.json").read_text())
+                                actual = data["progressive"]
+                                if data["runs"][0]["enabled"] == args.no_partial:
+                                    raise ValueError("unexpected partial setting")
+                                if "scrollEnabled" in data and data["scrollEnabled"] != (not args.no_partial and not args.no_scroll):
+                                    raise ValueError("unexpected scroll setting")
                                 if actual != ("--progressive" in args_for_mode):
                                     raise ValueError("build forced a different update style")
                                 row.update(summarize(cell / "live.json", applied, args.burst_period_ms))

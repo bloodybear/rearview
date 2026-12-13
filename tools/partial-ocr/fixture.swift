@@ -2,7 +2,25 @@ import AppKit
 
 final class DocumentView: NSView {
     override var isOpaque: Bool { true }
-    override func draw(_ dirtyRect: NSRect) { NSColor.white.setFill(); dirtyRect.fill() }
+    var disturbance: String?
+    var step = 0
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        dirtyRect.fill()
+        if disturbance == "marker" {
+            NSColor.black.setFill()
+            NSRect(x: 10 + step * 28, y: 695, width: 4, height: 4).fill()
+        } else if disturbance == "noise" {
+            // Compression-like changes in flat areas, without changing the text.
+            for row in 0..<28 {
+                for column in 0..<45 {
+                    let value = 1 - CGFloat((row * 3 + column * 7 + step * 5) % 15)/255
+                    NSColor(srgbRed: value, green: value, blue: value, alpha: 1).setFill()
+                    NSRect(x: column * 32, y: row * 32, width: 32, height: 32).fill()
+                }
+            }
+        }
+    }
 }
 
 final class Fixture: NSObject, NSApplicationDelegate {
@@ -12,6 +30,8 @@ final class Fixture: NSObject, NSApplicationDelegate {
     var tick = 0
     var activity: NSObjectProtocol?
     var serial = -1
+    var firstSerial: Int?
+    let disturbance = CommandLine.arguments.first { $0.hasPrefix("--disturbance=") }?.split(separator: "=").last.map(String.init)
     let document = CommandLine.arguments.contains("--document")
     var revision: Int?
     var compact: Bool { CommandLine.arguments.contains("--compact-document") }
@@ -67,8 +87,15 @@ final class Fixture: NSObject, NSApplicationDelegate {
                    let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let serial = state["serial"] as? Int, serial != self.serial {
                     self.serial = serial
+                    if self.firstSerial == nil { self.firstSerial = serial }
+                    // OCRComparisonLiveRunner with --repeats 2 emits a base, two
+                    // warmups and two isolated edits before its 40 burst samples.
+                    let step = serial - (self.firstSerial ?? serial) - 4
+                    let activity = step > 0 ? self.disturbance : nil
+                    view.disturbance = activity
+                    view.step = step
                     self.revision = state["revision"] as? Int
-                    let ids = state["rows"] as? [Int] ?? []
+                    let ids = activity == nil ? state["rows"] as? [Int] ?? [] : []
                     let empty = state["empty"] as? [Int] ?? []
                     let kind = state["kind"] as? String ?? "base"
                     let font = state["font"] as? Double ?? (self.document ? (stress ? 14 : 16) : 18)
@@ -86,7 +113,7 @@ final class Fixture: NSObject, NSApplicationDelegate {
                     self.window.contentView?.display()
                     self.window.displayIfNeeded()
                     if self.document,
-                       let data = try? JSONSerialization.data(withJSONObject: ["serial":serial,"appliedAt":Double(DispatchTime.now().uptimeNanoseconds)/1e9,"rows":ids,"kind":kind]) {
+                       let data = try? JSONSerialization.data(withJSONObject: ["serial":serial,"appliedAt":Double(DispatchTime.now().uptimeNanoseconds)/1e9,"rows":ids,"kind":activity ?? kind]) {
                         let url = URL(fileURLWithPath:path + ".events.jsonl")
                         if !FileManager.default.fileExists(atPath:url.path) { FileManager.default.createFile(atPath:url.path,contents:nil) }
                         if let handle = try? FileHandle(forWritingTo:url) { handle.seekToEndOfFile(); handle.write(data); handle.write(Data([10])); try? handle.close() }

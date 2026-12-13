@@ -1,9 +1,12 @@
-// Compile with -O, ChangeDetector.swift and FramePixels.swift. The optional
+// Compile with -O, ChangeDetector.swift, ChangeSampling.swift and FramePixels.swift. The optional
 // input is a local RefreshTraces folder. No pixels or document text are logged.
 import AppKit
 import ImageIO
 
-@main enum MeasureDetector {
+#if !ADMISSION_SWEEP
+@main
+#endif
+enum MeasureDetector {
     static let space = CGColorSpace(name: CGColorSpace.sRGB)!
     static let format = CGBitmapInfo.byteOrder32Little.union(.init(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
     struct Sample {
@@ -45,19 +48,29 @@ import ImageIO
                        shouldInterpolate: false, intent: .defaultIntent)!
     }
     static func page(_ size: CGSize, _ text: String, _ x: Int, _ y: Int, _ scale: Double,
-                     bar: Bool = false, point: Bool = false) -> CGImage {
+                     bar: Bool = false, point: Bool = false, fontSize: Double = 16,
+                     twoLocations: Bool = false, marker: Bool = false, dark: Bool = false) -> CGImage {
         let c = CGContext(data: nil, width: Int(size.width), height: Int(size.height),
                           bitsPerComponent: 8, bytesPerRow: Int(size.width)*4,
                           space: space, bitmapInfo: format.rawValue)!
-        c.setFillColor(gray: 1, alpha: 1)
+        c.setFillColor(gray: dark ? 0.12 : 1, alpha: 1)
         c.fill(CGRect(origin: .zero, size: size))
+        if marker {
+            c.setFillColor(gray: dark ? 0.95 : 0.05, alpha: 1)
+            c.fill(CGRect(x: Double(x), y: Double(y), width: 4*scale, height: 4*scale))
+            return packed(c.makeImage()!)
+        }
         c.setFillColor(gray: 0.17, alpha: 1)
         if bar { c.fill(CGRect(x: Double(x), y: Double(y), width: scale, height: 23*scale)) }
         if point { c.fill(CGRect(x: x, y: y, width: 1, height: 1)) }
         c.textPosition = CGPoint(x: x, y: y)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text,
-            attributes: [.font: NSFont.systemFont(ofSize: 16*scale), .foregroundColor: NSColor.black]))
+            attributes: [.font: NSFont.systemFont(ofSize: fontSize*scale), .foregroundColor: dark ? NSColor.white : NSColor.black]))
         CTLineDraw(line, c)
+        if twoLocations {
+            c.textPosition = CGPoint(x: size.width-Double(x)-25*scale, y: size.height-Double(y)-20*scale)
+            CTLineDraw(line, c)
+        }
         return packed(c.makeImage()!)
     }
     static let modes = [1,2,4,0]
@@ -104,7 +117,7 @@ import ImageIO
                             values[values.count/2], values[values.count*95/100], cpu/Double(values.count)), "changed", changed)
         }
     }
-    static func replay(_ root: URL) throws {
+    static func trace(_ root: URL) throws -> [Sample] {
         var samples: [Sample] = []
         var timestamps = [String: UInt64]()
         let journal = try String(contentsOf: root.appendingPathComponent("events.jsonl"), encoding: .utf8)
@@ -126,6 +139,10 @@ import ImageIO
             samples.append(.init(id: id, nanos: timestamps[key] ?? UInt64(time*1e9), image: packed(image), scale: Double(fields["scale"] ?? "") ?? 2))
         }
         guard !samples.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        return samples
+    }
+    static func replay(_ root: URL) throws {
+        let samples = try trace(root)
         print("Trace frames", samples.count)
         var differences = 0, largest = 0, overThreshold = 0
         for sample in samples {

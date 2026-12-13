@@ -16,7 +16,16 @@ parser.add_argument("--short", action="store_true", help="Use six inputs to fit 
 parser.add_argument("--light", action="store_true", help="Measure without frame-by-frame trace assets")
 parser.add_argument("--ax-interval-ms", type=int, default=250,
                     help="Full AX interval for this measurement process (100–2000 ms)")
+parser.add_argument("--fps", type=int, default=12)
+parser.add_argument("--partial-ms", type=int, default=50)
+parser.add_argument("--settle-ms", type=int, default=200)
+parser.add_argument("--sensitivity", choices=["low", "normal", "high"], default="normal")
+parser.add_argument("--motion", choices=["always", "possible", "broad", "scene", "disabled", "verifiedBody"])
+parser.add_argument("--no-partial", action="store_true")
+parser.add_argument("--no-scroll", action="store_true")
 args = parser.parse_args()
+if not 1 <= args.fps <= 30 or not 0 <= args.partial_ms <= 2000 or not 0 <= args.settle_ms <= 2000:
+    parser.error("invalid fps (1–30), partial or settle interval (0–2000 ms)")
 if not 100 <= args.ax_interval_ms <= 2000:
     parser.error("--ax-interval-ms must be between 100 and 2000")
 repo = Path(__file__).resolve().parents[2]
@@ -34,9 +43,13 @@ cmd = ["open","-n","-g","-W","-a",str(args.app.resolve() if args.app else repo /
        "--ax-repeat","1","--ax-report-sequence-control",str(control),"--ax-measure-auto-scroll",
        "--ax-measure-live-draw","--export-diagnostics",
        "--command-status-file",str(out / "status"),"--ax-coordinate-correction","yomi",
-       "-ax.partialUpdates.enabled","YES","-ax.scrollUpdates.enabled","YES",
-       "-axRefreshIntervalMilliseconds",str(args.ax_interval_ms),"-ax.partialMinimumIntervalMilliseconds","50",
-       "-axSettleMilliseconds","200","-translationDisplayMode","overlay"]
+       "-captureTargetFPS",str(args.fps),"-captureChangeSensitivity",args.sensitivity,
+       "-ax.partialUpdates.enabled","NO" if args.no_partial else "YES",
+       "-ax.scrollUpdates.enabled","NO" if args.no_scroll else "YES",
+       "-axRefreshIntervalMilliseconds",str(args.ax_interval_ms),"-ax.partialMinimumIntervalMilliseconds",str(args.partial_ms),
+       "-axSettleMilliseconds",str(args.settle_ms),"-translationDisplayMode","overlay"]
+if args.motion:
+    cmd.extend(["--measure-motion-search", args.motion])
 cmd.extend(["-mirrorUpdateStyle",args.style])
 if not args.light:
     cmd.extend(["--refresh-trace-root",str(out / "traces")])

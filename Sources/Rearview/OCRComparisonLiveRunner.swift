@@ -92,14 +92,23 @@ import Darwin
             func write() throws {
                 try JSONSerialization.data(withJSONObject:["rows":rows,"runs":runs,"nativeTranslation":native,"progressive":progressive,
                     "direction":"ja-ko","protectsNonSourceText":TranslationTextProtection.load(),"captureFPS":fps,"overlay":overlay,"minimumIntervalMS":interval,"partialMinimumIntervalMS":partialInterval,"legacySchedule":args.contains("--legacy-ocr-schedule"),"scenario":scenario,"freshText":freshText,"compact":compact,"changePeriodMS":periodMS, "document":document, "stress":stress, "mirrorSizePoints":document ? [1100,650] : [], "repetitions":repetitions,
-                    "burstPeriodMS":burstPeriodMS,
+                    "burstPeriodMS":burstPeriodMS, "sensitivity":ChangeSensitivity.load().rawValue,
+                    "scrollEnabled":OCRScrollPreference.enabled(),
                     "profile":"\(FrameComparisonProfile.divisor):\(FrameComparisonProfile.threshold)"],options:[.prettyPrinted,.sortedKeys]).write(to:root.appendingPathComponent("live.json"),options:.atomic)
+            }
+            let partialModes: [Bool]
+            switch (args.contains("--only-enabled"), args.contains("--only-disabled")) {
+            case (true, true): throw CocoaError(.coderInvalidValue)
+            case (true, false): partialModes = [true]
+            case (false, true): partialModes = [false]
+            case (false, false): partialModes = [false, true]
             }
             for provider in OCRProvider.allCases where !args.contains("--yomi-only") || provider == .yomi {
                 if (args.contains("--vision-only") || hybrid) && provider != .vision { continue }
                 let choice = hybrid ? OCRProviderChoice.hybrid : (provider == .vision ? .vision : .yomi)
-                for enabled in (args.contains("--only-enabled") ? [true] : [false,true]) {
+                for enabled in partialModes {
                     choice.save();defaults.set(enabled,forKey:OCRPartialPreference.key)
+                    guard OCRPartialPreference.enabled() == enabled else { throw CocoaError(.coderInvalidValue) }
                     _ = try await command(false)
                     try await Task.sleep(for:.milliseconds(250))
                     let broker: any SessionTranslationProvider

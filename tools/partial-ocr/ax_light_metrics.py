@@ -156,6 +156,7 @@ def summarize(root, *, include_samples=False):
         settings = {key: state.get(key) for key in (
             "displayMode", "updateStyle", "captureFPS", "axIntervalMilliseconds", "axPartialEnabled",
             "axPartialIntervalMilliseconds", "axScrollUpdatesEnabled", "axSettleMilliseconds",
+            "changeSensitivity", "motionSearch",
         )}
         records = json.loads(bundle.read("performance.json"))["records"]
         indexed = {r["sequence"]: r for r in records}
