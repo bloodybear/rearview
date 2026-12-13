@@ -3,6 +3,18 @@ import ApplicationServices
 
 // All offsets are UTF-16. Never split surrogate pairs or accept stalled/out-of-bounds ranges.
 package enum TextRangeSafety {
+    // A successful marker query can return the entire window for one line.
+    // Compare heights in AX points against the unclipped owner. Horizontal
+    // overflow alone is legitimate for ellipsized titles and table cells.
+    package static func oversizedLine(_ line: CGRect, owner: CGRect) -> Bool {
+        !owner.isEmpty && line.height > max(80, owner.height * 3)
+    }
+
+    static func acceptsReplacement(_ box: CGRect, owner: CGRect) -> Bool {
+        box.width > 0 && box.height > 0 && owner.intersects(box)
+            && owner.insetBy(dx: -4, dy: -4).contains(box)
+    }
+
     static func advances(_ range: CFRange, from offset: Int, in text: String) -> Bool {
         valid(range, in: text) && range.location == offset && range.location + range.length > offset
     }
@@ -68,7 +80,7 @@ package final class RangeInvestigator {
     func inspect(_ element: AXUIElement, text: String, sourceNode: Int, viewport: CGRect) -> [String: Any] {
         let started = Date()
         defer { elapsed += Date().timeIntervalSince(started) }
-        let trace: [[String: Any]] = []
+        var trace: [[String: Any]] = []
         var lastQueryError: AXError?
         var blocked: String?
         func query(_ key: String, _ input: CFTypeRef? = nil) -> CFTypeRef? {
@@ -111,9 +123,26 @@ package final class RangeInvestigator {
             if !observation.valid { lineFailure(observation,code:lastQueryError?.rawValue,text:string,start:r.location,scope:scope,context:context) }
             // Preserve existing public statuses, including wrong-type and API errors.
             guard let value, CFGetTypeID(value)==AXValueGetTypeID() else { return "marker_bounds_unavailable" }
-            guard observation.valid, let box=observation.box else { return "marker_empty_bounds" }
+            guard observation.valid, var box=observation.box else { return "marker_empty_bounds" }
+            var kind = "marker_reverse_line"
+            if let owner = lineNodeBoxes[sourceNode], TextRangeSafety.oversizedLine(box, owner: owner) {
+                trace.append(["reason":"implausible_line_bounds", "rangeStart":r.location,
+                              "markerBox":rect(box), "ownerBox":rect(owner)])
+                // Only on an anomalous native line. Use the same leaf, verified
+                // UTF-16 offsets, cancellation, deadline and call budget.
+                var local = r
+                guard let argument = AXValueCreate(.cfRange, &local) else { return "implausible_line_bounds" }
+                let alternative = query("AXBoundsForRange", argument)
+                let decoded = AXLineBoundsObservation.decode(error:lastQueryError, value:alternative, blocked:blocked)
+                guard decoded.valid, let replacement = decoded.box,
+                      TextRangeSafety.acceptsReplacement(replacement, owner:owner) else {
+                    return "implausible_line_bounds"
+                }
+                box = replacement
+                kind = "leaf_range_recovery"
+            }
             lines.append(["rangeStart": r.location, "rangeLength": r.length, "text": string,
-                          "box": rect(box), "boxKind": "marker_reverse_line", "sourceNode": sourceNode,
+                          "box": rect(box), "boxKind": kind, "sourceNode": sourceNode,
                           "visibility": TextRangeSafety.visibility(box, in: viewport)])
             if let timing=AXCoordinateTracking.current?.last { lines[lines.count-1]["boxObservation"]=timing.json }
             return nil

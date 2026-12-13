@@ -251,6 +251,10 @@ import NotionAXReportSupport
                 }
                 if let reuse=translated?.retainedBody {
                     let body=reuse.body
+                    try encoder.encode(reuse.regions).write(to:output.appendingPathComponent("retained-body-regions.json"))
+                    if let aligned = body.frame.renderingSnapshot {
+                        try aligned.paragraphs.write(to:output.appendingPathComponent("retained-body-aligned-paragraphs.json"))
+                    }
                     try body.frame.snapshot.nodes.write(to:output.appendingPathComponent("retained-body-rawAx.json"))
                     try body.frame.snapshot.selected.write(to:output.appendingPathComponent("retained-body-candidate.json"))
                     try body.frame.snapshot.paragraphs.write(to:output.appendingPathComponent("retained-body-paragraphs.json"))

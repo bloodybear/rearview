@@ -375,7 +375,15 @@ def render(folder):
             entries = {e['node']: e for e in json.loads((folder/'retained-body-translations.json').read_text())}
             info = metadata.get('bodyReuse', {})
             review += '<details open><summary>이전 본문 재사용 · 원본 프레임 '+html.escape(str(info.get('sourceFrameID')))+' (현재 AX 관측과 별도)</summary>'
-            review += '<p>창·세션 정보로 재사용했습니다. 픽셀 일치는 검사하지 않았습니다. 현재 팝업 영역은 표시에서 제외됩니다.</p>'
+            validation = info.get('validation')
+            if validation:
+                reason = {'matched': '가림 영역 밖의 본문이 유지됐습니다.',
+                          'partial_change': '변경된 영역의 이전 번역을 제외했습니다.',
+                          'body_changed': '이전 번역을 표시할 수 있는 본문이 남지 않았습니다.',
+                          'samples_unavailable': '축소 화면을 대조할 수 없어 이전 번역을 제외했습니다.'}
+                review += '<p>팝업을 가리고 이전 본문과 현재 캡처의 축소 화면을 비교했습니다. '+reason.get(validation,'')+'</p>'
+            else:
+                review += '<p>창·세션 정보로 재사용했습니다. 픽셀 일치는 검사하지 않았습니다. 현재 팝업 영역은 표시에서 제외됩니다.</p>'
             review += '<details><summary>재사용 출처와 현재 가림 박스</summary><pre>'+html.escape(json.dumps(info,ensure_ascii=False,indent=2))+'</pre></details>'
             region = metadata['selectionRegion']
             raw_retained = {n['id']: n for n in json.loads((folder/'retained-body-rawAx.json').read_text())}
@@ -400,9 +408,14 @@ def render(folder):
                 (x, y), (w, h) = mask
                 box = dict(x=region['x']+x/sx, y=region['y']+region['height']-(y+h)/sy, width=w/sx, height=h/sy)
                 review += retained_rect(box, 'purple', '이전 부모 팝업 경계 재사용', '#9462')
+            for (x, y), (w, h) in info.get('rejectedRegions') or []:
+                box = dict(x=region['x']+x/sx, y=region['y']+region['height']-(y+h)/sy, width=w/sx, height=h/sy)
+                review += retained_rect(box, '#b54b00', '이전 번역 표시 제외', '#f803')
             review += '</svg></div></details>'
             if info.get('inheritedPanels'):
-                review += '<p>보라색 경계: 현재 패널이 이전 패널의 네 변 안쪽에 놓여, AX에서 사라진 부모 패널의 가림 경계를 유지했습니다. 실제 DOM 부모 관계를 확인한 결과는 아닙니다.</p>'
+                review += '<p>보라색은 AX에서 사라진 부모 팝업의 경계를 유지한 영역입니다.</p>'
+            if info.get('rejectedRegions'):
+                review += '<p>주황색은 이전 번역을 표시하지 않은 영역입니다.</p>'
             for p in retained:
                 review += '<details><summary>이전 문단 '+str(p['node'])+' · '+html.escape(p.get('text','')[:90])+'</summary>'
                 review += '<p>'+html.escape(entries.get(p['node'],{}).get('translation') or '')+'</p><pre>'+html.escape(json.dumps(p,ensure_ascii=False,indent=2))+'</pre></details>'

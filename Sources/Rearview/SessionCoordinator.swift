@@ -1128,12 +1128,15 @@ final class SessionCoordinator {
                 let bodyScope=AXBodyScope(generation:activeGeneration,processID:request.processID,windowID:request.windowID,
                     window:request.windowFrame,selection:request.selectionRegion,pixels:CGSize(width:frame.image.width,height:frame.image.height),
                     direction:String(describing:self.translationDirection),protection:self.protectsNonSourceText)
-                let (retainedBody,reuseDiagnostic)=self.bodyRetention.resolve(snapshot:result,scope:bodyScope)
-                self.latestAXFrame = AXFrameSnapshot(snapshot:result,renderingSnapshot:yomiResult?.snapshot,coordinateCorrectionDiagnostics:yomiResult?.fields ?? [:],image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt)
+                let capturedFrame = AXFrameSnapshot(snapshot:result,renderingSnapshot:yomiResult?.snapshot,coordinateCorrectionDiagnostics:yomiResult?.fields ?? [:],image:frame.image,frameID:frame.id,receivedAt:frame.receivedAt)
+                self.latestAXFrame = capturedFrame
+                let (retainedBody,reuseDiagnostic) = self.bodyRetention.resolve(frame:capturedFrame,scope:bodyScope,
+                    samples:frame.samples,sensitivity:self.capturePolicy.sensitivity)
                 if let presenter {
-                    let panels = retainedBody?.panels ?? result.documentSurfaces.flatMap { surface in
+                    var panels = retainedBody?.panels ?? result.documentSurfaces.flatMap { surface in
                         surface.dialogBoxes.map { AXBodyRetention.pixel($0.cgRect, scope: bodyScope) }
                     }
+                    panels += reuseDiagnostic.rejectedRegions ?? []
                     let replaced = presenter.updateDocument(result.documentSurfaces.compactMap(\.url).first,
                                              panels: panels, task: sequence, imageViewer: result.imageViewerActive)
                     if replaced { self.continuity?.clear(frame.id, reason: "document") }
@@ -1329,7 +1332,7 @@ final class SessionCoordinator {
                     }
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
-                    self.bodyRetention.store(value:translated,artwork:artwork,scope:bodyScope)
+                    self.bodyRetention.store(value:translated,artwork:artwork,scope:bodyScope,samples:frame.samples)
                     self.recordAXTranslationDiagnostic(translated,id:diagnosticID)
                     self.latestAXTranslation = translated
                     let attempts = entries.filter { ["failed", "translated", "partial"].contains($0.status) }
@@ -2260,7 +2263,7 @@ final class SessionCoordinator {
         delayedRefinementTask = nil
         lastRealtimeOCR = .now
         scheduleOCR(
-            frame, mode: initialOCRMode(for: strategy), roi: nil,
+            usesAXExtraction ? explicit : frame, mode: initialOCRMode(for: strategy), roi: nil,
             followWithRefinement: strategy == .realtimeThenRefinement,
             origin: .userAction
         )
@@ -2490,6 +2493,9 @@ final class SessionCoordinator {
             diagnostics.add(name,document:.init(data:data),to:id)
         }
         diagnostics.image("retained-source.png",value.body.frame.image,to:id)
+        if let aligned = value.body.frame.renderingSnapshot {
+            diagnostics.add("retained-aligned-paragraphs.json",document:.init(data:aligned.paragraphs),to:id)
+        }
         diagnostics.add("retained-translations.json",document:.init(value.body.entries,estimatedBytes:value.body.entries.count*8192),to:id)
         diagnostics.add("retained-regions.json",document:.init(value.regions,estimatedBytes:value.regions.count*128),to:id)
         diagnostics.add("retained-panels.json",document:.init(value.panels,estimatedBytes:value.panels.count*128),to:id)
@@ -3370,7 +3376,7 @@ final class SessionCoordinator {
         let change = changes.analyze(frame.image, scale: frame.captureScale, sensitivity: capturePolicy.sensitivity)
 #endif
         updateCaretExpiry()
-        frame.samples = changes.samples
+        frame.samples = usesAXExtraction ? changes.observedSamples : changes.samples
         var fields = ["frameID": String(id), "ratio": String(change.changedRatio),
                       "kind": String(describing: change.motion.kind), "reason": change.reason,
                       "detailRegions": String(change.damage.count), "sensitivity": capturePolicy.sensitivity.rawValue]

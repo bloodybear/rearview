@@ -190,6 +190,19 @@ enum AXLineRendering {
                 diagnostic.backgroundFailureDetail=detail
                 diagnostics.append(diagnostic)
             }
+            // Also covers saved snapshots, multi-leaf lines and code pieces,
+            // before any font sizing, background sampling or hit testing.
+            let owner = (paragraph.originalBox ?? paragraph.box).cgRect
+            if sourceLines.contains(where: { TextRangeSafety.oversizedLine($0.box.cgRect, owner:owner) })
+                || paragraph.inlineContent?.contains(where: { part in
+                    part.lineRanges?.contains { TextRangeSafety.oversizedLine($0.box.cgRect, owner:owner) } == true
+                }) == true
+                || paragraph.codeSegments?.contains(where: { run in
+                    run.pieces.contains { piece in piece.box.map { TextRangeSafety.oversizedLine($0.cgRect, owner:owner) } == true }
+                }) == true {
+                excluded("implausible_line_bounds")
+                continue
+            }
             func preserve(_ source: String, lines: [AXLine], itemID: UUID = UUID(), itemText: String? = nil, offset: Int = 0) {
                 let ns = source as NSString
                 var selected: [NativeMirrorRenderedFragment] = []

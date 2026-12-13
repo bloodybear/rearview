@@ -156,6 +156,9 @@ final class ChangeDetector {
     private var previous: [UInt8]?
     private var reference: CGImage?
     private(set) var samples: ChangeSamples?
+    // Quiet captures may confirm stability without advancing the reference.
+    // Retained AX artwork needs the samples of its own capture in that case.
+    private(set) var observedSamples: ChangeSamples?
     private var candidate: CGRect?
     private(set) var candidateDeadline: UInt64?
     private var blink: CGRect?
@@ -164,6 +167,7 @@ final class ChangeDetector {
         previous = nil
         reference = nil
         samples = nil
+        observedSamples = nil
         clearCaret()
         blink = nil
     }
@@ -222,8 +226,12 @@ final class ChangeDetector {
         }
         let scale = scale.isFinite ? min(8, max(1, scale)) : 1
         if let samples, samples.sensitivity != sensitivity { resampleReference(sensitivity) }
-        if reference === image { return quiet("identical", confirms: true) }
+        if reference === image {
+            observedSamples = samples
+            return quiet("identical", confirms: true)
+        }
         let current = ChangeSamples(image, scale: scale, sensitivity: sensitivity)
+        observedSamples = current
         let first = reference == nil
         let compatible = reference?.width == image.width && reference?.height == image.height
         var damage: [CGRect] = []

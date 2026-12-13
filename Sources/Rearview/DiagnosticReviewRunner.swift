@@ -45,7 +45,12 @@ import NotionAXCore
                 let oldSnapshot=try AXExtractionSnapshot(nodes:read("retained-nodes.json"),selected:read("retained-selected.json"),paragraphs:read("retained-paragraphs.json"),metadata:read("retained-metadata.json"))
                 let oldImage=try image("retained-source.png")
                 let oldEntries=try JSONDecoder().decode([AXParagraphTranslation].self,from:read("retained-translations.json"))
-                let old=SessionCoordinator.AXTranslatedFrame(frame:.init(snapshot:oldSnapshot,image:oldImage,frameID:0,receivedAt:0),entries:oldEntries)
+                var oldFrame=SessionCoordinator.AXFrameSnapshot(snapshot:oldSnapshot,image:oldImage,frameID:0,receivedAt:0)
+                if meta.files.contains("retained-aligned-paragraphs.json") {
+                    oldFrame.renderingSnapshot = try AXExtractionSnapshot(nodes:oldSnapshot.nodes,selected:oldSnapshot.selected,
+                        paragraphs:read("retained-aligned-paragraphs.json"),metadata:oldSnapshot.metadata)
+                }
+                let old=SessionCoordinator.AXTranslatedFrame(frame:oldFrame,entries:oldEntries)
                 let metadata=try JSONSerialization.jsonObject(with:oldSnapshot.metadata) as? [String:Any] ?? [:]
                 func rect(_ key:String)throws->CGRect {
                     guard let f=metadata[key] as? [String:Double],let x=f["x"],let y=f["y"],let w=f["width"],let h=f["height"] else { throw CocoaError(.coderInvalidValue) }

@@ -17,17 +17,27 @@ import NotionAXCore
         func rect(_ f:[String:Double])->CGRect { CGRect(x:f["x"]!,y:f["y"]!,width:f["width"]!,height:f["height"]!) }
         let scope=AXBodyScope(generation:0,processID:0,windowID:0,window:rect(w),selection:rect(r),pixels:CGSize(width:image.width,height:image.height),direction:"saved",protection:false)
         let entries=try JSONDecoder().decode([AXParagraphTranslation].self,from:read("translations.json"))
-        let source=SessionCoordinator.AXTranslatedFrame(frame:.init(snapshot:snapshot,image:image,frameID:(fields["sourceFrameID"] as? NSNumber)?.uint64Value ?? 0,receivedAt:0),entries:entries)
+        var sourceFrame=SessionCoordinator.AXFrameSnapshot(snapshot:snapshot,image:image,frameID:(fields["sourceFrameID"] as? NSNumber)?.uint64Value ?? 0,receivedAt:0)
+        if FileManager.default.fileExists(atPath:folder.appendingPathComponent("retained-body-aligned-paragraphs.json").path) {
+            sourceFrame.renderingSnapshot = try AXExtractionSnapshot(nodes:snapshot.nodes,selected:snapshot.selected,
+                paragraphs:read("aligned-paragraphs.json"),metadata:snapshot.metadata)
+        }
+        let source=SessionCoordinator.AXTranslatedFrame(frame:sourceFrame,entries:entries)
         let retention=AXBodyRetention()
         retention.store(value:source,artwork:await AXLineRendering.render(source),scope:scope)
-        guard let original=retention.resolve(snapshot:current.frame.snapshot,scope:scope).0 else { return nil }
+        guard let original=retention.resolve(frame:current.frame,scope:scope).0 else { return nil }
+        let body=original.body
         // Persisted effective masks include a parent pruned by a nested modal;
         // reconstruct them directly rather than pretending a live transition ran.
         guard let raw=fields["panels"] else { return original }
         let panels=try JSONDecoder().decode([CGRect].self,from:JSONSerialization.data(withJSONObject:raw))
-        var regions=original.body.regions
+        if FileManager.default.fileExists(atPath:folder.appendingPathComponent("retained-body-regions.json").path) {
+            let regions = try JSONDecoder().decode([CGRect].self,from:read("regions.json"))
+            return AXBodyReuse(body:body,regions:regions,panels:panels)
+        }
+        var regions=body.regions
         for panel in panels { regions=regions.flatMap { AXBodyRetention.subtract($0,panel) } }
-        return AXBodyReuse(body:original.body,regions:regions,panels:panels)
+        return AXBodyReuse(body:body,regions:regions,panels:panels)
     }
 }
 #endif
