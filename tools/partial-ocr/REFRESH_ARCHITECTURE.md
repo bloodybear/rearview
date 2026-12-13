@@ -1,5 +1,7 @@
 # 자동 갱신과 화면 표시
 
+이 문서는 공통 감지기를 도입한 시점의 조사와 실험 기록이다. 후속 [변화 감지와 갱신 간격 조정](ADMISSION_TUNING.md)에서 전체 행 비교를 제거하고 성능 설정과 민감도를 분리했다. 현재 감지 방식과 측정 결과는 후속 기록을 참조한다.
+
 ## 기준 빌드 2ccbce9 조사
 
 |항목|기존 동작|유지할 계약|
@@ -16,7 +18,7 @@
 
 기준 빌드의 관련 XCTest 129개는 통과했다. 기존 하이브리드 테스트 일부는 한 번에 설정으로 시작해 중간 결과가 그려지기를 기다리므로 설정 계약에 맞게 별도 검증이 필요하다.
 
-## 구현한 동작
+## d6a3c08에서 구현한 동작
 
 1. 자동 입력은 `SessionCoordinator.prepareFrame`에서 한 번 판정한다. 32×24 밝기 격자와 임계값 18로 스크롤·장면 전환을 분류한다. 차이가 16칸 이하인 국소 변화는 밝기 표본이 모두 같아도 같은 감지기 안에서 원본 픽셀의 행별 차이를 계산한다. 원본이 동일하면 축소와 색 변환을 생략한다. 다른 크기나 캡처 범위에는 이전 기준을 적용하지 않는다.
 2. 한 곳에만 생긴 폭 2pt 이하, 높이 8~40pt인 채워진 세로 막대는 첫 관측부터 800ms간 보류한다. 그 안에 원상복귀하면 커서로 처리한다. 같은 후보를 다시 받아도 기한을 연장하지 않는다. 막대가 남으면 새 캡처 없이도 한 번 재판정한다. 막대 모양의 실제 편집에는 이만큼 지연이 생길 수 있다. 다른 위치까지 바뀌면 즉시 처리한다.
@@ -103,7 +105,7 @@ Apple M4, macOS 26.4에서 서명한 개발 앱으로 Notion의 같은 세 시�
 아래 예시의 `TRACE`는 원본 PNG와 `events.jsonl`이 있는 로컬 경로다. `STILL_RANGES`에는 첫 프레임에 AX 번역 결과가 있고 이후 커서만 바뀌는 구간을 지정한다. 이 실험에서는 `35-57,61-100`을 사용했다. 원본 자료는 저장소에 넣지 않는다.
 
 ```sh
-swiftc -O -whole-module-optimization Sources/Rearview/ChangeDetector.swift \
+swiftc -O -whole-module-optimization Sources/Rearview/Change{Detector,Sampling}.swift \
   Sources/Rearview/FramePixels.swift tools/partial-ocr/measure_change_detector.swift -o /tmp/rearview-detector
 /tmp/rearview-detector "$TRACE"
 REARVIEW_STILL_TRACE="$TRACE" REARVIEW_STILL_RANGES="$STILL_RANGES" swift test
