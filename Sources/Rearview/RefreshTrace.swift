@@ -353,7 +353,7 @@ final class RefreshTraceStore: @unchecked Sendable {
                     let b=final[i].box
                     boxes.append(RefreshTraceBox(CGRect(x:(b.x-selection.minX)*sx,y:(b.y-selection.minY)*sy,width:b.width*sx,height:b.height*sy),kind:"after",label:"AX \(p.node):\(i) · dy=\((b.y-line.box.y)*sy)px"))
                 } else if let dy=result.dy { boxes.append(RefreshTraceBox(r.offsetBy(dx:0,dy:dy*sy),kind:"after",label:"AX \(p.node):\(i) · dy=\(dy*sy)px")) }
-                if let match { detail("yomi.match",id:id,fields:["node":String(p.node),"line":String(i),"detection":String(match.detection),"dyPoints":String(match.dy),"accepted":String(result.inliers.contains(match))]) }
+                if let match { detail("yomi.match",id:id,fields:["node":String(p.node),"line":String(i),"detection":String(match.detection),"dyPoints":String(match.dy),"centerDeltaPixels":String(match.dy*sy),"accepted":String(result.inliers.contains(match))]) }
             }
         }
         for correction in result.corrections {

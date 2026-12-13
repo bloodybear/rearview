@@ -173,4 +173,47 @@ final class AXYomiTemporalCorrectionTests: XCTestCase {
         XCTAssertTrue(result.corrections.isEmpty)
     }
 
+
+    func testLocalEditKeepsNativeClipsButMotionStillCorrectsSmallDisplacements() throws {
+        let source = try snapshot()
+        let aligner = AXYomiAlignment()
+        let selection = CGRect(x: 0, y: 0, width: 800, height: 1200)
+        let lines = source.paragraphUnits.flatMap(\.lineRanges)
+        func run(_ shifts: [Int], local: Bool) -> AXYomiAlignment.Result {
+            let matched = zip(lines, shifts).enumerated().map { index, pair -> (Int, YomiOCRResult.Line) in
+                let (line, shift) = pair
+                // The ink is 14pt high within a 20pt AX line.
+                let y = Int(line.box.y) + 3 + shift
+                let box = YomiOCRResult.Box(Min: .init(X: 10, Y: y), Max: .init(X: 610, Y: y + 14))
+                return (index, .init(Box: box, Words: [.init(Text: line.text, Box: box, Chars: [], Confidence: 1)]))
+            }
+            let prepared = AXYomiAlignment.Prepared(result: .init(reason: "prepared"), lines: matched)
+            return aligner.finish(prepared, snapshot: source, selection: selection, localReuse: local)
+        }
+        let stationary = run([0, 1, -1], local: true)
+        XCTAssertEqual(stationary.reason, "stationary_native")
+        XCTAssertNil(stationary.snapshot)
+        XCTAssertTrue(stationary.corrections.isEmpty)
+        XCTAssertEqual(stationary.inliers.count, 3)
+        XCTAssertEqual(stationary.fields["alignment"], "ink_center")
+        XCTAssertEqual(run([0, 1, -1], local: false).snapshot?.paragraphUnits[1].lineRanges.map { $0.box.y }, [626, 648])
+        XCTAssertEqual(run([0, 1], local: true).reason, "matched_individual")
+        XCTAssertEqual(run([0, -220, -220], local: true).snapshot?.paragraphUnits[1].lineRanges.map { $0.box.y }, [405, 429])
+    }
+
+    func testLocalEditCannotHideMismatchInEarlyLeafRead() throws {
+        let initial = try snapshot()
+        var nodes = try XCTUnwrap(JSONSerialization.jsonObject(with: initial.nodes) as? [[String: Any]])
+        nodes[5]["value"] = initial.paragraphUnits[1].text
+        let source = try AXExtractionSnapshot(nodes: JSONSerialization.data(withJSONObject: nodes),
+            selected: initial.selected, paragraphs: initial.paragraphs, metadata: initial.metadata)
+        let matches: [AXYomiMatching.Match] = [
+            .init(detection: 0, node: 2, line: 0, dy: 0),
+            .init(detection: 1, node: 4, line: 0, dy: 0, startsSourceLine: true),
+            .init(detection: 2, node: 4, line: 1, dy: 0)
+        ]
+        let plan = AXYomiTemporalCorrection(snapshot: source, body: try XCTUnwrap(AXYomiBody(snapshot: source)), matches: matches)
+        XCTAssertEqual(plan.directNodes[5]?.dy, 225)
+        XCTAssertFalse(plan.agreesWithNativeGeometry(matches: matches))
+    }
 }

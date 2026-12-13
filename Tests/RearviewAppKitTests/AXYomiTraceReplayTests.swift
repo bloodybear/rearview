@@ -5,6 +5,23 @@ import AppKit
 
 /// Opt-in local trace replay: no live AX, OCR, translation, or changes to saved evidence.
 final class AXYomiTraceReplayTests: XCTestCase {
+    // A missing scroll plan is ambiguous. Recover both planned damage and
+    // actual AX reuse from this task, just as the live session does.
+    static func localReuse(_ events: [RefreshTraceRow], region: CGRect, pixels: CGSize) -> Bool {
+        guard pixels.width > 0, pixels.height > 0,
+              let plan = events.last(where: { $0.event == "ax.plan" }),
+              plan.fields["strategy"] == "partial",
+              !plan.boxes.contains(where: { $0.kind == "body" }),
+              let actual = events.last(where: { $0.event == "ax.actual" }) else { return false }
+        let changes = plan.boxes.filter { $0.kind == "planned" && $0.rect.count == 4 }.map {
+            CGRect(x: region.minX + $0.rect[0] * region.width / pixels.width,
+                   y: region.minY + $0.rect[1] * region.height / pixels.height,
+                   width: $0.rect[2] * region.width / pixels.width,
+                   height: $0.rect[3] * region.height / pixels.height)
+        }
+        return AXYomiAlignment.isLocalReuse(strategy: actual.fields["strategy"], scroll: nil, changes: changes, selection: region)
+    }
+
     @MainActor func testRecordedFramesAndCorrectionCost() throws {
         guard let path=ProcessInfo.processInfo.environment["REARVIEW_YOMI_TRACE"] else {throw XCTSkip("Requires a locally recorded RefreshTrace")}
         let root=URL(fileURLWithPath:path)
@@ -26,9 +43,13 @@ final class AXYomiTraceReplayTests: XCTestCase {
             let metadata=try JSONSerialization.jsonObject(with:snapshot.metadata) as! [String:Any]
             let selection=metadata["selectionRegion"] as! [String:Double]
             let region=CGRect(x:selection["x"]!,y:selection["y"]!,width:selection["width"]!,height:selection["height"]!)
+            let capture = rows.first { $0.event == "capture" && $0.capture == events.first?.capture }
+            let pixels = CGSize(width: Double(capture?.fields["width"] ?? "") ?? 0,
+                                height: Double(capture?.fields["height"] ?? "") ?? 0)
+            let localReuse = Self.localReuse(events, region: region, pixels: pixels)
             let lines=try JSONDecoder().decode([YomiOCRResult.Line].self,from:data(recognition))
             let prepared=AXYomiAlignment.Prepared(result:.init(reason:"prepared"),lines:Array(lines.enumerated()))
-            let sources=snapshot.paragraphUnits.filter{body.paragraphIDs.contains($0.node)}.flatMap { p in p.lineRanges.enumerated().map { i,l in AXYomiMatching.Source(node:p.node,line:i,text:l.text,y:l.box.y) } }
+            let sources=snapshot.paragraphUnits.filter{body.paragraphIDs.contains($0.node)}.flatMap { p in p.lineRanges.enumerated().map { i,l in AXYomiMatching.Source(node:p.node,line:i,text:l.text,y:l.box.y,height:l.box.height) } }
             var oldTimes:[Double]=[],newTimes:[Double]=[],oldCPU:[Double]=[],newCPU:[Double]=[]
             var last:AXYomiAlignment.Result?
             for iteration in 0..<25 {
@@ -42,7 +63,7 @@ final class AXYomiTraceReplayTests: XCTestCase {
                 }
                 func new() {
                     let start=DispatchTime.now().uptimeNanoseconds,cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                    last=aligner.finish(prepared,snapshot:snapshot,selection:region)
+                    last=aligner.finish(prepared,snapshot:snapshot,selection:region,localReuse:localReuse)
                     let elapsed=Double(DispatchTime.now().uptimeNanoseconds-start)/1e6
                     if iteration>=5 {newTimes.append(elapsed);newCPU.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpu)/1e6)}
                 }
@@ -51,7 +72,7 @@ final class AXYomiTraceReplayTests: XCTestCase {
             func stats(_ values:[Double])->[String:Double] {let s=values.sorted();return ["median":(s[(s.count-1)/2]+s[s.count/2])/2,"p95":s[Int(ceil(Double(s.count)*0.95))-1]]}
             var row:[String:Any]=["task":task,"capture":events.first?.capture ?? "","paragraphs":snapshot.paragraphUnits.count,"matches":last?.matches.count ?? 0,
                 "oldMs":stats(oldTimes),"newMs":stats(newTimes),"oldCPUMs":stats(oldCPU),"newCPUMs":stats(newCPU),"reason":last?.reason ?? ""]
-            if let translations=assets["ax-translations.json"],let imageName=rows.first(where:{$0.event=="capture" && $0.capture==events.first?.capture})?.fields["image"],
+            if let translations=assets["ax-translations.json"],let imageName=capture?.fields["image"],
                let bitmap=NSBitmapImageRep(data:try data(imageName)),let image=bitmap.cgImage {
                 let entries=try JSONDecoder().decode([AXParagraphTranslation].self,from:data(translations))
                 let matches=AXYomiMatching.matches(sources:sources,lines:prepared.lines,originY:region.minY)

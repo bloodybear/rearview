@@ -37,7 +37,8 @@ final class AXYomiCaptureReplayTests: XCTestCase {
             }
             let prepared=await aligner.prepare(image:image,selection:region,captureScale:scale)
             XCTAssertEqual(prepared.result.reason,"prepared",task)
-            let corrected=await aligner.complete(prepared,snapshot:snapshot,selection:region)
+            let localReuse = AXYomiTraceReplayTests.localReuse(events, region: region, pixels: CGSize(width: image.width, height: image.height))
+            let corrected=await aligner.complete(prepared,snapshot:snapshot,selection:region,localReuse:localReuse)
             let nodes=Dictionary(uniqueKeysWithValues:snapshot.observations.map{($0.id,$0)})
             let tableIDs=Set(snapshot.paragraphUnits.compactMap { p -> Int? in
                 var cursor:Int?=p.node,seen=Set<Int>()

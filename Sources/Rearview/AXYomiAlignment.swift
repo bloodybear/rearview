@@ -4,7 +4,7 @@ import NotionAXCore
 /// Capture-local matching policy. No image-template cache, historical reference,
 /// AX handles, or nearby-box search. Evidence is taken from this capture.
 enum AXYomiMatching {
-    struct Source { let node, line: Int; let text: String; let y: Double }
+    struct Source { let node, line: Int; let text: String; let y, height: Double }
     struct Match: Codable, Equatable { let detection, node, line: Int; let dy: Double; var startsSourceLine: Bool? = nil }
     static func normalized(_ text: String) -> String { text.filter { !$0.isWhitespace } }
     static func matches(sources: [Source], lines: [(Int,YomiOCRResult.Line)], originY: Double) -> [Match] {
@@ -15,9 +15,15 @@ enum AXYomiMatching {
             for text in texts where text.count >= 8 {
                 let hits=native.filter { $0.1.contains(text) }
                 guard hits.count == 1, let hit=hits.first,
-                      hit.1.components(separatedBy:text).count == 2,
-                      let y=words.map({$0.Box.Min.Y}).min() else {continue}
-                return Match(detection:index,node:hit.0.node,line:hit.0.line,dy:Double(y)+originY-hit.0.y,startsSourceLine:hit.1.hasPrefix(text))
+                      hit.1.components(separatedBy:text).count == 2 else {continue}
+                // AX includes line leading. Use the fitted ink, not the padded
+                // detector crop. Both measurements are already in points.
+                let ink = line.textBox
+                guard ink.Max.Y > ink.Min.Y, hit.0.height > 0 else { continue }
+                let inkCenter = (Double(ink.Min.Y) + Double(ink.Max.Y)) * 0.5
+                let dy = originY + inkCenter - (hit.0.y + hit.0.height * 0.5)
+                guard dy.isFinite else { continue }
+                return Match(detection:index,node:hit.0.node,line:hit.0.line,dy:dy,startsSourceLine:hit.1.hasPrefix(text))
             }
             return nil
         }
@@ -56,7 +62,7 @@ final class AXYomiAlignment: @unchecked Sendable {
         var recognitionCalls = 0
         var recognitionReference: UInt64?
         var corrections: [AXYomiTemporalCorrection.Record] = []
-        var fields: [String:String] { ["recognitionStrategy":recognitionStrategy,"recognitionReferenceFrameID":recognitionReference.map(String.init) ?? "","newLines":String(selected-reusedLines),"recognitionFallback":recognitionFallback,"reusedLines":String(reusedLines),"recognitionCalls":String(recognitionCalls),"recognitionArea":String(recognizedRegions.reduce(0){$0+$1.width*$1.height}),"reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs),"correctionMs":String(correctionMs),"individualCoordinates":String(corrections.count)] }
+        var fields: [String:String] { ["alignment":"ink_center","recognitionStrategy":recognitionStrategy,"recognitionReferenceFrameID":recognitionReference.map(String.init) ?? "","newLines":String(selected-reusedLines),"recognitionFallback":recognitionFallback,"reusedLines":String(reusedLines),"recognitionCalls":String(recognitionCalls),"recognitionArea":String(recognizedRegions.reduce(0){$0+$1.width*$1.height}),"reason":reason,"dy":dy.map(String.init(describing:)) ?? "", "selected":String(selected),"matches":String(matches.count),"wallMs":String(wallMs),"correctionMs":String(correctionMs),"individualCoordinates":String(corrections.count)] }
     }
     struct Prepared: @unchecked Sendable {
         var result: Result
@@ -102,28 +108,48 @@ final class AXYomiAlignment: @unchecked Sendable {
         } catch {return Prepared(result:Result(reason:Task.isCancelled ? "cancelled":"ocr_unavailable"))}
     }
 
-    func complete(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect) async -> Result {
-        await Task.detached(priority:.userInitiated) { self.finish(prepared,snapshot:snapshot,selection:selection) }.value
+    /// Require actual reuse of unchanged AX containers. An unconfirmed
+    /// scroll, a failed comparison or a fallback to full AX is not evidence.
+    static func isLocalReuse(strategy: String?, scroll: AXScrollReuse?, changes: [CGRect], selection: CGRect) -> Bool {
+        guard strategy == "partial", scroll == nil, !changes.isEmpty else { return false }
+        let limit = selection.width * selection.height * 0.25
+        var area: CGFloat = 0
+        for rect in changes {
+            area += rect.width * rect.height
+            if area > limit { return false }
+        }
+        return area > 0
     }
-    func finish(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect) -> Result {
+
+    func complete(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect, localReuse: Bool = false) async -> Result {
+        await Task.detached(priority:.userInitiated) { self.finish(prepared,snapshot:snapshot,selection:selection,localReuse:localReuse) }.value
+    }
+    func finish(_ prepared: Prepared, snapshot: AXExtractionSnapshot, selection: CGRect, localReuse: Bool = false) -> Result {
         var r=prepared.result
         guard r.reason=="prepared" else {return r}
         guard let body=AXYomiBody(snapshot:snapshot) else {r.reason="body_unavailable";return r}
         let start=CFAbsoluteTimeGetCurrent()
-        let sources=snapshot.paragraphUnits.filter {body.paragraphIDs.contains($0.node)}.flatMap { p in p.lineRanges.enumerated().map { i,l in AXYomiMatching.Source(node:p.node,line:i,text:l.text,y:l.box.y) } }
+        let sources=snapshot.paragraphUnits.filter {body.paragraphIDs.contains($0.node)}.flatMap { p in p.lineRanges.enumerated().map { i,l in AXYomiMatching.Source(node:p.node,line:i,text:l.text,y:l.box.y,height:l.box.height) } }
         r.matches=AXYomiMatching.matches(sources:sources,lines:prepared.lines,originY:selection.minY)
-        let solution=AXYomiMatching.solution(r.matches)
-        r.dy=solution?.dy; r.inliers=solution?.matches ?? []
         do {
             let plan=AXYomiTemporalCorrection(snapshot:snapshot,body:body,matches:r.matches)
-            if plan.hasObservations {
+            if localReuse && plan.agreesWithNativeGeometry(matches: r.matches) {
+                // Keep the exact native snapshot, including its clips. This
+                // also avoids rebuilding the geometry on small local edits.
+                r.reason = "stationary_native"
+                r.inliers = r.matches
+            } else if plan.hasObservations {
                 if !plan.direct.isEmpty {
                     r.snapshot=try AXYomiGeometry.applying(0,body:body,to:snapshot,plan:plan,record:{r.corrections.append($0)})
                 }
                 r.inliers=r.matches.filter {plan.direct[.init(node:$0.node,line:$0.line)] != nil}
-                r.dy=nil
                 r.reason=plan.direct.isEmpty ? "no_individual_evidence":"matched_individual"
-            } else if let dy=r.dy {r.snapshot=try AXYomiGeometry.applying(dy,body:body,to:snapshot);r.reason="matched"}
+            } else if let solution = AXYomiMatching.solution(r.matches) {
+                r.dy = solution.dy
+                r.inliers = solution.matches
+                r.snapshot = try AXYomiGeometry.applying(solution.dy, body: body, to: snapshot)
+                r.reason = "matched"
+            }
             else {r.reason="insufficient_or_conflicting_evidence"}
         } catch {r.reason="error:\(error)"}
         r.correctionMs=(CFAbsoluteTimeGetCurrent()-start)*1000

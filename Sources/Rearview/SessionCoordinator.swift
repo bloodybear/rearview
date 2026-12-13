@@ -1058,9 +1058,13 @@ final class SessionCoordinator {
                     yomiPreparation = Task { await worker.prepare(image:frame.image,selection:request.selectionRegion,captureScale:frame.captureScale,reuseKey:"\(activeGeneration):\(correctionRevision):\(partialKey)",frameID:frame.id,plan:yomiPlan) }
                 }
                 let result = try await self.ax.collect(request)
+                var collectionStrategy: String?
                 if request.partialReference != nil,
                    let metadata = (try? JSONSerialization.jsonObject(with: result.metadata)) as? [String:Any],
-                   let partial = metadata["partialCollection"] as? [String:Any], partial["strategy"] as? String == "full" {
+                   let partial = metadata["partialCollection"] as? [String:Any] {
+                    collectionStrategy = partial["strategy"] as? String
+                }
+                if collectionStrategy == "full" {
                     // A safety fallback has already completed. Conservatively start
                     // its full cooldown now rather than immediately retrying again.
                     self.axRefreshSchedule.started(.full, at: .now)
@@ -1079,7 +1083,10 @@ final class SessionCoordinator {
                 var yomiResult: AXYomiAlignment.Result?
                 if let preparation = yomiPreparation {
                     let prepared = await preparation.value
-                    yomiResult = await self.yomiAlignment.complete(prepared,snapshot:result,selection:request.selectionRegion)
+                    let localReuse = AXYomiAlignment.isLocalReuse(strategy: collectionStrategy,
+                        scroll: request.scrollReuse, changes: request.changedRegions, selection: request.selectionRegion)
+                    yomiResult = await self.yomiAlignment.complete(prepared, snapshot: result,
+                        selection: request.selectionRegion, localReuse: localReuse)
                     if let corrected = yomiResult?.snapshot {
                         do { try AXSnapshotIdentityFailure.validate(corrected,phase:"rendering",frameID:frame.id) }
                         catch {

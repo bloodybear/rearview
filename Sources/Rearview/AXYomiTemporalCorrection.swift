@@ -82,6 +82,16 @@ struct AXYomiTemporalCorrection {
             }
         }
     }
+    /// Local reuse alone does not prove that AX caught up with the image.
+    /// Check independent lines and the earlier leaf-frame reads as well.
+    /// Never apply this tolerance to a scroll or an unknown motion state.
+    func agreesWithNativeGeometry(matches: [AXYomiMatching.Match]) -> Bool {
+        let tolerance = 1.5
+        return direct.count >= 3
+            && matches.allSatisfy { abs($0.dy) <= tolerance }
+            && directNodes.values.allSatisfy { abs($0.dy) <= tolerance }
+    }
+
     func decision(observation: AXCoordinateObservation?, identity: Identity? = nil, node: Int? = nil) -> Decision {
         if let node,let direct=directNodes[node] {return direct}
         if let identity,let found=direct[identity] {return found}
