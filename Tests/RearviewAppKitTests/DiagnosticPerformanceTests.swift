@@ -40,7 +40,9 @@ final class DiagnosticPerformanceTests:XCTestCase {
         XCTAssertNil(safe("refresh.private", ["frameID":"42"]))
         XCTAssertEqual(safe("change.analyzed", ["reason":"caret_blink", "detailRegions":"0"]),
                        ["reason":"caret_blink", "detailRegions":"0"])
-        XCTAssertEqual(safe("change.analyzed", ["reason":"PRIVATE"]), [:])
+        let decision = ["reason":"sample_quiet", "sensitivity":"low", "kind":"unchanged", "sampleThreshold":"44"]
+        XCTAssertEqual(safe("change.analyzed", decision), decision)
+        XCTAssertEqual(safe("change.analyzed", ["reason":"PRIVATE", "kind":"SECRET", "sensitivity":"private"]), [:])
     }
 
     func testPerformanceBoundaryExcludesContentAndRetainsNumbers() {

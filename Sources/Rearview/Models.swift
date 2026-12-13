@@ -255,7 +255,8 @@ enum AppSettings {
         "toolbarShortcut.alwaysOnTop.label", "toolbarShortcut.alwaysOnTop.enabled",
         "toolbarShortcut.pause.keyCode", "toolbarShortcut.pause.modifiers",
         "toolbarShortcut.pause.label", "toolbarShortcut.pause.enabled",
-        AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.legacyKey, AXCoordinateCorrection.enabledKey, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, "axScrollMethod",
+        AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.legacyKey, AXCoordinateCorrection.enabledKey,
+        RefreshTiming.customKey, ChangeSensitivity.key, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, "axScrollMethod",
         "ocr.filter.minimumConfidence", "realtimeOCRIntervalMilliseconds", OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
@@ -1365,6 +1366,7 @@ enum OCRFontCorrection {
 }
 
 struct OCRProviderSettings: Equatable, Sendable {
+    static let defaultYomiIntervalMilliseconds = 250
     static let partialIntervalKey = "ocr.yomi.partialMinimumIntervalMilliseconds"
     static let defaultPartialIntervalMilliseconds = 50
     static let defaultVisionPartialIntervalMilliseconds = 50
@@ -1383,7 +1385,8 @@ struct OCRProviderSettings: Equatable, Sendable {
     }
     static func load(provider: OCRProvider, from defaults: UserDefaults = .standard) -> Self {
         let key = intervalKey(for: provider)
-        let interval = defaults.object(forKey: key) == nil ? (provider == .yomi ? 250 : 500) : defaults.integer(forKey: key)
+        let fallback = provider == .yomi ? defaultYomiIntervalMilliseconds : AppDefaults.realtimeOCRIntervalMilliseconds
+        let interval = defaults.object(forKey: key) == nil ? fallback : defaults.integer(forKey: key)
         return Self(minimumIntervalMilliseconds: min(2000, max(100, interval)),
                     minimumConfidence: OCRRecognitionPolicy.load(from: defaults, provider: provider))
     }
@@ -1404,13 +1407,14 @@ enum AXScrollPreference {
 }
 
 enum AXPartialPreference {
+    static let defaultIntervalMilliseconds = 50
     static let key = "ax.partialUpdates.enabled"
     static let intervalKey = "ax.partialMinimumIntervalMilliseconds"
     static func enabled(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
     static func interval(in defaults: UserDefaults = .standard) -> Int {
-        defaults.object(forKey: intervalKey) == nil ? 50 : min(2000, max(0, defaults.integer(forKey: intervalKey)))
+        defaults.object(forKey: intervalKey) == nil ? defaultIntervalMilliseconds : min(2000, max(0, defaults.integer(forKey: intervalKey)))
     }
 }
 
@@ -1427,6 +1431,7 @@ struct CapturePolicy: Equatable, Sendable {
     static let refreshIntervalMillisecondsRange = 100...2_000
 
     let targetFPS: Int
+    let sensitivity: ChangeSensitivity
     let realtimeOCRIntervalMilliseconds: Int
     let axRefreshIntervalMilliseconds: Int
     let axPartialIntervalMilliseconds: Int
@@ -1436,12 +1441,14 @@ struct CapturePolicy: Equatable, Sendable {
 
     init(
         targetFPS: Int = defaultTargetFPS,
+        sensitivity: ChangeSensitivity = .normal,
         realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds,
         axRefreshIntervalMilliseconds: Int = AppDefaults.axRefreshIntervalMilliseconds,
-        axPartialIntervalMilliseconds: Int = 50,
+        axPartialIntervalMilliseconds: Int = AXPartialPreference.defaultIntervalMilliseconds,
         axSettleMilliseconds: Int = defaultAXSettleMilliseconds
     ) {
         self.targetFPS = Self.targetFPSRange.clamp(targetFPS)
+        self.sensitivity = sensitivity
         self.realtimeOCRIntervalMilliseconds =
             Self.refreshIntervalMillisecondsRange.clamp(realtimeOCRIntervalMilliseconds)
         self.axPartialIntervalMilliseconds = min(2000, max(0, axPartialIntervalMilliseconds))
@@ -1457,6 +1464,7 @@ struct CapturePolicy: Equatable, Sendable {
         return CapturePolicy(
             targetFPS: defaults.object(forKey: targetFPSKey) == nil
                 ? defaultTargetFPS : defaults.integer(forKey: targetFPSKey),
+            sensitivity: ChangeSensitivity.load(from: defaults),
             realtimeOCRIntervalMilliseconds: OCRProviderSettings.load(provider: provider, from: defaults).minimumIntervalMilliseconds,
             axRefreshIntervalMilliseconds: defaults.object(forKey: axRefreshIntervalMillisecondsKey) == nil
                 ? AppDefaults.axRefreshIntervalMilliseconds : defaults.integer(forKey: axRefreshIntervalMillisecondsKey),
@@ -1469,6 +1477,7 @@ struct CapturePolicy: Equatable, Sendable {
     func save(to defaults: UserDefaults = .standard, provider: OCRProvider = .load(), includesOCRInterval: Bool = true) {
         let realtimeOCRIntervalMillisecondsKey = OCRProviderSettings.intervalKey(for: provider)
         defaults.set(targetFPS, forKey: Self.targetFPSKey)
+        defaults.set(sensitivity.rawValue, forKey: ChangeSensitivity.key)
         if includesOCRInterval { defaults.set(realtimeOCRIntervalMilliseconds, forKey: realtimeOCRIntervalMillisecondsKey) }
         defaults.set(axRefreshIntervalMilliseconds, forKey: Self.axRefreshIntervalMillisecondsKey)
         defaults.set(axPartialIntervalMilliseconds, forKey: AXPartialPreference.intervalKey)

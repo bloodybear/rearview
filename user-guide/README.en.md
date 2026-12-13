@@ -186,7 +186,9 @@ You can adjust the mirror and overlay display modes, the mirror window's always-
 
 | Setting | Description |
 | --- | --- |
-| Capture Frame Rate | The rate at which screen changes are checked. Range: 1–30 fps. |
+| Refresh Performance | Choose **Reduce CPU Usage** (6 fps), **Balanced** (12 fps), or **Prioritize Responsiveness** (20 fps). Each preset adjusts the capture rate and the AX, Vision, and Yomi refresh intervals together. Editing a value switches to **Custom**. You can return to your last custom values after trying another preset. |
+| Change Sensitivity | Choose **Low** if small changes during screen sharing cause too many refreshes, or **High** if small edits are missed. The default is **Normal**. This setting is independent of Refresh Performance. Higher sensitivity can increase CPU usage. |
+| Capture Frame Rate | Checks for screen changes at 1–30 fps. Translation time varies with the document and translation engine. |
 | Track Target App Window | Keeps the selection at the same distance from each edge as the target window moves or resizes. |
 | Image Save Folder | The default folder for saved PNG files. |
 | Image Filename Pattern | The filename format used for saved images. |

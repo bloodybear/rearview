@@ -161,6 +161,7 @@ final class SessionCoordinator {
         let receivedAt: UInt64
         let captureScale: Double
         var damage: CaptureDamage? = nil
+        var samples: ChangeSamples? = nil
         var comparison: FrameComparisonImage? = nil
         var changedRegions: [CGRect]? = nil
         var scrollPlan: OCRScrollPlan? = nil
@@ -252,6 +253,7 @@ final class SessionCoordinator {
     private let ocr: any SessionOCRProvider
     private let changes = ChangeDetector()
     private var detectorScope: AXProgressivePresenter.Scope?
+    private var detectorReferenceID: UInt64?
     private var admittedFrame: FrameEnvelope?
     private var recognitionReference: RecognitionReference?
     private var caretExpiry: Task<Void, Never>?
@@ -976,7 +978,7 @@ final class SessionCoordinator {
                     comparison=difference.current
                     var dirty = eligible ? await self.comparisonWorker.planRegions(
                         difference.regions, capture: frame.image, referenceID: baseline?.image.frameID,
-                        reference: self.recognitionReference, damage: frame.damage) : nil
+                        reference: self.recognitionReference, damage: frame.damage, samples: frame.samples) : nil
                     var yomiScroll: OCRScrollPlan?
                     if AXScrollPreference.enabled() {
                         let broad=(difference.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width*$1.height } > CGFloat(frame.image.width*frame.image.height)*0.25
@@ -1310,7 +1312,7 @@ final class SessionCoordinator {
                     await self.ax.commitCollection(requestID:request.diagnosticRequestID)
                     guard !Task.isCancelled, self.generation == activeGeneration,
                           self.contentRevision == activeRevision, self.ocrTaskSequence == sequence else { return }
-                    self.recognitionReference = .init(id: frame.id, image: frame.image)
+                    self.recognitionReference = .init(id: frame.id, image: frame.image, samples: frame.samples)
                     self.axPartialBaseline=(request.diagnosticRequestID,partialKey,comparison,scrollImage,fullEpoch)
                 } else { self.axPartialBaseline=nil }
                 if request.partialReference == nil, (result.status == .complete || self.axPartialBaseline?.requestID == request.diagnosticRequestID), self.axSettleEpoch == collectionEpoch,
@@ -2054,6 +2056,16 @@ final class SessionCoordinator {
         }
         cancelOCRWake()
         capturePolicy = policy
+        if previous.sensitivity != policy.sensitivity {
+            changes.resampleReference(policy.sensitivity)
+            updateCaretExpiry()
+            // ScreenCaptureKit can go quiet after an ignored edit. Recheck
+            // that capture against the same accepted image at the new pitch.
+            if let detectorReferenceID, let latestCapturedFrame,
+               detectorReferenceID != latestCapturedFrame.id, latestFrame == nil {
+                reconsiderLatestCapture()
+            }
+        }
         _ = processPendingAutomaticFrameIfPossible()
         if previous.axSettleInterval != policy.axSettleInterval ||
             previous.axRefreshIntervalMilliseconds != policy.axRefreshIntervalMilliseconds {
@@ -2289,6 +2301,8 @@ final class SessionCoordinator {
             "createsOutputWindow":String(createsOutputWindow),"mirrorWindowExists":String(mirror != nil),"mirrorWindowVisible":String(mirror?.isVisible ?? false),"mirrorWindowFrame":String(describing:mirror?.frame),
             "updateStyle":String(describing:mirrorUpdateStyle),"acceptingFrames":String(acceptingFrames),"workInFlight":String(ocrTask != nil),
             "targetBundleID":captureTarget.application?.bundleIdentifier ?? "all",
+            "changeSensitivity":capturePolicy.sensitivity.rawValue,
+            "motionSearch":MotionSearch.selected.rawValue,
             "captureFPS":String(capturePolicy.targetFPS),"ocrIntervalMilliseconds":String(capturePolicy.realtimeOCRIntervalMilliseconds),
             "axIntervalMilliseconds":String(capturePolicy.axRefreshIntervalMilliseconds),
             "axPartialEnabled":String(AXPartialPreference.enabled()),
@@ -3235,6 +3249,7 @@ final class SessionCoordinator {
     private func resetDetection() {
         changes.reset()
         detectorScope = nil
+        detectorReferenceID = nil
         admittedFrame = nil
         recognitionReference = nil
         caretExpiry?.cancel()
@@ -3256,12 +3271,16 @@ final class SessionCoordinator {
             if deadline > now {
                 do { try await Task.sleep(nanoseconds: deadline - now) } catch { return }
             }
-            guard !Task.isCancelled, let self, self.caretDeadline == deadline,
-                  self.acceptingFrames, !self.captureSuspended, self.selectionSuspension == nil,
-                  !self.modeTransitionInProgress, self.refreshMode == .automatic, !self.paused,
-                  let latest = self.latestCapturedFrame else { return }
-            self.processMirrorFrame(latest)
+            guard !Task.isCancelled, let self, self.caretDeadline == deadline else { return }
+            self.reconsiderLatestCapture()
         }
+    }
+
+    private func reconsiderLatestCapture() {
+        guard acceptingFrames, !captureSuspended, selectionSuspension == nil,
+              !modeTransitionInProgress, refreshMode == .automatic, !paused,
+              let latestCapturedFrame else { return }
+        processMirrorFrame(latestCapturedFrame)
     }
 
     private func prepareFrame(_ frame: inout FrameEnvelope) -> FrameChange {
@@ -3272,22 +3291,35 @@ final class SessionCoordinator {
         let id = frame.id
 #if !LST_EXCLUDE_DEBUG_FEATURES
         let trace = RefreshTrace.shared
-        let change = changes.analyze(frame.image, scale: frame.captureScale, observation: trace.isRecording ? { current, previous in
+        let change = changes.analyze(frame.image, scale: frame.captureScale, sensitivity: capturePolicy.sensitivity, observation: trace.isRecording ? { current, previous in
             trace.detail("grid",frame:id,fields:["threshold":"18","columns":"32","rows":"24"],
                 values:["current":current.map(Double.init),"previous":(previous ?? []).map(Double.init)])
         } : nil)
 #else
-        let change = changes.analyze(frame.image, scale: frame.captureScale)
+        let change = changes.analyze(frame.image, scale: frame.captureScale, sensitivity: capturePolicy.sensitivity)
 #endif
         updateCaretExpiry()
+        frame.samples = changes.samples
         var fields = ["frameID": String(id), "ratio": String(change.changedRatio),
                       "kind": String(describing: change.motion.kind), "reason": change.reason,
-                      "detailRegions": String(change.damage.count)]
-        if let previous = admittedFrame {
-            fields["referenceFrameID"] = String(previous.id)
-            if !change.damage.isEmpty { frame.damage = CaptureDamage(referenceID: previous.id, boxes: change.damage) }
+                      "detailRegions": String(change.damage.count), "sensitivity": capturePolicy.sensitivity.rawValue]
+        if let sample = frame.samples {
+            fields["sampleWidth"] = String(sample.width)
+            fields["sampleHeight"] = String(sample.height)
+            fields["sampleThreshold"] = String(change.sampleThreshold ?? sample.sensitivity.threshold)
         }
-        if changes.candidateDeadline == nil { admittedFrame = frame }
+        if let previous = detectorReferenceID {
+            fields["referenceFrameID"] = String(previous)
+            if !change.damage.isEmpty { frame.damage = CaptureDamage(referenceID: previous, boxes: change.damage) }
+        }
+        if change.changedRatio > 0 {
+            detectorReferenceID = frame.id
+            admittedFrame = frame
+        } else if change.confirmsReference {
+            // A matching stream sample can confirm stability. The comparison
+            // baseline remains the last approved frame until the next change.
+            admittedFrame = frame
+        }
         fields["shiftX"] = String(change.motion.shift.x)
         fields["shiftY"] = String(change.motion.shift.y)
         fields["residual"] = String(change.motion.residual)
@@ -3323,7 +3355,7 @@ final class SessionCoordinator {
             // Unchanged input may let existing work finish. It cannot submit
             // a new preview, withdraw a translation, or start a comparison.
             if pendingAutomaticFrame.value != nil {
-                if !usesAutomaticHybrid, changes.candidateDeadline == nil { storePendingAutomaticFrame(frame) }
+                if !usesAutomaticHybrid, admittedFrame?.id == frame.id { storePendingAutomaticFrame(frame) }
                 _ = processPendingAutomaticFrameIfPossible()
             } else if !usesAXExtraction, comparisonTask == nil, ocrWakeTask == nil, let admittedFrame {
                 scheduleIdleOCRRefinement(admittedFrame)
@@ -3701,7 +3733,7 @@ final class SessionCoordinator {
                 coarseReference: reference, coarseCurrent: result.current, attempt: needsScroll || broadChange) : nil
             let regions = scroll?.plan == nil ? await self.comparisonWorker.planRegions(
                 result.regions, capture: frame.image, referenceID: snapshotFrame,
-                reference: self.recognitionReference, damage: frame.damage) : result.regions
+                reference: self.recognitionReference, damage: frame.damage, samples: frame.samples) : result.regions
             guard self.comparisonSequence == sequence else { return }
             self.comparisonTask = nil
             guard !Task.isCancelled, self.comparisonKey(frame) == key,
@@ -4009,7 +4041,7 @@ final class SessionCoordinator {
             partialSnapshot = OCRPartialSnapshot(batch: batch, key: key, frameID: frame.id,
                 size: CGSize(width: frame.image.width, height: frame.image.height), scale: frame.captureScale,
                 translations: translated, previous: frame.scrollPlan == nil ? partialSnapshot : nil)
-            recognitionReference = .init(id: frame.id, image: frame.image)
+            recognitionReference = .init(id: frame.id, image: frame.image, samples: frame.samples)
             if let candidateComparison {
                 if let appliedRegions, var reference = comparisonReference, reference.key == referenceKey {
                     reference.image = frame.scrollPlan?.comparison ?? reference.image

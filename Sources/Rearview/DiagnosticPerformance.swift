@@ -22,7 +22,9 @@ struct DiagnosticPerformanceHistory {
     static let apiNames: Set<String> = ["AXAttributedStringForRange","AXAttributedStringForTextMarkerRange","AXBoundsForRange","AXBoundsForTextMarkerRange","AXChildren","AXDOMClassList","AXLineTextMarkerRangeForTextMarker","AXManualAccessibility","AXManualAccessibilitySet","AXMultipleAttributes","AXNextLineEndTextMarkerForTextMarker","AXNextTextMarkerForTextMarker","AXParent","AXPosition","AXPreviousLineStartTextMarkerForTextMarker","AXPreviousTextMarkerForTextMarker","AXRole","AXSetMessagingTimeout","AXSize","AXStringForTextMarkerRange","AXSubrole","AXTextMarkerNodeDebugDescription","AXTextMarkerRangeForUIElement","AXTitle","AXUIElementForTextMarker","AXUIElementsForSearchPredicate","AXURL","AXValue","AXWindows"]
     private static let detectorReasons: Set<String> = [
         "initial", "size", "grid", "subcell", "identical", "caret_candidate", "caret_blink",
-        "caret_return", "persistent_bar", "grid_only", "grid_unavailable"
+        "caret_return", "persistent_bar", "grid_only", "grid_unavailable",
+        "sample_equal", "sample_quiet", "sample_change", "small_area", "isolated_samples",
+        "local_detail", "grid_quiet", "diffuse_noise"
     ]
     private static let refreshChoices: [String:Set<String>] = [
         "trigger": ["ax_settle", "refinement", "user", "hybrid_confirmation", "automatic"],
@@ -36,7 +38,11 @@ struct DiagnosticPerformanceHistory {
             guard safeKey(key),value.count <= 128 else { return false }
             if event.name == "ax.settle.started", key == "input" { return value == "stream" || value == "still" }
             if event.name == "refresh.request" { return (key == "frameID" && UInt64(value) != nil) || refreshChoices[key]?.contains(value) == true }
-            if event.name == "change.analyzed", key == "reason" { return detectorReasons.contains(value) }
+            if event.name == "change.analyzed" {
+                if key == "reason" { return detectorReasons.contains(value) }
+                if key == "sensitivity" { return ChangeSensitivity(rawValue: value) != nil }
+                if key == "kind" { return ["initial","unchanged","localOrScroll","scroll","sceneChange"].contains(value) }
+            }
             return (Double(value).map { $0.isFinite } ?? false) || UUID(uuidString:value) != nil || labels.contains(value) || key.hasSuffix(".api") && apiNames.contains(value)
         }
         return DiagnosticEvent(sequence:event.sequence,date:event.date,uptime:event.uptime,name:event.name,frame:event.frame,fields:fields)

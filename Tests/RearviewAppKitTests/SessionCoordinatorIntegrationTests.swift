@@ -2188,7 +2188,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
     func testAdmissionIsIndependentOfEngineAndPresentation() async throws {
         typealias Page = PreviewTestPage
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, OCRPartialPreference.key, AXPartialPreference.key,
+        let keys = [OCRProvider.defaultsKey, AXScrollPreference.key, OCRScrollPreference.key, OCRPartialPreference.key, AXPartialPreference.key,
                     AXCoordinateCorrection.enabledKey, RefreshMode.defaultsKey, RefinementOCRPolicy.automaticStrategyKey]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
@@ -2201,13 +2201,15 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
             RecognizedLine(sourceText: source, normalizedRect: OCRPartialSnapshot.normalized(box, size: Page.bounds.size),
                            confidence: 0.98, background: .lightBackground, foreground: .darkText)
         }
-        for partial in [true, false] {
+        for (partial, scroll) in [(true, true), (true, false), (false, true), (false, false)] {
+            defaults.set(scroll, forKey: OCRScrollPreference.key)
+            defaults.set(scroll, forKey: AXScrollPreference.key)
             defaults.set(partial, forKey: OCRPartialPreference.key)
             defaults.set(partial, forKey: AXPartialPreference.key)
             for choice in [nil, .vision, .yomi, .hybrid] as [OCRProviderChoice?] {
                 (choice ?? .vision).save()
                 for style in MirrorUpdateStyle.allCases {
-                    let label = "\(choice?.rawValue ?? "AX") \(style) partial=\(partial)"
+                    let label = "\(choice?.rawValue ?? "AX") \(style) partial=\(partial) scroll=\(scroll)"
                     let capture = TestCaptureProvider(), output = TestOutputSink()
                     let ocr = TestOCRProvider(batch: makeBatch(lines: lines))
                     let ax = PreviewAXProvider(dy: 0, after: [0,1,2,3])
@@ -2246,6 +2248,13 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                         ["initial","unchanged","unchanged","unchanged","unchanged","localOrScroll"], label)
                     if style == .atomic { XCTAssertEqual(output.frames.count, 2, label) }
                     if choice == nil { XCTAssertTrue(ocr.contexts.isEmpty, label) }
+                    XCTAssertEqual(AXScrollPreference.enabled(), partial && scroll, label)
+                    XCTAssertEqual(OCRScrollPreference.enabled(), partial && scroll, label)
+                    if !partial || !scroll {
+                        XCTAssertFalse(coordinator.diagnostics.events.contains {
+                            $0.name == "ax.scroll.comparison" || $0.name == "ocr.scroll.comparison"
+                        }, label)
+                    }
                     if !partial {
                         XCTAssertTrue(ocr.regions.allSatisfy { $0 == nil }, label)
                         XCTAssertFalse(coordinator.diagnosticSnapshot().events.contains {
@@ -2256,6 +2265,28 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testRaisingSensitivityRechecksTheLastIgnoredEditWithoutAnotherCapture() async throws {
+        let capture = TestCaptureProvider(), output = TestOutputSink()
+        let ocr = TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "設定")]))
+        let coordinator = try await makeCoordinator(capture: capture, ocr: ocr,
+            translator: TestTranslationProvider(translations: ["設定": "설정"]), output: output)
+        await coordinator.setCapturePolicy(CapturePolicy(sensitivity: .normal))
+        capture.emit(OCRPreviewFixture.capture(1).image, frameID: 1, scale: 1)
+        try await waitFor { output.frames.last?.frameID == 1 && coordinator.automaticOCRSettled }
+        capture.emit(OCRPreviewFixture.capture(2, edited: 2, tiny: true).image, frameID: 2, scale: 1)
+        try await waitFor {
+            coordinator.diagnosticSnapshot().events.contains {
+                $0.name == "change.analyzed" && $0.fields["frameID"] == "2" && $0.fields["kind"] == "unchanged"
+            }
+        }
+        XCTAssertEqual(output.frames.last?.frameID, 1)
+        await coordinator.setCapturePolicy(CapturePolicy(sensitivity: .high))
+        try await waitFor { output.frames.last?.frameID == 2 && coordinator.automaticOCRSettled }
+        let draws = output.frames.count
+        await coordinator.setCapturePolicy(CapturePolicy(sensitivity: .normal))
+        XCTAssertEqual(output.frames.count, draws)
     }
 
     func testPermanentStrokeIsProcessedWithoutAnotherCapture() async throws {
@@ -2346,6 +2377,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(b.regions(comparedTo: a), [])
         let ocr = TestOCRProvider(batch: makeBatch(lines: OCRPreviewFixture.lines()))
         try await withHybridCoordinator(ocr: ocr, translator: TestTranslationProvider(translations: [:]), style: .progressive) { coordinator, capture, output in
+            await coordinator.setCapturePolicy(CapturePolicy(sensitivity: .high, realtimeOCRIntervalMilliseconds: 100))
             capture.emit(initial.image, frameID: 1)
             try await waitFor { output.frames.last?.translatedItems.count == 3 && coordinator.automaticOCRSettled }
             let start = output.frames.count

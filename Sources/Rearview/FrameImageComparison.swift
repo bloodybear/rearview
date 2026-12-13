@@ -148,26 +148,31 @@ struct CaptureDamage: Sendable {
 struct RecognitionReference: Sendable {
     let id: UInt64
     let image: CGImage
+    var samples: ChangeSamples? = nil
 }
 
 extension FrameComparisonWorker {
     func planRegions(_ sampled: [CGRect]?, capture: CGImage, referenceID: UInt64?,
-                     reference: RecognitionReference?, damage: CaptureDamage?) -> [CGRect]? {
+                     reference: RecognitionReference?, damage: CaptureDamage?, samples: ChangeSamples? = nil) -> [CGRect]? {
         guard var regions = sampled, let referenceID else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: capture.width, height: capture.height)
         guard !regions.contains(where: { $0.contains(bounds) }) else { return regions }
-        let exact: [CGRect]
+        let additional: [CGRect]
         if let damage, damage.referenceID == referenceID {
-            exact = damage.boxes
+            additional = damage.boxes
         } else {
             // A queued edit can predate the latest detector pair. Even a
             // nonempty sample can miss a second edit elsewhere on the page.
             guard let reference, reference.id == referenceID,
-                  let before = FramePixels(reference.image), let after = FramePixels(capture),
-                  before.compatible(after) else { return nil }
-            exact = before.difference(to: after).boxes
+                  reference.image.width == capture.width, reference.image.height == capture.height,
+                  let after = samples ?? ChangeSamples(capture, scale: 1, sensitivity: .high) else { return nil }
+            let cached = reference.samples
+            let compatible = cached?.width == after.width && cached?.height == after.height
+            guard let before = compatible ? cached : ChangeSamples(reference.image, scale: after.scale,
+                                                                    sensitivity: after.sensitivity) else { return nil }
+            additional = after.bands(since: before, size: bounds.size)
         }
-        for box in exact where !regions.contains(where: { $0.contains(box) }) {
+        for box in additional where !regions.contains(where: { $0.contains(box) }) {
             // Give an appended glyph enough context to invalidate the old line.
             let padded = box.insetBy(dx: -16, dy: -16).intersection(bounds)
             if let i = regions.firstIndex(where: { $0.intersects(padded) }) {

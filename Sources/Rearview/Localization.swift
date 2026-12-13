@@ -280,6 +280,17 @@ Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올�
 영역 테두리 불투명도	Area Border Opacity	範囲枠線の不透明度
 선택 영역 테두리와 이동 탭의 투명도를 조절합니다.	Adjusts the transparency of the selection border and move tab.	選択範囲の枠線と移動タブの透明度を調整します。
 캡처	Capture	キャプチャ
+갱신 성능	Refresh Performance	更新パフォーマンス
+CPU 절약	Reduce CPU Usage	CPU使用量を抑える
+균형	Balanced	バランス
+반응 속도 우선	Prioritize Responsiveness	応答速度を優先
+사용자 지정	Custom	カスタム
+캡처 속도와 AX·Vision·Yomi 갱신 간격을 함께 조정합니다. 개별 값을 바꾸면 사용자 지정으로 전환됩니다.	Sets the capture rate and AX, Vision, and Yomi intervals together. Editing a value switches to Custom.	キャプチャ速度とAX・Vision・Yomiの更新間隔をまとめて調整します。個別に変更するとカスタムに切り替わります。
+변화 감지 민감도	Change Sensitivity	変化検出の感度
+낮음	Low	低
+보통	Normal	標準
+높음	High	高
+낮추면 화면 공유 중 잦은 갱신을 줄이지만 작은 글자 변화를 놓칠 수 있습니다. 높이면 작은 편집에 더 빠르게 반응하며 CPU 사용량이 늘 수 있습니다.	Lower sensitivity reduces updates during screen sharing but may miss small text changes. Higher sensitivity picks up smaller edits and may use more CPU.	感度を下げると画面共有中の更新は減りますが、小さな文字の変化を見逃すことがあります。上げると細かな編集を検出しやすくなり、CPU使用量が増える場合があります。
 화면 캡처 속도	Capture Frame Rate	画面キャプチャ速度
 화면 변화를 확인할 초당 프레임 수입니다. 설정 범위는 1–30fps입니다.	Frames per second used to check for screen changes. Range: 1–30 fps.	画面の変化を確認する1秒あたりのフレーム数です。範囲は1～30fpsです。
 창 추적 대기 중	Waiting for window tracking	ウィンドウ追跡待機中

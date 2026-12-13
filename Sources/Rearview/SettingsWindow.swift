@@ -197,6 +197,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var toolbarHotKeyRemoveButtons: [ToolbarShortcutAction: NSButton] = [:]
     private var selectionShortcutButtons: [SelectionShortcutAction: NSButton] = [:]
     private var selectionShortcutRemoveButtons: [SelectionShortcutAction: NSButton] = [:]
+    private let refreshPresetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sensitivityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let captureFPSField = NSTextField()
     private let captureFPSStepper = NSStepper()
     private let imageSaveDirectoryField = NSTextField(labelWithString: "")
@@ -569,7 +571,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             makePreferenceRow(title: L10n.text("비활성 테두리 불투명도"), description: L10n.text("테두리가 마우스 입력을 통과시킬 때의 불투명도입니다."), control: makeNumberControl(field: inactiveRegionBorderOpacityField, stepper: inactiveRegionBorderOpacityStepper, unit: "%")),
         ])
 
+        refreshPresetPopup.removeAllItems()
+        refreshPresetPopup.addItems(withTitles: RefreshPreset.allCases.map(\.title))
+        refreshPresetPopup.autoenablesItems = false
+        refreshPresetPopup.target = self
+        refreshPresetPopup.action = #selector(refreshPresetChanged(_:))
+        sensitivityPopup.removeAllItems()
+        sensitivityPopup.addItems(withTitles: ChangeSensitivity.allCases.map(\.title))
+        sensitivityPopup.target = self
+        sensitivityPopup.action = #selector(sensitivityChanged(_:))
         let captureSection = makeSection(title: L10n.text("캡처"), rows: [
+            makePreferenceRow(title: L10n.text("갱신 성능"), description: L10n.text("캡처 속도와 AX·Vision·Yomi 갱신 간격을 함께 조정합니다. 개별 값을 바꾸면 사용자 지정으로 전환됩니다."), control: refreshPresetPopup),
+            makePreferenceRow(title: L10n.text("변화 감지 민감도"), description: L10n.text("낮추면 화면 공유 중 잦은 갱신을 줄이지만 작은 글자 변화를 놓칠 수 있습니다. 높이면 작은 편집에 더 빠르게 반응하며 CPU 사용량이 늘 수 있습니다."), control: sensitivityPopup),
             makePreferenceRow(title: L10n.text("화면 캡처 속도"), description: L10n.text("화면 변화를 확인할 초당 프레임 수입니다. 설정 범위는 1–30fps입니다."), control: makeNumberControl(field: captureFPSField, stepper: captureFPSStepper, unit: "fps")),
             makePreferenceRow(title: L10n.text("타겟 앱 창 추적"), description: L10n.text("대상 창이 이동하거나 크기가 바뀌면 선택 영역도 창의 네 변과 같은 간격을 유지합니다."), control: targetApplicationTracking),
             makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("이미지를 저장할 폴더를 선택합니다."), control: makeImageSaveDirectoryControl()),
@@ -818,6 +831,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         partialAXIntervalField.isEnabled = AXPartialPreference.enabled()
         partialAXIntervalStepper.isEnabled = AXPartialPreference.enabled()
         scrollAXSwitch.isEnabled = AXPartialPreference.enabled()
+        updatePresetSelection()
         onCapturePolicyChange?(CapturePolicy.load())
     }
 
@@ -841,6 +855,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if sender as AnyObject === partialIntervalStepper { partialIntervalField.integerValue = partialIntervalStepper.integerValue }
         UserDefaults.standard.set(min(2000, max(0, partialIntervalField.integerValue)), forKey: OCRProviderSettings.partialIntervalKey(for: OCRProvider.load()))
         updateOCRProviderControls()
+        updatePresetSelection()
         onCapturePolicyChange?(CapturePolicy.load())
     }
 
@@ -1437,6 +1452,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
+    private func updatePresetSelection() {
+        let preset = RefreshTiming.load().preset
+        refreshPresetPopup.selectItem(withTitle: preset.title)
+        refreshPresetPopup.item(withTitle: RefreshPreset.custom.title)?.isEnabled =
+            preset == .custom || RefreshTiming.savedCustom() != nil
+    }
+
+    @objc private func refreshPresetChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard RefreshPreset.allCases.indices.contains(index) else { return }
+        RefreshPreset.allCases[index].apply()
+        refresh()
+        onCapturePolicyChange?(CapturePolicy.load())
+    }
+
+    @objc private func sensitivityChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard ChangeSensitivity.allCases.indices.contains(index) else { return }
+        UserDefaults.standard.set(ChangeSensitivity.allCases[index].rawValue, forKey: ChangeSensitivity.key)
+        onCapturePolicyChange?(CapturePolicy.load())
+    }
+
     @objc private func capturePolicyChanged(_ sender: Any?) {
         if sender as AnyObject === captureFPSStepper {
             captureFPSField.integerValue = captureFPSStepper.integerValue
@@ -1449,17 +1486,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         let policy = CapturePolicy(
             targetFPS: captureFPSField.integerValue,
+            sensitivity: ChangeSensitivity.load(),
             realtimeOCRIntervalMilliseconds: ocrIntervalField.integerValue,
             axRefreshIntervalMilliseconds: axIntervalField.integerValue,
             axPartialIntervalMilliseconds: AXPartialPreference.interval(),
             axSettleMilliseconds: axSettleField.integerValue
         )
-        updateCapturePolicyControls(policy)
         policy.save(includesOCRInterval: sender as AnyObject === ocrIntervalField || sender as AnyObject === ocrIntervalStepper)
+        updateCapturePolicyControls(policy)
         onCapturePolicyChange?(policy)
     }
 
     private func updateCapturePolicyControls(_ policy: CapturePolicy) {
+        updatePresetSelection()
+        sensitivityPopup.selectItem(withTitle: policy.sensitivity.title)
         captureFPSField.integerValue = policy.targetFPS
         captureFPSStepper.integerValue = policy.targetFPS
         ocrIntervalField.integerValue = policy.realtimeOCRIntervalMilliseconds
