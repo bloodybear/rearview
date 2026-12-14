@@ -1,10 +1,47 @@
 import Foundation
 import AppKit
 import Testing
-@testable import Rearview
+@_spi(Testing) @testable import Rearview
 
 @Suite
 struct MirrorGeometryTests {
+    @Test func correctedTextCapacityRespectsNeighboursAndBounds() {
+        let bounds=CGRect(x:0,y:0,width:500,height:300)
+        let source=CGRect(x:20,y:100,width:200,height:20)
+        let neighbour=source.offsetBy(dx:0,dy:25)
+        let boxes=[source,neighbour]
+        let base=mirrorInitialTextRect(sourceRect:source,inside:bounds)
+        #expect(mirrorCorrectedTextRect(sourceRect:source,sourceIndex:0,otherRects:boxes,inside:bounds,percent:100)==base)
+        let enlarged=mirrorCorrectedTextRect(sourceRect:source,sourceIndex:0,otherRects:boxes,inside:bounds,percent:150)
+        let other=mirrorCorrectedTextRect(sourceRect:neighbour,sourceIndex:1,otherRects:boxes,inside:bounds,percent:150)
+        #expect(enlarged.maxY <= other.minY)
+        #expect(enlarged.contains(source))
+        #expect(enlarged.midY==source.midY)
+        let edge=CGRect(x:20,y:0,width:200,height:20)
+        #expect(bounds.contains(mirrorCorrectedTextRect(sourceRect:edge,sourceIndex:0,otherRects:[edge],inside:bounds,percent:150)))
+    }
+    #if DEBUG
+    @MainActor @Test func fontCorrectionChangesCachedFontAndRestoresOriginal() {
+        #expect(NativeMirrorViewTesting.verifiesFontCorrectionCache())
+    }
+
+    @MainActor @Test func trackedResizeLifecycleInDetachedProductionView() {
+        #expect(NativeMirrorViewTesting.verifiesTrackedResizeLifecycle())
+    }
+    #endif
+
+    @Test func trackedResizeRetainsScaleAndTopAnchor() {
+        let original = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let oldBounds = original
+        let expanded = CGRect(x: 0, y: 0, width: 600, height: 300)
+        let first = trackedResizeImageRect(reference: original, previousBounds: oldBounds, bounds: expanded)
+        #expect(first == CGRect(x: 0, y: 100, width: 400, height: 200))
+        let shrunk = CGRect(x: 0, y: 0, width: 250, height: 120)
+        let second = trackedResizeImageRect(reference: first, previousBounds: expanded, bounds: shrunk)
+        #expect(second == CGRect(x: 0, y: -80, width: 400, height: 200))
+        #expect(trackedResizeImageRect(reference: second, previousBounds: shrunk, bounds: oldBounds) == original)
+    }
+
     @Test func searchMatcherAndTextAssemblerHandleLiteralRegexAndInvalidQueries() {
         if case .success(let matches) = MirrorSearchMatcher.matches(
             in: "Hello hello 123", query: "hello", caseSensitive: false, regex: false
@@ -273,6 +310,10 @@ struct MirrorGeometryTests {
         #expect(MirrorProcessingStatus.translating(completed: 2, total: 5).title == "번역 중 2/5")
         #expect(MirrorProcessingStatus.completed(failures: 0).title == "완료")
         #expect(MirrorProcessingStatus.completed(failures: 1).title == "완료 · 1줄 실패")
+        #expect(MirrorProcessingStatus.axCompleted(translationFailures: 0, imageFailures: 0, extractionIncomplete: true).title == "완료 · AX 추출 미완료")
+        #expect(MirrorProcessingStatus.axCompleted(translationFailures: 2, imageFailures: 1, extractionIncomplete: true).title == "완료 · 번역 2건 실패 · 이미지 처리 1건 실패 · AX 추출 미완료")
+        #expect(MirrorProcessingStatus.axCompleted(translationFailures: 0, imageFailures: 0, extractionIncomplete: false).title == "완료")
+        #expect(!MirrorProcessingStatus.axCompleted(translationFailures: 0, imageFailures: 0, extractionIncomplete: true).isProcessing)
         #expect(MirrorProcessingStatus.recognizing.isProcessing)
         #expect(MirrorProcessingStatus.translating(completed: 1, total: 2).isProcessing)
         #expect(!MirrorProcessingStatus.completed(failures: 0).isProcessing)

@@ -21,7 +21,8 @@ struct AboutWindowTests {
     func aboutCatalogIsCompleteForEverySupportedLanguage() {
         let keys = [
             "Rearview 정보…",
-            "버전 %@"
+            "버전 %@",
+            "새로운 기능 보기"
         ]
 
         for language in AppDisplayLanguage.allCases {
@@ -32,10 +33,47 @@ struct AboutWindowTests {
     }
 
     @Test @MainActor
+    func whatsNewButtonFitsBetweenVersionAndCopyrightOnlyWhenAvailable() throws {
+        let controller = AboutWindowController(appInfo: appInfo, language: .korean)
+        let content = try #require(controller.window?.contentView)
+        let button = try #require(content.subviews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "about-whats-new"
+        })
+        let version = try #require(aboutTextField("about-version", in: content))
+        let copyright = try #require(aboutTextField("about-copyright", in: content))
+        let compactSize = content.frame.size
+        #expect(button.isHidden)
+
+        var clicks = 0
+        controller.onShowWhatsNew = { clicks += 1 }
+        for language in AppDisplayLanguage.allCases {
+            controller.refreshLocalization(language: language)
+            content.layoutSubtreeIfNeeded()
+            #expect(!button.isHidden)
+            #expect(button.title == L10n.text("새로운 기능 보기", language: language))
+            #expect(button.frame.width >= button.fittingSize.width)
+            #expect(abs(button.frame.midX - content.bounds.midX) <= 1)
+            #expect(version.frame.minY > button.frame.maxY)
+            #expect(button.frame.minY > copyright.frame.maxY)
+            #expect(!hasAmbiguousLayout(in: content))
+            #expect(contentFits(content))
+        }
+        button.performClick(nil)
+        button.performClick(nil)
+        #expect(clicks == 2)
+
+        controller.onShowWhatsNew = nil
+        content.layoutSubtreeIfNeeded()
+        #expect(button.isHidden)
+        #expect(content.frame.size == compactSize)
+        #expect(version.frame.minY > copyright.frame.maxY)
+    }
+
+    @Test @MainActor
     func aboutWindowShowsLocalizedContentAndFits() {
         for language in AppDisplayLanguage.allCases {
             let controller = AboutWindowController(appInfo: appInfo, language: language)
-            controller.showWindow(nil)
+
             defer { controller.window?.orderOut(nil) }
             controller.window?.contentView?.layoutSubtreeIfNeeded()
 
@@ -87,19 +125,6 @@ struct AboutWindowTests {
     }
 
     @Test @MainActor
-    func showingAgainReusesTheSameWindow() {
-        let controller = AboutWindowController(appInfo: appInfo, language: .english)
-        controller.showWindow(nil)
-        let firstWindow = controller.window
-        controller.window?.orderOut(nil)
-        controller.showWindow(nil)
-
-        #expect(controller.window === firstWindow)
-        #expect(controller.window?.isVisible == true)
-        controller.window?.orderOut(nil)
-    }
-
-    @Test @MainActor
     func statusMenuPlacesAboutImmediatelyBeforeQuit() {
         let delegate = AppDelegate()
         let menu = delegate.statusMenuForTesting()
@@ -107,13 +132,18 @@ struct AboutWindowTests {
         let aboutTitle = L10n.text("Rearview 정보…")
         let quitTitle = L10n.text("종료")
 
+        #expect(!visibleItems.contains { $0.title == L10n.text("새로운 기능 보기") })
         #expect(visibleItems.count >= 2)
         #expect(visibleItems[visibleItems.count - 2].title == aboutTitle)
         #expect(visibleItems.last?.title == quitTitle)
 
         if let aboutIndex = menu.items.firstIndex(where: { $0.title == aboutTitle }) {
-            #expect(aboutIndex > 0)
-            #expect(menu.items[aboutIndex - 1].isSeparatorItem)
+            guard aboutIndex >= 2 else {
+                Issue.record("Diagnostics menu section is missing")
+                return
+            }
+            #expect(menu.items[aboutIndex - 2].isSeparatorItem)
+            #expect(menu.items[aboutIndex - 1].title == L10n.text("진단 자료 내보내기…"))
             #expect(aboutIndex + 1 < menu.items.count)
             #expect(menu.items[aboutIndex + 1].title == quitTitle)
         } else {

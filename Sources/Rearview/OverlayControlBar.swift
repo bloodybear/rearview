@@ -1,4 +1,5 @@
 import AppKit
+import NotionAXCore
 
 @MainActor
 private final class OverlayControlBarDragView: NSView {
@@ -139,12 +140,15 @@ private final class OverlayControlBarContainerView: NSView {
 enum OverlayControlBarItemID: String, CaseIterable, Sendable {
     case application
     case displayMode
+    case extractionMode
     case translationDirection
     case protectNonSourceText
+    case translateEnglish
     case refreshMode
     case mouseEvents
     case pause
     case translate
+    case originalView
     case copyAll
     case copyImage
     case saveImage
@@ -158,6 +162,7 @@ enum OverlayControlBarItemID: String, CaseIterable, Sendable {
     case docking
     case opacity
     case debug
+    case refreshTrace
 }
 
 enum OverlayControlBarItemGroup: Equatable, Sendable {
@@ -168,11 +173,14 @@ enum OverlayControlBarItemGroup: Equatable, Sendable {
 enum OverlayControlBarOverflowPresentation: Sendable {
     case applicationMenu
     case displayModeAction
+    case extractionModeAction
     case translationDirectionAction
     case protectNonSourceTextAction
+    case translateEnglishAction
     case refreshModeMenu
     case pauseAction
     case translateAction
+    case originalViewAction
     case copyAllAction
     case copyImageAction
     case saveImageAction
@@ -187,6 +195,7 @@ enum OverlayControlBarOverflowPresentation: Sendable {
     case dockingMenu
     case opacityPopover
     case debugAction
+    case refreshTraceAction
 }
 
 struct OverlayControlBarItemDefinition: Sendable {
@@ -237,6 +246,7 @@ enum OverlayControlBarCatalog {
               width: OverlayControlBarMetrics.applicationWidth,
               compactWidth: OverlayControlBarMetrics.applicationCompactWidth,
               overflowPresentation: .applicationMenu),
+        .init(id: .extractionMode, group: .leading, width: OverlayControlBarMetrics.iconControlWidth, overflowPresentation: .extractionModeAction),
         .init(id: .displayMode, group: .leading,
               width: OverlayControlBarMetrics.displayModeWidth,
               compactWidth: OverlayControlBarMetrics.iconControlWidth,
@@ -245,6 +255,9 @@ enum OverlayControlBarCatalog {
               width: OverlayControlBarMetrics.displayModeWidth,
               compactWidth: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .translationDirectionAction),
+        .init(id: .translateEnglish, group: .leading,
+              width: OverlayControlBarMetrics.iconControlWidth,
+              overflowPresentation: .translateEnglishAction),
         .init(id: .protectNonSourceText, group: .leading,
               width: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .protectNonSourceTextAction),
@@ -258,6 +271,8 @@ enum OverlayControlBarCatalog {
               overflowPresentation: .pauseAction),
         .init(id: .translate, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .translateAction),
+        .init(id: .originalView, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
+              overflowPresentation: .originalViewAction, modes: [.overlay]),
         .init(id: .copyAll, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .copyAllAction),
         .init(id: .copyImage, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
@@ -283,8 +298,18 @@ enum OverlayControlBarCatalog {
         .init(id: .opacity, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
               overflowPresentation: .opacityPopover),
         .init(id: .debug, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth,
-              overflowPresentation: .debugAction, requiresDebugFeatures: true)
+              overflowPresentation: .debugAction, requiresDebugFeatures: true),
+        .init(id: .refreshTrace, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth, overflowPresentation: .refreshTraceAction, requiresDebugFeatures: true)
     ]
+
+    static let clipboardItems: [OverlayControlBarItemDefinition] = {
+        let allowed: Set<OverlayControlBarItemID> = [
+            .translationDirection, .translateEnglish, .protectNonSourceText, .originalView,
+            .copyAll, .copyImage, .saveImage, .search, .selection,
+            .zoomOut, .zoomActual, .zoomIn, .fitWindowToContent, .opacity
+        ]
+        return items.filter { allowed.contains($0.id) }
+    }()
 
     static func availableItems(
         displayMode: TranslationDisplayMode = .overlay,
@@ -323,12 +348,15 @@ func overlayControlBarShortcutSource(
     switch id {
     case .application: .toolbar(.applicationCapture)
     case .displayMode: .toolbar(.displayMode)
+    case .extractionMode: .toolbar(.extractionMode)
     case .translationDirection: .toolbar(.translationDirection)
+    case .translateEnglish: .toolbar(.translateEnglish)
     case .protectNonSourceText: .toolbar(.protectNonSourceText)
     case .refreshMode: .toolbar(.refreshMode)
     case .mouseEvents: .toolbar(.modeSpecificDisplayControl)
     case .pause: .toolbar(.sessionControlSingleKey)
     case .translate: .immediateTranslation
+    case .originalView: .toolbar(.overlayOriginalView)
     case .copyAll: .toolbar(.copyAll)
     case .copyImage: .toolbar(.copyImage)
     case .saveImage: .toolbar(.saveImage)
@@ -340,7 +368,7 @@ func overlayControlBarShortcutSource(
     case .fitWindowToContent: .toolbar(.fitWindowToContent)
     case .followSelectionSize: .toolbar(.followSelectionSize)
     case .debug: .toolbar(.debugOverlay)
-    case .docking, .opacity: nil
+    case .docking, .opacity, .refreshTrace: nil
     }
 }
 
@@ -818,6 +846,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     enum Hosting {
         case overlayPanel
         case mirrorToolbar
+        case clipboardToolbar
     }
 
     private let hosting: Hosting
@@ -833,7 +862,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private var backgroundOpacity: CGFloat
     private var activeBackgroundOpacity: CGFloat
     private var overlayOpacity: CGFloat
-    private var activeOverlayOpacity: CGFloat
+    private var inactiveRegionBorderOpacity: CGFloat
     private var translationBackgroundOpacity: CGFloat
     private var regionBorderOpacity: CGFloat
     private var displayMode: TranslationDisplayMode
@@ -853,6 +882,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private var followsSelectionSize = MirrorFollowsSelectionSize.load()
     private var mirrorDocking = MirrorDockingState.load()
     private var embeddedInMirrorToolbar = false
+    private weak var presentedMenu: NSMenu?
+    private var sessionActive = true
     private var commandHoldMonitor: Any?
     private var commandHoldWorkItem: DispatchWorkItem?
     private var shortcutHintPanels: [OverlayControlBarHintPanel] = []
@@ -877,10 +908,20 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         frame: .zero, pullsDown: false
     )
     private let displayModeButton = OverlayControlBarButton()
+    private let extractionModeButton = OverlayControlBarButton()
+    private var extractionMode: TextExtractionMode = .ax
+    var screenRect: CGRect? { container.window.map { $0.convertToScreen(container.convert(container.bounds, to: nil)) } }
+    var onExtractionModeToggle: (() -> Void)?
+    @objc private func toggleExtractionMode() { onExtractionModeToggle?() }
     private let translationDirectionButton = OverlayControlBarButton()
+    private let englishButton = OverlayControlBarButton()
+    private var includesEnglish = EnglishTranslationPreference.load()
     private let protectNonSourceTextButton = OverlayControlBarButton()
     private let refreshModeButton = OverlayControlBarButton()
     private let pauseButton = OverlayControlBarButton()
+    private let originalViewButton = OverlayControlBarButton()
+    private var originalView = false
+    var onOriginalViewToggle: (() -> Void)?
     private let translateButton = OverlayControlBarButton()
     private let copyButton = OverlayControlBarButton()
     private let copyImageButton = OverlayControlBarButton()
@@ -895,6 +936,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private let followSelectionSizeButton = OverlayControlBarButton()
     private let dockingButton = OverlayControlBarButton()
     private let opacityButton = OverlayControlBarButton()
+    private let traceButton = OverlayControlBarButton()
     private let debugButton = OverlayControlBarButton()
     private let overflowButton = OverlayControlBarButton()
     private let overflowControlHost = OverlayControlBarControlHost()
@@ -912,13 +954,13 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private weak var overlayOpacitySlider: NSSlider?
     private weak var translationBackgroundOpacitySlider: NSSlider?
     private weak var controlBarOpacitySlider: NSSlider?
-    private weak var activeOverlayOpacitySlider: NSSlider?
+    private weak var inactiveRegionBorderOpacitySlider: NSSlider?
     private weak var activeControlBarOpacitySlider: NSSlider?
     private weak var regionBorderOpacitySlider: NSSlider?
     private weak var overlayOpacityLabel: NSTextField?
     private weak var translationBackgroundOpacityLabel: NSTextField?
     private weak var controlBarOpacityLabel: NSTextField?
-    private weak var activeOverlayOpacityLabel: NSTextField?
+    private weak var inactiveRegionBorderOpacityLabel: NSTextField?
     private weak var activeControlBarOpacityLabel: NSTextField?
     private weak var regionBorderOpacityLabel: NSTextField?
 
@@ -927,9 +969,14 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         didSet { onGeometryChange?(frame, docking) }
     }
     var frame: CGRect { panel?.frame ?? .zero }
+    var isVisibleOnActiveSpace: Bool {
+        guard let panel else { return false }
+        return panel.isVisible && panel.isOnActiveSpace
+    }
     var currentDocking: OverlayControlBarDocking { docking }
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
+    var onEnglishTranslationToggle: (() -> Void)?
     var onNonSourceTextProtectionToggle: (() -> Void)?
     var onApplicationCaptureChange: ((CaptureApplication?) -> Void)?
     var onApplicationListRequest: (() -> Void)?
@@ -952,7 +999,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     var onOverlayOpacityChange: ((CGFloat) -> Void)?
     var onTranslationBackgroundOpacityChange: ((CGFloat) -> Void)?
     var onControlBarOpacityChange: ((CGFloat) -> Void)?
-    var onActiveOverlayOpacityChange: ((CGFloat) -> Void)?
+    var onInactiveRegionBorderOpacityChange: ((CGFloat) -> Void)?
     var onActiveControlBarOpacityChange: ((CGFloat) -> Void)?
     var onRegionBorderOpacityChange: ((CGFloat) -> Void)?
     var onOCRDebugOverlayToggle: (() -> Void)?
@@ -961,7 +1008,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     init(
         selection: CGRect, screen: NSScreen, displayMode: TranslationDisplayMode,
         overlayOpacity: CGFloat, translationBackgroundOpacity: CGFloat,
-        controlBarOpacity: CGFloat, activeOverlayOpacity: CGFloat,
+        controlBarOpacity: CGFloat, inactiveRegionBorderOpacity: CGFloat,
         activeControlBarOpacity: CGFloat, regionBorderOpacity: CGFloat,
         ignoresMouseEvents: Bool, hosting: Hosting = .overlayPanel
     ) {
@@ -977,7 +1024,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         selectionFrame = selection
         self.displayMode = displayMode
         self.overlayOpacity = OverlayOpacity.clamp(overlayOpacity)
-        self.activeOverlayOpacity = OverlayActiveOpacity.clamp(activeOverlayOpacity)
+        self.inactiveRegionBorderOpacity = RegionBorderInactiveOpacity.clamp(inactiveRegionBorderOpacity)
         self.translationBackgroundOpacity = MirrorBackgroundOpacity.clamp(
             translationBackgroundOpacity
         )
@@ -1101,9 +1148,15 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             translationDirectionButton, symbol: "arrow.left.arrow.right", toolTip: L10n.text("번역 방향 전환"),
             action: #selector(toggleTranslationDirection)
         )
+        configureButton(extractionModeButton, symbol: "text.alignleft", toolTip: "AX", action: #selector(toggleExtractionMode))
         translationDirectionButton.imagePosition = .imageLeading
         translationDirectionButton.imageHugsTitle = true
         translationDirectionButton.alignment = .center
+        configureButton(englishButton, symbol: "character", toolTip: L10n.text("영어 문장도 번역"),
+                        action: #selector(toggleEnglishTranslation))
+        englishButton.image = nil
+        englishButton.title = "EN"
+        englishButton.imagePosition = .noImage
         configureButton(
             protectNonSourceTextButton, symbol: "shield.lefthalf.filled",
             toolTip: L10n.text("원문 외 텍스트 보호 전환"),
@@ -1125,6 +1178,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 L10n.text("현재 영역 즉시 번역")
             ),
             action: #selector(translateImmediately)
+        )
+        configureButton(
+            originalViewButton, symbol: "eye", toolTip: L10n.text("원본 보기"),
+            action: #selector(toggleOriginalView)
         )
         configureButton(
             copyButton, symbol: "doc.on.doc", toolTip: toolbarShortcutToolTip(
@@ -1198,6 +1255,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             opacityButton, symbol: opacityControlSymbolName, toolTip: L10n.text("불투명도 조절"),
             action: #selector(showOpacityControlsFromButton(_:))
         )
+        configureButton(traceButton, symbol: "record.circle", toolTip: "갱신 추적 시작", action: #selector(toggleRefreshTrace))
         configureButton(
             debugButton, symbol: "ladybug.fill", toolTip: toolbarShortcutToolTip(
                 L10n.text("OCR 디버그 오버레이"), action: .debugOverlay
@@ -1251,7 +1309,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 }
             }
         case .grouped:
-            let executionIDs: Set<OverlayControlBarItemID> = [.pause, .translate]
+            let executionIDs: Set<OverlayControlBarItemID> = [.pause, .translate, .originalView]
             let resultIDs: Set<OverlayControlBarItemID> = [
                 .copyAll, .copyImage, .saveImage, .search, .selection
             ]
@@ -1360,11 +1418,14 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         switch id {
         case .application: applicationPopup
         case .displayMode: displayModeButton
+        case .extractionMode: extractionModeButton
         case .translationDirection: translationDirectionButton
+        case .translateEnglish: englishButton
         case .protectNonSourceText: protectNonSourceTextButton
         case .refreshMode: refreshModeButton
         case .pause: pauseButton
         case .translate: translateButton
+        case .originalView: originalViewButton
         case .copyAll: copyButton
         case .copyImage: copyImageButton
         case .saveImage: saveImageButton
@@ -1378,6 +1439,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         case .followSelectionSize: followSelectionSizeButton
         case .docking: dockingButton
         case .opacity: opacityButton
+        case .refreshTrace: traceButton
         case .debug: debugButton
         }
     }
@@ -1518,6 +1580,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    private var hintLevel: NSWindow.Level {
+        if hosting == .clipboardToolbar { return RegionWindowLevel.settings }
+        return panel?.level ?? RegionWindowLevel.controlBar
+    }
+
     private func scheduleHoverToolTip(for view: NSView) {
         dismissHoverToolTip()
         guard let text = tooltipText(for: view), !text.isEmpty else { return }
@@ -1532,7 +1599,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                   view.window?.isVisible == true,
                   let text = self.tooltipText(for: view), !text.isEmpty else { return }
             let panel = OverlayControlBarHintPanel(text: text, alignment: .left)
-            panel.level = self.panel?.level ?? RegionWindowLevel.controlBar
+            panel.level = self.hintLevel
             self.hoverToolTipPanel = panel
             self.visibleHoverToolTipView = view
             self.positionShortcutHint(panel, relativeTo: view)
@@ -1586,7 +1653,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                   let title = shortcutTitle(for: source),
                   let host = controlHosts[definition.id], !host.isHidden else { continue }
             let hint = OverlayControlBarHintPanel(text: title)
-            hint.level = panel?.level ?? RegionWindowLevel.controlBar
+            hint.level = hintLevel
             shortcutHintPanels.append(hint)
             positionShortcutHint(hint, relativeTo: host)
             hint.orderFrontRegardless()
@@ -1595,7 +1662,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
            let title = shortcutTitle(for: .toolbar(.stopTranslation)) {
             let hint = OverlayControlBarHintPanel(text: title)
             shortcutHintPanels.append(hint)
-            hint.level = panel?.level ?? RegionWindowLevel.controlBar
+            hint.level = hintLevel
             positionShortcutHint(hint, relativeTo: closeControlHost)
             hint.orderFrontRegardless()
         }
@@ -1647,6 +1714,46 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         return image.withSymbolConfiguration(configuration) ?? image
     }
 
+    func setSessionReady(_ ready: Bool) {
+        for id in OverlayControlBarItemID.allCases { control(for: id).isEnabled = ready }
+        overflowButton.isEnabled = ready
+        if ready {
+            updateAllPresentation()
+            setCopyImageEnabled(false)
+        }
+    }
+
+    func setSessionActive(_ active: Bool, hide: Bool = true) {
+        sessionActive = active
+        if !active {
+            presentedMenu?.cancelTrackingWithoutAnimation()
+            applicationPopup.menu?.cancelTrackingWithoutAnimation()
+            presentedMenu = nil
+            opacityPopover?.close()
+            opacityPopover = nil
+            dragging = false
+            dragStartSelection = nil
+            dragStartPoint = nil
+            pointerInsideControlBar = false
+        }
+        cancelCommandHoldHints()
+        dismissHoverToolTip()
+        if let commandHoldMonitor {
+            NSEvent.removeMonitor(commandHoldMonitor)
+            self.commandHoldMonitor = nil
+        }
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didResignActiveNotification, object: nil)
+        if active {
+            configureAppActiveObservers()
+            configureCommandHoldHints()
+        } else if hide {
+            self.hide()
+        }
+    }
+
     func show() {
         guard let panel else { return }
         updateFrame(display: false)
@@ -1662,7 +1769,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     func takeContentViewForMirrorToolbar(width: CGFloat) -> NSView {
-        precondition(hosting == .mirrorToolbar)
+        precondition(hosting != .overlayPanel)
         embeddedInMirrorToolbar = true
         updateFlexibleSpacerMinimumWidth()
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -1686,7 +1793,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     func releaseContentViewFromMirrorToolbar() {
-        precondition(hosting == .mirrorToolbar)
+        precondition(hosting != .overlayPanel)
         embeddedInMirrorToolbar = false
         updateFlexibleSpacerMinimumWidth()
         container.removeFromSuperview()
@@ -1725,6 +1832,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     ) {
         self.applications = applications
         selectedApplication = selected
+        setExtractionMode(extractionMode)
         rebuildApplicationPopup()
         if let overflowApplicationMenu {
             rebuildOverflowApplicationMenu(overflowApplicationMenu)
@@ -1744,6 +1852,28 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         updateAllPresentation()
     }
 
+    private var extractionModeTooltip: String {
+        if extractionMode == .ocr { return L10n.text("OCR 모드 · 클릭하여 AX로 전환") }
+        if TextExtractionPreference.effective(.ax, bundleIdentifier: selectedApplication?.bundleIdentifier) == .ax { return L10n.text("AX 모드 · 클릭하여 OCR로 전환") }
+        return selectedApplication == nil ? L10n.text("AX 선택 · 모든 앱 대상에서는 OCR 사용 · 클릭하여 OCR로 전환") : L10n.text("AX 선택 · 현재 앱은 미지원하여 OCR 사용 · 클릭하여 OCR로 전환")
+    }
+    func setExtractionMode(_ mode: TextExtractionMode) {
+        extractionMode = mode
+        let label = extractionModeTooltip
+        let base = symbol(mode == .ax ? "text.alignleft" : "viewfinder", description: label)
+        if mode == .ax && TextExtractionPreference.effective(.ax, bundleIdentifier: selectedApplication?.bundleIdentifier) != .ax {
+            let size = NSSize(width: 20, height: 20)
+            extractionModeButton.image = NSImage(size: size, flipped: false) { rect in
+                base.draw(in: rect.insetBy(dx: 2, dy: 2))
+                NSGraphicsContext.current?.cgContext.clear(CGRect(x: 12, y: 0, width: 8, height: 8))
+                NSImage(systemSymbolName: "nosign", accessibilityDescription: nil)?.draw(in: NSRect(x: 12, y: 0, width: 8, height: 8))
+                return true
+            }
+            extractionModeButton.image?.isTemplate = true
+        } else { extractionModeButton.image = base }
+        setTooltip(toolbarShortcutToolTip(label, action: .extractionMode), for: extractionModeButton)
+        extractionModeButton.setAccessibilityLabel(label)
+    }
     func setTranslationDirection(_ direction: TranslationDirection) {
         translationDirection = direction
         translationDirectionButton.image = symbol(
@@ -1757,7 +1887,19 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             action: .translationDirection
         ), for: translationDirectionButton)
         translationDirectionButton.setAccessibilityLabel(translationDirectionButton.toolTip ?? direction.title)
+        setIncludesEnglish(includesEnglish)
         applyCompactButtonPresentation()
+    }
+
+    func setIncludesEnglish(_ enabled: Bool) {
+        includesEnglish = enabled
+        englishButton.state = enabled ? .on : .off
+        englishButton.contentTintColor = enabled ? .controlAccentColor : .labelColor
+        let label = L10n.text("영어 문장도 번역")
+        setTooltip(toolbarShortcutToolTip(label + " · " + (translationDirection.targetLocale.languageCode?.identifier ?? ""),
+            action: .translateEnglish), for: englishButton)
+        englishButton.setAccessibilityLabel(label)
+        englishButton.setAccessibilityValue(enabled ? 1 : 0)
     }
 
     func setProtectsNonSourceText(_ enabled: Bool) {
@@ -1868,10 +2010,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         overlayOpacityLabel?.stringValue = percent(overlayOpacity)
     }
 
-    func setActiveOverlayOpacity(_ opacity: CGFloat) {
-        activeOverlayOpacity = OverlayActiveOpacity.clamp(opacity)
-        activeOverlayOpacitySlider?.doubleValue = Double(activeOverlayOpacity)
-        activeOverlayOpacityLabel?.stringValue = percent(activeOverlayOpacity)
+    func setInactiveRegionBorderOpacity(_ opacity: CGFloat) {
+        inactiveRegionBorderOpacity = RegionBorderInactiveOpacity.clamp(opacity)
+        inactiveRegionBorderOpacitySlider?.doubleValue = Double(inactiveRegionBorderOpacity)
+        inactiveRegionBorderOpacityLabel?.stringValue = percent(inactiveRegionBorderOpacity)
     }
 
     func setTranslationBackgroundOpacity(_ opacity: CGFloat) {
@@ -1905,10 +2047,13 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         updateDockedAppearance()
         updateBackgroundPresentation()
         updateDisplayModePresentation()
+        setExtractionMode(extractionMode)
         setTranslationDirection(translationDirection)
+        setIncludesEnglish(includesEnglish)
         setProtectsNonSourceText(protectsNonSourceText)
         updateRefreshPresentation()
         updatePausePresentation()
+        updateOriginalViewPresentation()
         updateSelectionPresentation()
         updateMouseEventIgnoringPresentation()
         setFollowSelectionSize(followsSelectionSize)
@@ -1980,7 +2125,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             ? L10n.text("자동 갱신 · 클릭하여 수동으로 전환")
             : L10n.text("수동 갱신 · 클릭하여 자동으로 전환"), action: .refreshMode),
             for: refreshModeButton)
-        pauseButton.isEnabled = automatic
+        pauseButton.isEnabled = automatic && !originalView
         refreshModeButton.contentTintColor = regionPresentationColor(for: presentationState)
         translateButton.contentTintColor = automatic
             ? .labelColor : regionPresentationColor(for: .manual)
@@ -2029,7 +2174,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         setTooltip(toolbarShortcutToolTip(
             doesNotIgnoreMouseEvents
                 ? L10n.text("마우스 무시 안 함 · 클릭하여 무시")
-                : L10n.text("마우스 무시 중 · 클릭하여 무시 안 함"),
+                : L10n.text("마우스 무시 중 · 지정 기능키로 일시 조작 · 클릭하여 무시 안 함"),
             action: .modeSpecificDisplayControl
         ), for: mouseEventsButton)
         mouseEventsButton.setAccessibilityLabel(
@@ -2040,8 +2185,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     func refreshShortcutToolTips() {
+        updateOriginalViewPresentation()
         updateDisplayModePresentation()
+        setExtractionMode(extractionMode)
         setTranslationDirection(translationDirection)
+        setIncludesEnglish(includesEnglish)
         setProtectsNonSourceText(protectsNonSourceText)
         updateRefreshPresentation()
         updatePausePresentation()
@@ -2089,11 +2237,15 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         refreshShortcutToolTips()
     }
 
+#if DEBUG
+    var visibleItemsForTesting: [OverlayControlBarItemID] { responsiveLayout.visibleItemIDs }
+    var overflowItemsForTesting: [OverlayControlBarItemID] { responsiveLayout.overflowItemIDs }
+#endif
+
     private func updateResponsivePresentation(for width: CGFloat) {
-        let availableItems = OverlayControlBarCatalog.availableItems(
-            displayMode: displayMode,
-            debugFeaturesEnabled: debugFeaturesEnabled
-        )
+        let availableItems = hosting == .clipboardToolbar
+            ? OverlayControlBarCatalog.clipboardItems
+            : OverlayControlBarCatalog.availableItems(displayMode: displayMode, debugFeaturesEnabled: debugFeaturesEnabled)
         let presentation = overlayControlBarResponsivePresentation(
             width: width,
             items: availableItems,
@@ -2116,7 +2268,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             controlHosts[definition.id]?.isHidden = !visibleIDs.contains(definition.id)
         }
         if OverlayControlBarTuning.itemGrouping == .grouped {
-            executionControlsGroup.isHidden = ![.pause, .translate].contains {
+            executionControlsGroup.isHidden = ![.pause, .translate, .originalView].contains {
                 visibleIDs.contains($0)
             }
             resultControlsGroup.isHidden = ![
@@ -2269,7 +2421,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func activateForInteraction() {
+    func activateForInteraction() {
         NSApp.activate(ignoringOtherApps: true)
         if embeddedInMirrorToolbar {
             container.window?.makeKeyAndOrderFront(nil)
@@ -2335,6 +2487,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onTranslationDirectionChange?(translationDirection.toggled)
     }
 
+    @objc private func toggleEnglishTranslation() { onEnglishTranslationToggle?() }
+
     @objc private func toggleNonSourceTextProtection() {
         onNonSourceTextProtectionToggle?()
     }
@@ -2343,6 +2497,28 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onRefreshModeChange?(refreshMode == .automatic ? .manual : .automatic)
     }
 
+    private var originalViewLabel: String {
+        guard originalView else { return L10n.text("원본 보기") }
+        return hosting == .clipboardToolbar ? L10n.text("번역문 보기") : L10n.text("오버레이 재개")
+    }
+
+    func setOriginalView(_ enabled: Bool) {
+        originalView = enabled
+        updateOriginalViewPresentation()
+        guard hosting != .clipboardToolbar else { return }
+        updateRefreshPresentation()
+        for button in [translateButton, searchButton, selectionButton, debugButton] {
+            button.isEnabled = !enabled
+        }
+    }
+
+    private func updateOriginalViewPresentation() {
+        originalViewButton.image = symbol(originalView ? "eye.slash" : "eye", description: originalViewLabel)
+        originalViewButton.setAccessibilityLabel(originalViewLabel)
+        setTooltip(toolbarShortcutToolTip(originalViewLabel, action: .overlayOriginalView), for: originalViewButton)
+    }
+
+    @objc private func toggleOriginalView() { onOriginalViewToggle?() }
     @objc private func togglePause() { onPauseChange?(!paused) }
     @objc private func translateImmediately() { onImmediateTranslation?() }
     @objc private func copyAll() { onCopyAll?() }
@@ -2361,6 +2537,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     @objc private func toggleFollowSelectionSize() { onFollowSelectionSizeToggle?() }
     @objc private func showDockingMenu(_ sender: NSButton) {
         let menu = makeDockingMenu()
+        presentedMenu = menu
+        defer { presentedMenu = nil }
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
 
@@ -2391,16 +2569,22 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     @objc private func showOverflowMenu(_ sender: NSButton) {
         onApplicationListRequest?()
         let menu = makeOverflowMenu()
+        presentedMenu = menu
+        defer { presentedMenu = nil }
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
 
     private func makeOverflowMenu() -> NSMenu {
         let menu = NSMenu(title: L10n.text("번역 세션 제어"))
+        menu.autoenablesItems = false
         for id in responsiveLayout.overflowItemIDs {
             guard let definition = OverlayControlBarCatalog.items.first(where: {
                 $0.id == id
             }) else { continue }
             let item = overflowMenuItem(for: definition)
+            if hosting != .clipboardToolbar, originalView, [.pause, .translate, .copyAll, .copyImage, .saveImage, .search, .selection, .debug].contains(id) {
+                item.isEnabled = false
+            }
             item.representedObject = id.rawValue
             applyOverflowMenuShortcut(for: id, to: item)
             menu.addItem(item)
@@ -2448,11 +2632,18 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 symbol: displayMode == .overlay ? "macwindow" : "macwindow.on.rectangle",
                 action: #selector(toggleDisplayMode)
             )
+        case .extractionModeAction:
+            return actionMenuItem(extractionModeTooltip, symbol: extractionMode == .ax ? "text.alignleft" : "viewfinder", action: #selector(toggleExtractionMode))
         case .translationDirectionAction:
             return actionMenuItem(
                 L10n.format("번역 방향: %@", translationDirection.title), symbol: "arrow.left.arrow.right",
                 action: #selector(toggleTranslationDirection)
             )
+        case .translateEnglishAction:
+            let item = actionMenuItem(L10n.text("영어 문장도 번역"), symbol: "character",
+                                      action: #selector(toggleEnglishTranslation))
+            item.state = includesEnglish ? .on : .off
+            return item
         case .protectNonSourceTextAction:
             let item = actionMenuItem(
                 protectsNonSourceText
@@ -2489,6 +2680,9 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             )
             pauseItem.isEnabled = refreshMode == .automatic
             return pauseItem
+        case .originalViewAction:
+            return actionMenuItem(originalViewLabel, symbol: originalView ? "eye.slash" : "eye",
+                                  action: #selector(toggleOriginalView))
         case .translateAction:
             return actionMenuItem(
                 L10n.text("즉시 번역"), symbol: "bolt.fill", action: #selector(translateImmediately)
@@ -2573,6 +2767,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 L10n.text("불투명도 조절…"), symbol: opacityControlSymbolName,
                 action: #selector(showOpacityControlsFromMenu)
             )
+        case .refreshTraceAction:
+            let item = actionMenuItem(traceButton.toolTip ?? "갱신 추적", symbol: "record.circle", action: #selector(toggleRefreshTrace))
+            item.isEnabled = traceButton.isEnabled
+            return item
         case .debugAction:
             let debugItem = actionMenuItem(
                 L10n.text("OCR 디버그 오버레이"), symbol: "ladybug",
@@ -2633,6 +2831,19 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onRefreshModeChange?(sender.tag == 0 ? .automatic : .manual)
     }
 
+    func setRefreshTraceState(recording: Bool, finishing: Bool) {
+        traceButton.image = symbol(recording ? "stop.circle.fill" : "record.circle", description: "갱신 추적")
+        traceButton.contentTintColor = recording ? .systemRed : .labelColor
+        traceButton.isEnabled = !finishing
+        let title = finishing ? "갱신 추적 저장 중…" : recording ? "갱신 추적 종료" : "갱신 추적 시작"
+        setTooltip(title, for: traceButton)
+        traceButton.setAccessibilityLabel(title)
+    }
+    @objc private func toggleRefreshTrace() {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        NotificationCenter.default.post(name: Notification.Name("RearviewToggleRefreshTrace"), object: nil)
+#endif
+    }
     @objc private func toggleOCRDebugOverlay() { onOCRDebugOverlayToggle?() }
 
     @objc private func showOpacityControlsFromMenu() {
@@ -2647,6 +2858,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     private func presentOpacityPopover(relativeTo anchor: NSView) {
+        guard sessionActive else { return }
         opacityPopover?.close()
         let popover = NSPopover()
         popover.behavior = .transient
@@ -2662,28 +2874,35 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             )
             translationBackgroundOpacitySlider = backgroundRow.slider
             translationBackgroundOpacityLabel = backgroundRow.valueLabel
-            let borderRow = makeOpacityRow(
-                title: L10n.text("선택 영역 테두리"), value: regionBorderOpacity,
-                minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
-            )
-            regionBorderOpacitySlider = borderRow.slider
-            regionBorderOpacityLabel = borderRow.valueLabel
-            rows.append(contentsOf: [backgroundRow.view, borderRow.view])
+            rows.append(backgroundRow.view)
+            if hosting != .clipboardToolbar {
+                let borderRow = makeOpacityRow(
+                    title: L10n.text("활성 테두리"), value: regionBorderOpacity,
+                    minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
+                )
+                regionBorderOpacitySlider = borderRow.slider
+                regionBorderOpacityLabel = borderRow.valueLabel
+                let inactiveBorderRow = makeOpacityRow(title: L10n.text("비활성 테두리"), value: inactiveRegionBorderOpacity,
+                    minimum: 0, action: #selector(inactiveRegionBorderOpacityChanged(_:)))
+                inactiveRegionBorderOpacitySlider = inactiveBorderRow.slider
+                inactiveRegionBorderOpacityLabel = inactiveBorderRow.valueLabel
+                rows.append(contentsOf: [borderRow.view, inactiveBorderRow.view])
+            }
         } else {
             let overlayRow = makeOpacityRow(
-                title: L10n.text("비활성 번역 표시 영역"), value: overlayOpacity,
+                title: L10n.text("번역 표시 영역"), value: overlayOpacity,
                 minimum: OverlayOpacity.range.lowerBound,
                 action: #selector(overlayOpacityChanged(_:))
             )
             overlayOpacitySlider = overlayRow.slider
             overlayOpacityLabel = overlayRow.valueLabel
-            let activeOverlayRow = makeOpacityRow(
-                title: L10n.text("활성 번역 표시 영역"), value: activeOverlayOpacity,
-                minimum: OverlayActiveOpacity.range.lowerBound,
-                action: #selector(activeOverlayOpacityChanged(_:))
+            let inactiveBorderRow = makeOpacityRow(
+                title: L10n.text("비활성 테두리"), value: inactiveRegionBorderOpacity,
+                minimum: RegionBorderInactiveOpacity.range.lowerBound,
+                action: #selector(inactiveRegionBorderOpacityChanged(_:))
             )
-            activeOverlayOpacitySlider = activeOverlayRow.slider
-            activeOverlayOpacityLabel = activeOverlayRow.valueLabel
+            inactiveRegionBorderOpacitySlider = inactiveBorderRow.slider
+            inactiveRegionBorderOpacityLabel = inactiveBorderRow.valueLabel
             let controlBarRow = makeOpacityRow(
                 title: L10n.text("비활성 컨트롤 바"), value: backgroundOpacity,
                 minimum: OverlayControlBarOpacity.range.lowerBound,
@@ -2699,14 +2918,14 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             activeControlBarOpacitySlider = activeControlBarRow.slider
             activeControlBarOpacityLabel = activeControlBarRow.valueLabel
             let borderRow = makeOpacityRow(
-                title: L10n.text("선택 영역 테두리"), value: regionBorderOpacity,
+                title: L10n.text("활성 테두리"), value: regionBorderOpacity,
                 minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
             )
             regionBorderOpacitySlider = borderRow.slider
             regionBorderOpacityLabel = borderRow.valueLabel
             rows.append(contentsOf: [
-                overlayRow.view, activeOverlayRow.view, controlBarRow.view,
-                activeControlBarRow.view, borderRow.view
+                overlayRow.view, controlBarRow.view, activeControlBarRow.view,
+                borderRow.view, inactiveBorderRow.view
             ])
         }
 
@@ -2718,9 +2937,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         stack.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         stack.frame = CGRect(
             x: 0, y: 0, width: OpacityPopoverMetrics.width,
-            height: displayMode == .mirror
-                ? OpacityPopoverMetrics.doubleRowHeight
-                : OpacityPopoverMetrics.fiveRowHeight
+            height: stack.fittingSize.height
         )
         controller.view = stack
         popover.contentViewController = controller
@@ -2770,11 +2987,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onTranslationBackgroundOpacityChange?(value)
     }
 
-    @objc private func activeOverlayOpacityChanged(_ sender: NSSlider) {
-        let value = OverlayActiveOpacity.clamp(CGFloat(sender.doubleValue))
-        activeOverlayOpacity = value
-        activeOverlayOpacityLabel?.stringValue = percent(value)
-        onActiveOverlayOpacityChange?(value)
+    @objc private func inactiveRegionBorderOpacityChanged(_ sender: NSSlider) {
+        let value = RegionBorderInactiveOpacity.clamp(CGFloat(sender.doubleValue))
+        inactiveRegionBorderOpacity = value
+        inactiveRegionBorderOpacityLabel?.stringValue = percent(value)
+        onInactiveRegionBorderOpacityChange?(value)
     }
 
     @objc private func controlBarOpacityChanged(_ sender: NSSlider) {
@@ -2906,7 +3123,15 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             "overlay control bar: tooltip panel must not animate when ordered"
         )
 
-        let wideWidth: CGFloat = 800
+        // Fit every catalog item at its full text width, including developer controls.
+        let wideItems = OverlayControlBarCatalog.availableItems(
+            displayMode: .overlay, debugFeaturesEnabled: true
+        )
+        let wideWidth = OverlayControlBarMetrics.horizontalInset * 2
+            + OverlayControlBarMetrics.dragHandleWidth
+            + OverlayControlBarMetrics.closeWidth
+            + wideItems.reduce(CGFloat.zero) { $0 + $1.width }
+            + CGFloat(wideItems.count + 2) * OverlayControlBarMetrics.itemSpacing
         setDebugFeaturesEnabled(true)
         panel?.setFrame(
             CGRect(x: 0, y: 0, width: wideWidth, height: OverlayControlBarMetrics.height),
@@ -2991,6 +3216,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             )
         }
 
+        panel?.setFrame(
+            CGRect(x: 0, y: 0, width: wideWidth, height: OverlayControlBarMetrics.height),
+            display: false
+        )
         updateResponsivePresentation(for: wideWidth)
         container.layoutSubtreeIfNeeded()
         record(
@@ -3150,7 +3379,7 @@ func overlayControlBarContractViolationsForSelfTest() -> [String] {
         overlayOpacity: 1,
         translationBackgroundOpacity: 1,
         controlBarOpacity: 0.8,
-        activeOverlayOpacity: 1,
+        inactiveRegionBorderOpacity: 1,
         activeControlBarOpacity: 1,
         regionBorderOpacity: 1,
         ignoresMouseEvents: true
@@ -3171,7 +3400,7 @@ func mirrorControlBarContractViolationsForSelfTest() -> [String] {
         overlayOpacity: 1,
         translationBackgroundOpacity: 1,
         controlBarOpacity: 0.2,
-        activeOverlayOpacity: 1,
+        inactiveRegionBorderOpacity: 1,
         activeControlBarOpacity: 0.4,
         regionBorderOpacity: 1,
         ignoresMouseEvents: true,

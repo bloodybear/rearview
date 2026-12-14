@@ -1,5 +1,6 @@
 import Foundation
 import NaturalLanguage
+import NotionAXCore
 
 enum JapaneseDetectionReason: String, Codable, Sendable, Equatable {
     case kanaDetected
@@ -63,7 +64,7 @@ enum LanguageProtector {
 
     static func makeTranslationPlan(
         for source: String, direction: TranslationDirection,
-        protectNonSourceText: Bool = true
+        protectNonSourceText: Bool = true, preserveCodeSyntax: Bool = false
     ) -> TranslationPlan {
         guard protectNonSourceText else {
             return source.isEmpty
@@ -72,6 +73,11 @@ enum LanguageProtector {
                     source: source,
                     segments: [TextSegment(kind: .translate, text: source)]
                 )
+        }
+        if preserveCodeSyntax {
+            return TranslationPlan(source:source,segments:AXCodeTextSegments.split(source,korean:direction == .koreanToJapanese).map {
+                TextSegment(kind:$0.translates ? .translate : .preserve,text:$0.text)
+            })
         }
         guard direction == .koreanToJapanese else { return makeTranslationPlan(for: source) }
         var raw: [(kind: TextSegmentKind, text: String)] = []
@@ -171,7 +177,8 @@ enum LanguageProtector {
         // A punctuation-only translate segment contains no Japanese meaning. Merge it
         // into an adjacent preserved segment instead of sending it to the model.
         var segments: [TextSegment] = []
-        for (index, item) in raw.enumerated() {
+        for index in raw.indices {
+            let item = raw[index]
             let hasJapanese = item.text.unicodeScalars.contains { isKana($0) || isHan($0) }
             if item.kind == .translate, !hasJapanese {
                 if !segments.isEmpty {

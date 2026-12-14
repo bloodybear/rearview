@@ -31,12 +31,25 @@ struct AboutAppInfo: Equatable {
 @MainActor
 final class AboutWindowController: NSWindowController {
     static let githubURL = URL(string: "https://github.com/bloodybear/rearview")!
+    private static let compactSize = NSSize(width: 360, height: 240)
+
+    var onShowWhatsNew: (() -> Void)? {
+        didSet {
+            let hidden = onShowWhatsNew == nil
+            guard whatsNewButton.isHidden != hidden else { return }
+            whatsNewButton.isHidden = hidden
+            var size = Self.compactSize
+            if !hidden { size.height += 42 }
+            window?.setContentSize(size)
+        }
+    }
 
     private let appInfo: AboutAppInfo
     private var language: AppDisplayLanguage
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let versionLabel = NSTextField(labelWithString: "")
+    private lazy var whatsNewButton = NSButton(title: "", target: self, action: #selector(showWhatsNew))
     private let copyrightLabel = NSTextField(labelWithString: "")
     private let githubLink = NSTextField(labelWithString: "")
 
@@ -47,14 +60,14 @@ final class AboutWindowController: NSWindowController {
         self.appInfo = appInfo
         self.language = language
 
-        let rootView = NSView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
+        let rootView = NSView(frame: CGRect(origin: .zero, size: Self.compactSize))
         let viewController = NSViewController()
         viewController.view = rootView
 
         let window = NSWindow(contentViewController: viewController)
         window.title = "Rearview"
         window.styleMask = [.titled, .closable]
-        window.setContentSize(CGSize(width: 360, height: 240))
+        window.setContentSize(Self.compactSize)
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
@@ -72,6 +85,10 @@ final class AboutWindowController: NSWindowController {
         refreshContent()
     }
 
+    @objc private func showWhatsNew() {
+        onShowWhatsNew?()
+    }
+
     private func configureView(in rootView: NSView) {
         iconView.image = NSApp.applicationIconImage
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -84,6 +101,9 @@ final class AboutWindowController: NSWindowController {
         versionLabel.font = .systemFont(ofSize: 13)
         versionLabel.alignment = .center
         versionLabel.setAccessibilityIdentifier("about-version")
+
+        whatsNewButton.isHidden = true
+        whatsNewButton.setAccessibilityIdentifier("about-whats-new")
 
         copyrightLabel.font = .systemFont(ofSize: 11)
         copyrightLabel.textColor = .secondaryLabelColor
@@ -98,35 +118,34 @@ final class AboutWindowController: NSWindowController {
         githubLink.lineBreakMode = .byTruncatingMiddle
         githubLink.setAccessibilityIdentifier("about-github-link")
 
-        [iconView, nameLabel, versionLabel, copyrightLabel, githubLink].forEach {
+        [iconView, nameLabel, versionLabel, whatsNewButton, copyrightLabel, githubLink].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
-        }
-
-        [iconView, nameLabel, versionLabel, copyrightLabel, githubLink].forEach {
             rootView.addSubview($0)
         }
 
         NSLayoutConstraint.activate([
-            nameLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 24),
-            nameLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -24),
-            nameLabel.heightAnchor.constraint(equalToConstant: 28),
-            nameLabel.centerYAnchor.constraint(equalTo: rootView.centerYAnchor, constant: 15),
             iconView.widthAnchor.constraint(equalToConstant: 96),
             iconView.heightAnchor.constraint(equalToConstant: 96),
             iconView.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: rootView.centerYAnchor, constant: -51),
+            iconView.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 21),
+            nameLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 24),
+            nameLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -24),
+            nameLabel.heightAnchor.constraint(equalToConstant: 28),
+            nameLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 4),
             versionLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 24),
             versionLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -24),
             versionLabel.heightAnchor.constraint(equalToConstant: 18),
-            versionLabel.centerYAnchor.constraint(equalTo: rootView.centerYAnchor, constant: 40),
+            versionLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 2),
+            whatsNewButton.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
+            whatsNewButton.centerYAnchor.constraint(equalTo: versionLabel.centerYAnchor, constant: 32),
             copyrightLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 24),
             copyrightLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -24),
             copyrightLabel.heightAnchor.constraint(equalToConstant: 18),
-            copyrightLabel.centerYAnchor.constraint(equalTo: rootView.centerYAnchor, constant: 62),
+            copyrightLabel.bottomAnchor.constraint(equalTo: githubLink.topAnchor, constant: -10),
             githubLink.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 24),
             githubLink.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -24),
             githubLink.heightAnchor.constraint(equalToConstant: 18),
-            githubLink.centerYAnchor.constraint(equalTo: rootView.centerYAnchor, constant: 90)
+            githubLink.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -21)
         ])
     }
 
@@ -136,6 +155,7 @@ final class AboutWindowController: NSWindowController {
 
         nameLabel.stringValue = "Rearview"
         versionLabel.stringValue = L10n.format("버전 %@", appInfo.version, language: language)
+        whatsNewButton.title = L10n.text("새로운 기능 보기", language: language)
         copyrightLabel.stringValue = appInfo.copyright
         githubLink.attributedStringValue = NSAttributedString(
             string: Self.githubURL.absoluteString,

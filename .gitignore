@@ -3,9 +3,43 @@
 .swiftpm-cache/
 .swiftpm-config/
 .swiftpm-security/
+/.swiftpm/xcode/
 dist/
 *.xcuserstate
 DerivedData/
 .idea/
 .local/
 .codegraph/
+
+# Developer-local Notion fixture state
+notion-fixtures/state.json
+notion-fixtures/state.json.lock
+notion-fixtures/.state-*.tmp
+notion-fixtures/**/__pycache__/
+
+# Local screen scenario runs (screenshots and AX observations)
+notion-fixtures/runs/
+notion-fixtures/captures/
+notion-fixtures/scenarios/**/.scenario-*
+notion-fixtures/scenarios/**/*test*.json
+
+# Developer-local AX prototype observations
+notion-fixtures/evaluations/
+
+# Local inputs for the next release
+/release-draft/
+
+# Machine-specific scripts and settings
+/scripts/local/
+
+# Python script-test bytecode
+Tests/ScriptTests/__pycache__/
+
+# Local screen captures and recordings (never include in commits)
+/*.mov
+/*.mp4
+/*.png
+/*.jpg
+/*.jpeg
+/*.gif
+/*.webp

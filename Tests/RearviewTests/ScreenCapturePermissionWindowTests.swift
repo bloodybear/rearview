@@ -4,6 +4,17 @@ import Testing
 
 @Suite
 struct ScreenCapturePermissionWindowTests {
+    @Test @MainActor
+    func accessibilityRequiresPermissionAndClosingQuits() {
+        let controller = ScreenCapturePermissionWindowController(kind: .accessibility, language: .english)
+        var quits = 0
+        controller.onQuit = { quits += 1 }
+        #expect(button("accessibility-permission-skip", in: controller.window?.contentView) == nil)
+        #expect(button("accessibility-permission-quit", in: controller.window?.contentView)?.title == "Quit App")
+        #expect(controller.windowShouldClose(controller.window!) == false)
+        #expect(quits == 1)
+    }
+
     @Test
     func permissionCatalogIsCompleteForEverySupportedLanguage() {
         let keys = [
@@ -16,6 +27,9 @@ struct ScreenCapturePermissionWindowTests {
             "화면 기록 권한이 확인되었습니다",
             "%@을 눌러 번역할 화면 영역을 선택하세요. 메뉴바의 Rearview 아이콘에서 ‘영역 선택…’을 선택해 시작할 수도 있습니다.",
             "메뉴바의 Rearview 아이콘에서 ‘영역 선택…’을 선택해 시작하세요.",
+            "손쉬운 사용 권한",
+            "창 추적과 AX 텍스트 수집을 위해 손쉬운 사용 권한이 필요합니다. 시스템 설정에서 Rearview의 권한을 켜 주세요.",
+            "앱 종료",
             "확인"
         ]
         for language in AppDisplayLanguage.allCases {
@@ -26,14 +40,14 @@ struct ScreenCapturePermissionWindowTests {
     }
 
     @Test @MainActor
-    func bothPermissionWindowsHaveCompleteLocalizedLayouts() {
+    func permissionWindowsHaveCompleteLocalizedLayouts() {
         for language in AppDisplayLanguage.allCases {
             for kind in ScreenCapturePermissionWindowKind.allCases {
                 let controller = ScreenCapturePermissionWindowController(
                     kind: kind,
                     language: language
                 )
-                controller.showWindow(nil)
+
                 defer { controller.window?.orderOut(nil) }
                 controller.window?.contentView?.layoutSubtreeIfNeeded()
 
@@ -41,7 +55,7 @@ struct ScreenCapturePermissionWindowTests {
                 #expect(textField(
                     "screen-capture-permission-title", in: controller.window?.contentView
                 )?.stringValue == L10n.text(
-                    "화면 기록 권한이 필요합니다", language: language
+                    kind == .accessibility ? "손쉬운 사용 권한" : "화면 기록 권한이 필요합니다", language: language
                 ))
                 #expect(textField(
                     "screen-capture-permission-message", in: controller.window?.contentView
@@ -183,7 +197,10 @@ struct ScreenCapturePermissionWindowTests {
         #expect(quitRequests == 2)
 
         recovery.showPermissionConfirmed(selectionShortcutTitle: "⇧⌘1")
-        #expect(recovery.windowShouldClose(recovery.window!) == true)
+        var confirmations = 0
+        recovery.onConfirmPermission = { confirmations += 1 }
+        #expect(recovery.windowShouldClose(recovery.window!) == false)
+        #expect(confirmations == 1)
         #expect(quitRequests == 2)
     }
 

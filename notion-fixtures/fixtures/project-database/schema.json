@@ -1,0 +1,96 @@
+{
+  "properties": {
+    "件名": {
+      "title": {}
+    },
+    "備考": {
+      "rich_text": {}
+    },
+    "状態": {
+      "status": {
+        "options": [
+          {
+            "name": "Not started",
+            "color": "default",
+            "group": "To-do"
+          },
+          {
+            "name": "In progress",
+            "color": "blue",
+            "group": "In progress"
+          },
+          {
+            "name": "Done",
+            "color": "green",
+            "group": "Complete"
+          },
+          {
+            "name": "担当者による申請内容の確認と追加資料の提出を待っています",
+            "color": "orange",
+            "group": "In progress"
+          }
+        ]
+      }
+    },
+    "優先度": {
+      "select": {
+        "options": [
+          {
+            "name": "高",
+            "color": "red"
+          },
+          {
+            "name": "中",
+            "color": "yellow"
+          },
+          {
+            "name": "低",
+            "color": "blue"
+          }
+        ]
+      }
+    },
+    "分類": {
+      "multi_select": {
+        "options": [
+          {
+            "name": "文字と座標",
+            "color": "purple"
+          },
+          {
+            "name": "表示と折り返し",
+            "color": "green"
+          },
+          {
+            "name": "意味の保持",
+            "color": "orange"
+          }
+        ]
+      }
+    },
+    "見積時間": {
+      "number": {
+        "format": "number"
+      }
+    },
+    "確認済み": {
+      "checkbox": {}
+    },
+    "予定": {
+      "date": {}
+    },
+    "参照先": {
+      "url": {}
+    },
+    "見積時間の二倍": {
+      "formula": {
+        "expression": "prop(\"見積時間\") * 2"
+      }
+    },
+    "申請内容の確認と追加資料の提出に必要な見積時間の二倍": {
+      "formula": {
+        "expression": "prop(\"見積時間\") * 2"
+      }
+    }
+  }
+}

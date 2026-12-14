@@ -1,4 +1,5 @@
 import AppKit
+import NotionAXCore
 import Carbon
 import ServiceManagement
 
@@ -75,10 +76,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onMirrorBackgroundOpacityChange: ((CGFloat) -> Void)?
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
     var onDisplayLanguageChange: ((AppDisplayLanguage) -> Void)?
+    var onExtractionModeChange: ((TextExtractionMode) -> Void)?
+    let extractionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    @objc func changeExtractionMode() {
+        onExtractionModeChange?(extractionPopup.indexOfSelectedItem == 0 ? .ax : .ocr)
+    }
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
+    var onEnglishTranslationChange: ((Bool) -> Void)?
     var onNonSourceTextProtectionChange: ((Bool) -> Void)?
     var onOverlayOpacityChange: ((CGFloat) -> Void)?
-    var onActiveOverlayOpacityChange: ((CGFloat) -> Void)?
+    var onInactiveRegionBorderOpacityChange: ((CGFloat) -> Void)?
     var onOverlayControlBarOpacityChange: ((CGFloat) -> Void)?
     var onActiveOverlayControlBarOpacityChange: ((CGFloat) -> Void)?
     var onOverlayMouseEventIgnoringChange: ((Bool) -> Void)?
@@ -91,16 +98,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onMirrorUpdateStyleChange: ((MirrorUpdateStyle) -> Void)?
     var onSelectionHotKeyChange: ((SelectionHotKey) -> Bool)?
     var onImmediateTranslationHotKeyChange: ((ImmediateTranslationHotKey) -> Bool)?
+    var onClipboardTranslationHotKeyChange: ((SelectionHotKey) -> Bool)?
     var onMirrorActivationHotKeyChange: ((MirrorActivationHotKey) -> Bool)?
     var onHotKeyRecordingChange: ((Bool) -> Void)?
     var onSelectionHotKeyRemove: (() -> Bool)?
     var onImmediateTranslationHotKeyRemove: (() -> Bool)?
+    var onClipboardTranslationHotKeyRemove: (() -> Bool)?
     var onMirrorActivationHotKeyRemove: (() -> Bool)?
     var onToolbarHotKeyChange: ((ToolbarShortcutAction, ToolbarHotKey) -> Bool)?
     var onToolbarHotKeyRemove: ((ToolbarShortcutAction) -> Bool)?
     var onSelectionShortcutChange: ((SelectionShortcutAction, ToolbarHotKey) -> Bool)?
     var onSelectionShortcutRemove: ((SelectionShortcutAction) -> Bool)?
+    var onAXCoordinateCorrectionChange: (() -> Void)?
     var onCapturePolicyChange: ((CapturePolicy) -> Void)?
+    let ocrProviderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var onOCRProviderChange: ((OCRProviderChoice) -> Void)?
     var onOCRSettingsChange: ((OCRMode, OCRSettings) -> Void)?
     var onRefinementOCRPolicyChange: ((RefinementOCRPolicy) -> Void)?
 #if LST_EXCLUDE_DEBUG_FEATURES
@@ -110,63 +122,116 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 #endif
 
     private let debugFeatures = NSSwitch()
-    private let mirrorBackgroundOpacityField = NSTextField()
-    private let mirrorBackgroundOpacityStepper = NSStepper()
-    private let displayModeControl = NSSegmentedControl()
-    private let displayLanguagePopup = NSPopUpButton()
-    private let translationDirectionControl = NSSegmentedControl()
-    private let protectNonSourceText = NSSwitch()
-    private let overlayOpacityField = NSTextField()
-    private let overlayOpacityStepper = NSStepper()
-    private let activeOverlayOpacityField = NSTextField()
-    private let activeOverlayOpacityStepper = NSStepper()
-    private let overlayControlBarOpacityField = NSTextField()
-    private let overlayControlBarOpacityStepper = NSStepper()
-    private let activeOverlayControlBarOpacityField = NSTextField()
-    private let activeOverlayControlBarOpacityStepper = NSStepper()
-    private let overlayIgnoresMouseEvents = NSSwitch()
-    private let regionBorderOpacityField = NSTextField()
-    private let regionBorderOpacityStepper = NSStepper()
-    private let mirrorAlwaysOnTop = NSSwitch()
-    private let mirrorFollowSize = NSSwitch()
-    private let targetApplicationTracking = NSSwitch()
-    private let launchAtLogin = NSSwitch()
-    private let mirrorUpdateStylePopup = NSPopUpButton()
-    private let selectionHotKeyButton = NSButton()
-    private let immediateTranslationHotKeyButton = NSButton()
-    private let mirrorActivationHotKeyButton = NSButton()
-    private let selectionHotKeyRemoveButton = NSButton()
-    private let immediateTranslationHotKeyRemoveButton = NSButton()
-    private let mirrorActivationHotKeyRemoveButton = NSButton()
+    let mirrorBackgroundOpacityField = NSTextField()
+    let mirrorBackgroundOpacityStepper = NSStepper()
+    let displayModeControl = NSSegmentedControl()
+    let displayLanguagePopup = NSPopUpButton()
+    let translationDirectionControl = NSSegmentedControl()
+    let translateEnglish = NSSwitch()
+    let protectNonSourceText = NSSwitch()
+    let overlayOpacityField = NSTextField()
+    let overlayOpacityStepper = NSStepper()
+    let inactiveRegionBorderOpacityField = NSTextField()
+    let inactiveRegionBorderOpacityStepper = NSStepper()
+    let overlayControlBarOpacityField = NSTextField()
+    let overlayControlBarOpacityStepper = NSStepper()
+    let activeOverlayControlBarOpacityField = NSTextField()
+    let activeOverlayControlBarOpacityStepper = NSStepper()
+    let overlayIgnoresMouseEvents = NSSwitch()
+    let regionInteractionMode = NSPopUpButton()
+    private var regionModifierButtons: [NSButton] = []
+    func makeRegionInteractionControl() -> NSView {
+        regionInteractionMode.removeAllItems()
+        regionInteractionMode.addItems(withTitles: [L10n.text("항상 활성화"), L10n.text("기능키를 누를 때만")])
+        regionInteractionMode.target = self
+        regionInteractionMode.action = #selector(regionInteractionChanged)
+        regionModifierButtons = ["⇧ Shift", "⌃ Control", "⌥ Option", "⌘ Command"].enumerated().map { index, title in
+            let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(regionInteractionChanged))
+            button.tag = index
+            return button
+        }
+        updateRegionInteractionControls()
+        let firstRow = NSStackView(views: Array(regionModifierButtons.prefix(2)))
+        let secondRow = NSStackView(views: Array(regionModifierButtons.suffix(2)))
+        firstRow.spacing = 12
+        secondRow.spacing = 12
+        let keys = NSStackView(views: [firstRow, secondRow])
+        keys.orientation = .vertical
+        keys.alignment = .leading
+        keys.spacing = 6
+        return keys
+    }
+    private func updateRegionInteractionControls() {
+        regionInteractionMode.selectItem(at: RegionInteractionPreference.requiresModifiers ? 1 : 0)
+        let flags: [NSEvent.ModifierFlags] = [.shift, .control, .option, .command]
+        for (index, button) in regionModifierButtons.enumerated() {
+            button.state = RegionInteractionPreference.modifiers.contains(flags[index]) ? .on : .off
+            button.isEnabled = RegionInteractionPreference.requiresModifiers || OverlayIgnoresMouseEvents.load()
+        }
+    }
+    @objc private func regionInteractionChanged() {
+        let flags: [NSEvent.ModifierFlags] = [.shift, .control, .option, .command]
+        var selected: NSEvent.ModifierFlags = []
+        for button in regionModifierButtons where button.state == .on { selected.formUnion(flags[button.tag]) }
+        UserDefaults.standard.set(Int((selected.isEmpty ? NSEvent.ModifierFlags.option : selected).rawValue), forKey: RegionInteractionPreference.modifiersKey)
+        UserDefaults.standard.set(regionInteractionMode.indexOfSelectedItem == 1, forKey: RegionInteractionPreference.modeKey)
+        updateRegionInteractionControls()
+        NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
+    }
+    let regionBorderOpacityField = NSTextField()
+    let regionBorderOpacityStepper = NSStepper()
+    let mirrorAlwaysOnTop = NSSwitch()
+    let mirrorFollowSize = NSSwitch()
+    let targetApplicationTracking = NSSwitch()
+    let launchAtLogin = NSSwitch()
+    let mirrorUpdateStylePopup = NSPopUpButton()
+    let selectionHotKeyButton = NSButton()
+    let immediateTranslationHotKeyButton = NSButton()
+    let clipboardTranslationHotKeyButton = NSButton()
+    let mirrorActivationHotKeyButton = NSButton()
+    let selectionHotKeyRemoveButton = NSButton()
+    let immediateTranslationHotKeyRemoveButton = NSButton()
+    let clipboardTranslationHotKeyRemoveButton = NSButton()
+    let mirrorActivationHotKeyRemoveButton = NSButton()
     private var hotKeyMonitor: Any?
     private var toolbarHotKeyButtons: [ToolbarShortcutAction: NSButton] = [:]
     private var toolbarHotKeyRemoveButtons: [ToolbarShortcutAction: NSButton] = [:]
     private var selectionShortcutButtons: [SelectionShortcutAction: NSButton] = [:]
     private var selectionShortcutRemoveButtons: [SelectionShortcutAction: NSButton] = [:]
-    private let captureFPSField = NSTextField()
-    private let captureFPSStepper = NSStepper()
+    private let performance = RefreshSettingsPane()
+    let clipboardSettings: ClipboardSettingsPane
+    let previewFont = NSTextField()
+    let previewFontStepper = NSStepper()
+    let previewConfidence = NSTextField()
+    let previewConfidenceStepper = NSStepper()
+    var previewSection: NSView?
     private let imageSaveDirectoryField = NSTextField(labelWithString: "")
     private let imageSaveDirectoryButton = NSButton()
-    private let imageSaveFilenameField = NSTextField()
-    private let ocrIntervalField = NSTextField()
-    private let ocrIntervalStepper = NSStepper()
-    private let ocrFilterConfidenceField = NSTextField()
-    private let ocrFilterConfidenceStepper = NSStepper()
-    private let ocrHeightFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
-    private let ocrScaleFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
-    private let ocrCorrectionSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
-    private let ocrAutoLanguageSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
-    private let refinementDelayField = NSTextField()
-    private let refinementDelayStepper = NSStepper()
-    private let automaticStrategyPopup = NSPopUpButton()
-    private let manualStrategyPopup = NSPopUpButton()
-    private let refinementAlwaysRunSwitch = NSSwitch()
-    private let refinementConfidenceField = NSTextField()
-    private let recognitionLanguagesPopup = NSPopUpButton()
-    private let resetButton = NSButton()
+    let imageSaveFilenameField = NSTextField()
+    var visionOnlyRows: [NSView] = []
+    var strategyRows: [NSView] = []
+    var engineInfo: NSTextField?
+    var advancedOCRBody: NSView?
+    var conditionalSeparators: [(separator: NSView, row: NSView, preceding: [NSView])] = []
+    let fontCorrectionField = NSTextField()
+    let fontCorrectionStepper = NSStepper()
+    var onFontCorrectionChange: (() -> Void)?
+    let axCoordinateCorrectionSwitch = NSSwitch()
+    let ocrFilterConfidenceField = NSTextField()
+    let ocrFilterConfidenceStepper = NSStepper()
+    let ocrHeightFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
+    let ocrScaleFields = [OCRMode.realtime: NSTextField(), .refinement: NSTextField()]
+    let ocrCorrectionSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
+    let ocrAutoLanguageSwitches = [OCRMode.realtime: NSSwitch(), .refinement: NSSwitch()]
+    let automaticStrategyPopup = NSPopUpButton()
+    let manualStrategyPopup = NSPopUpButton()
+    let refinementAlwaysRunSwitch = NSSwitch()
+    let refinementConfidenceField = NSTextField()
+    let recognitionLanguagesPopup = NSPopUpButton()
+    let resetButton = NSButton()
 #if LST_EXCLUDE_DEBUG_FEATURES
-    private let automaticChecks = NSSwitch()
-    private let automaticDownloads = NSSwitch()
+    let automaticChecks = NSSwitch()
+    let automaticDownloads = NSSwitch()
 #endif
     private weak var settingsScrollView: NSScrollView?
     private var activeDocumentWidthConstraint: NSLayoutConstraint?
@@ -176,7 +241,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         (title: String, row: NSStackView, controlColumn: NSView, control: NSView)
     ] = []
 
-    init() {
+    init(clipboardDefaults: UserDefaults = .standard) {
+        clipboardSettings = ClipboardSettingsPane(defaults: clipboardDefaults)
         let window = SettingsWindow(
             contentRect: CGRect(
                 origin: .zero,
@@ -260,19 +326,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             at: AppDisplayLanguage.allCases.firstIndex(of: .load()) ?? 0
         )
         translationDirectionControl.selectedSegment = TranslationDirection.load() == .japaneseToKorean ? 0 : 1
+        translateEnglish.state = EnglishTranslationPreference.load() ? .on : .off
         protectNonSourceText.state = TranslationTextProtection.load() ? .on : .off
         overlayOpacityField.integerValue = Int((OverlayOpacity.load() * 100).rounded())
         overlayOpacityStepper.integerValue = overlayOpacityField.integerValue
-        activeOverlayOpacityField.integerValue = Int((OverlayActiveOpacity.load() * 100).rounded())
-        activeOverlayOpacityStepper.integerValue = activeOverlayOpacityField.integerValue
+        inactiveRegionBorderOpacityField.integerValue = Int((RegionBorderInactiveOpacity.load() * 100).rounded())
+        inactiveRegionBorderOpacityStepper.integerValue = inactiveRegionBorderOpacityField.integerValue
         overlayControlBarOpacityField.integerValue = Int((OverlayControlBarOpacity.load() * 100).rounded())
         overlayControlBarOpacityStepper.integerValue = overlayControlBarOpacityField.integerValue
         activeOverlayControlBarOpacityField.integerValue = Int((OverlayControlBarActiveOpacity.load() * 100).rounded())
         activeOverlayControlBarOpacityStepper.integerValue = activeOverlayControlBarOpacityField.integerValue
         overlayIgnoresMouseEvents.state = OverlayIgnoresMouseEvents.load() ? .on : .off
+        updateRegionInteractionControls()
         regionBorderOpacityField.integerValue = Int((RegionBorderOpacity.load() * 100).rounded())
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
+        extractionPopup.selectItem(at: TextExtractionPreference.load() == .ax ? 0 : 1)
         mirrorFollowSize.state = MirrorFollowsSelectionSize.load() ? .on : .off
+        axCoordinateCorrectionSwitch.state = AXCoordinateCorrection.load() ? .on : .off
         targetApplicationTracking.state = TargetApplicationTracking.load() ? .on : .off
         let launchAtLoginEnabled = launchAtLoginStatusProvider.map {
             LaunchAtLogin.isEnabled($0())
@@ -283,34 +353,31 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         )
         selectionHotKeyButton.title = SelectionHotKey.load().title
         immediateTranslationHotKeyButton.title = ImmediateTranslationHotKey.load().title
+        clipboardTranslationHotKeyButton.title = ClipboardTranslationHotKey.load().title
         mirrorActivationHotKeyButton.title = MirrorActivationHotKey.load().title
         selectionHotKeyRemoveButton.isEnabled = SelectionHotKey.load().isEnabled
         immediateTranslationHotKeyRemoveButton.isEnabled = ImmediateTranslationHotKey.load().isEnabled
+        clipboardTranslationHotKeyRemoveButton.isEnabled = ClipboardTranslationHotKey.load().isEnabled
         mirrorActivationHotKeyRemoveButton.isEnabled = MirrorActivationHotKey.load().isEnabled
         for action in ToolbarShortcutAction.configurableActions {
             toolbarHotKeyButtons[action]?.title = ToolbarHotKey.load(action: action).settingsTitle
             toolbarHotKeyRemoveButtons[action]?.isEnabled = ToolbarHotKey.load(action: action).isEnabled
         }
-        for action in SelectionShortcutAction.allCases {
+        for action in SelectionShortcutAction.availableActions {
             selectionShortcutButtons[action]?.title = ToolbarHotKey.load(selectionAction: action).settingsTitle
             selectionShortcutRemoveButtons[action]?.isEnabled = ToolbarHotKey.load(selectionAction: action).isEnabled
         }
         imageSaveDirectoryField.stringValue = ImageSaveSettings.directoryURL().path
         imageSaveFilenameField.stringValue = ImageSaveSettings.filenameTemplate()
-        let policy = CapturePolicy.load()
-        captureFPSField.integerValue = policy.targetFPS
-        captureFPSStepper.integerValue = policy.targetFPS
-        ocrIntervalField.integerValue = policy.realtimeOCRIntervalMilliseconds
-        ocrIntervalStepper.integerValue = policy.realtimeOCRIntervalMilliseconds
-        ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRRecognitionPolicy.minimumConfidence)
-        ocrFilterConfidenceStepper.doubleValue = Double(OCRRecognitionPolicy.minimumConfidence)
+        performance.refresh()
+        clipboardSettings.refresh()
+        ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRProfile.active().confidence())
+        ocrFilterConfidenceStepper.doubleValue = Double(OCRProfile.active().confidence())
         let refinementPolicy = RefinementOCRPolicy.load()
         automaticStrategyPopup.selectItem(withTitle: refinementPolicy.automaticStrategy.title)
         manualStrategyPopup.selectItem(withTitle: refinementPolicy.manualStrategy.title)
         refinementAlwaysRunSwitch.state = refinementPolicy.alwaysRun ? .on : .off
         refinementConfidenceField.stringValue = String(format: "%.2f", refinementPolicy.confidenceThreshold)
-        refinementDelayField.integerValue = refinementPolicy.delayMilliseconds
-        refinementDelayStepper.integerValue = refinementPolicy.delayMilliseconds
         for mode in [OCRMode.realtime, .refinement] {
             let settings = OCRSettings.load(mode: mode)
             ocrHeightFields[mode]?.stringValue = String(format: "%.3f", settings.minimumTextHeight)
@@ -318,7 +385,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             ocrCorrectionSwitches[mode]?.state = settings.usesLanguageCorrection ? .on : .off
             ocrAutoLanguageSwitches[mode]?.state = settings.automaticallyDetectsLanguage ? .on : .off
         }
-        recognitionLanguagesPopup.selectItem(withTitle: OCRRecognitionLanguageChoice.load().title)
+        ocrProviderPopup.selectItem(at: OCRProviderChoice.allCases.firstIndex(of: .load()) ?? 0)
+        updateOCRProviderControls()
+        recognitionLanguagesPopup.selectItem(withTitle: OCRProfile.active().language().title)
 #if LST_EXCLUDE_DEBUG_FEATURES
         if let updateSettings = updateSettingsProvider?() {
             automaticChecks.state = updateSettings.automaticallyChecksForUpdates ? .on : .off
@@ -341,170 +410,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         settingsScrollView = scrollView
 
-        let globalShortcutSection = makeSection(title: L10n.text("전역 단축키"), rows: [
-            makePreferenceRow(
-                title: L10n.text("영역 선택"),
-                description: L10n.text("새 번역 영역을 선택합니다."),
-                control: makeHotKeyControl(selectionHotKeyButton, remove: selectionHotKeyRemoveButton)
-            ),
-            makePreferenceRow(
-                title: L10n.text("즉시 번역"),
-                description: L10n.text("현재 영역을 즉시 캡처하고 번역합니다."),
-                control: makeHotKeyControl(immediateTranslationHotKeyButton, remove: immediateTranslationHotKeyRemoveButton)
-            ),
-            makePreferenceRow(
-                title: L10n.text("번역 표시 활성화"),
-                description: L10n.text("현재 번역 표시를 활성화하고 조작 대상으로 만듭니다."),
-                control: makeHotKeyControl(mirrorActivationHotKeyButton, remove: mirrorActivationHotKeyRemoveButton)
-            ),
-        ])
-        let generalShortcutSection = makeSection(title: L10n.text("일반"), rows:
-            makeToolbarShortcutRows(for: [.openSettings, .stopTranslation])
-        )
-        let sessionControlShortcutSection = makeSection(title: L10n.text("번역 세션 제어"), rows:
-            makeToolbarShortcutRows(for: [
-                .applicationCapture, .displayMode, .translationDirection,
-                .protectNonSourceText,
-                .refreshMode, .modeSpecificDisplayControl, .sessionControlSingleKey,
-            ])
-        )
-        let textSelectionShortcutSection = makeSection(title: L10n.text("텍스트 및 선택"), rows:
-            makeToolbarShortcutRows(for: [
-                .selectAll, .copySelection, .copyAndClearSelection,
-                .copyAll, .copyImage, .saveImage, .search, .selectionMode,
-            ])
-        )
-        let mirrorSizeShortcutSection = makeSection(title: L10n.text("미러 크기"), rows:
-            makeToolbarShortcutRows(for: [
-                .zoomOut, .zoomActual, .zoomIn, .fitWindowToContent, .followSelectionSize,
-                .dockTop, .dockBottom, .dockLeft, .dockRight,
-            ])
-        )
-        let selectionShortcutSection = makeSection(
-            title: L10n.text("영역 선택"),
-            rows: makeSelectionShortcutRows()
-        )
-        var shortcutSections = [
-            globalShortcutSection,
-            generalShortcutSection,
-            sessionControlShortcutSection,
-            textSelectionShortcutSection,
-            mirrorSizeShortcutSection,
-            selectionShortcutSection,
-        ]
-        if ToolbarShortcutAction.configurableActions.contains(.debugOverlay) {
-            shortcutSections.append(makeSection(title: L10n.text("개발자 도구"), rows:
-                makeToolbarShortcutRows(for: [.debugOverlay])
-            ))
-        }
-
-        let startupSection = makeSection(title: L10n.text("시작 및 실행"), rows: [
-            makePreferenceRow(
-                title: L10n.text("macOS 시작 시 자동 실행"),
-                description: L10n.text("사용자 로그인 후 Rearview를 자동으로 실행합니다."),
-                control: launchAtLogin
-            ),
-        ])
-        let languageAndTranslationSection = makeSection(title: L10n.text("언어 및 번역"), rows: [
-            makePreferenceRow(
-                title: L10n.text("표시 언어"),
-                description: L10n.text("앱의 메뉴, 설정 및 번역 UI에 사용할 언어를 선택합니다."),
-                control: displayLanguagePopup
-            ),
-            makePreferenceRow(
-                title: L10n.text("번역 방향"),
-                description: L10n.text("화면에서 번역할 소스 언어와 결과 언어를 선택합니다."),
-                control: translationDirectionControl
-            ),
-            makePreferenceRow(
-                title: L10n.text("원문 외 텍스트 보호"),
-                description: L10n.text("활성화하면 원문 언어 이외의 텍스트(영어·반대 언어·숫자)를 번역 대상에서 제외하고 원문 그대로 유지합니다. 번역은 분리된 텍스트 단위로 처리되므로 전체 문맥이 나뉠 수 있습니다. 비활성화하면 혼합된 텍스트 전체를 하나의 번역 단위로 처리해 문맥을 반영할 수 있지만, 영어·반대 언어·숫자도 번역되거나 변경될 수 있습니다."),
-                control: protectNonSourceText,
-                verticalInset: SettingsLayoutMetrics.compoundRowVerticalInset
-            ),
-        ])
-#if LST_EXCLUDE_DEBUG_FEATURES
-        let updateSettingsSection = makeSection(title: L10n.text("업데이트"), rows: [
-            makePreferenceRow(
-                title: L10n.text("업데이트 자동 확인"),
-                description: L10n.text("새 업데이트를 백그라운드에서 자동으로 확인합니다. 확인 주기는 하루에 한 번입니다."),
-                control: automaticChecks
-            ),
-            makePreferenceRow(
-                title: L10n.text("업데이트 자동 다운로드 및 설치"),
-                description: L10n.text("업데이트를 백그라운드에서 다운로드하고 다음 앱 종료 시 설치합니다."),
-                control: automaticDownloads,
-                verticalInset: SettingsLayoutMetrics.compoundRowVerticalInset
-            ),
-        ])
-#endif
-        let settingsManagementSection = makeSection(title: L10n.text("설정 관리"), rows: [
-            makePreferenceRow(
-                title: L10n.text("모든 설정 초기화"),
-                description: L10n.text("단축키, 표시 방식, 캡처, OCR 및 업데이트 설정을 기본값으로 되돌립니다. macOS 시스템 권한은 변경하지 않습니다."),
-                control: resetButton
-            ),
-        ])
-
-        let displayModeSection = makeSection(title: L10n.text("표시 방식"), rows: [
-            makePreferenceRow(
-                title: L10n.text("번역 표시 모드"),
-                description: L10n.text("별도 미러창 또는 선택 영역 위 오버레이에 번역 결과를 표시합니다."),
-                control: displayModeControl
-            ),
-        ])
-        let mirrorDisplaySection = makeSection(title: L10n.text("미러 창"), rows: [
-            makePreferenceRow(title: L10n.text("항상 위"), description: L10n.text("미러창을 다른 창 위에 유지합니다. 설정값은 미러 모드에 적용됩니다."), control: mirrorAlwaysOnTop),
-            makePreferenceRow(title: L10n.text("번역 배경 불투명도"), description: L10n.text("번역 배경의 불투명도를 조절합니다. 설정값은 미러 모드에 적용됩니다."), control: makeNumberControl(field: mirrorBackgroundOpacityField, stepper: mirrorBackgroundOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("선택 영역 크기 연동"), description: L10n.text("영역 크기가 바뀌면 현재 확대 비율을 유지하여 미러창 크기를 맞춥니다. 설정값은 미러 모드에 적용됩니다."), control: mirrorFollowSize),
-        ])
-        let overlayDisplaySection = makeSection(title: L10n.text("오버레이"), rows: [
-            makePreferenceRow(title: L10n.text("비활성 번역 표시 영역 불투명도"), description: L10n.text("Rearview가 비활성 상태일 때 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: overlayOpacityField, stepper: overlayOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("활성 번역 표시 영역 불투명도"), description: L10n.text("Rearview가 활성 상태일 때 캡처 이미지와 번역 결과가 표시되는 영역 전체의 불투명도입니다."), control: makeNumberControl(field: activeOverlayOpacityField, stepper: activeOverlayOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("비활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 비활성이고 마우스가 컨트롤 바 밖에 있을 때의 불투명도입니다."), control: makeNumberControl(field: overlayControlBarOpacityField, stepper: overlayControlBarOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("활성 컨트롤 바 불투명도"), description: L10n.text("Rearview가 활성 상태이거나 비활성 컨트롤 바에 마우스를 올렸을 때의 불투명도입니다."), control: makeNumberControl(field: activeOverlayControlBarOpacityField, stepper: activeOverlayControlBarOpacityStepper, unit: "%")),
-            makePreferenceRow(title: L10n.text("선택 영역 마우스 이벤트 무시"), description: L10n.text("마우스 입력을 가로채지 않고 아래 앱으로 전달합니다. 설정값은 오버레이 모드에 적용됩니다."), control: overlayIgnoresMouseEvents),
-        ])
-        let selectionDisplaySection = makeSection(title: L10n.text("선택 영역"), rows: [
-            makePreferenceRow(title: L10n.text("영역 테두리 불투명도"), description: L10n.text("선택 영역 테두리와 이동 탭의 투명도를 조절합니다."), control: makeNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper, unit: "%")),
-        ])
-
-        let captureSection = makeSection(title: L10n.text("캡처"), rows: [
-            makePreferenceRow(title: L10n.text("화면 캡처 속도"), description: L10n.text("화면 변화를 확인할 초당 프레임 수입니다. 설정 범위는 1–30fps입니다."), control: makeNumberControl(field: captureFPSField, stepper: captureFPSStepper, unit: "fps")),
-            makePreferenceRow(title: L10n.text("타겟 앱 이동 추적"), description: L10n.text("캡처 대상 앱 창이 이동하면 번역 영역도 함께 이동합니다."), control: targetApplicationTracking),
-            makePreferenceRow(title: L10n.text("이미지 저장 폴더"), description: L10n.text("이미지 저장 시 사용할 폴더입니다."), control: makeImageSaveDirectoryControl()),
-            makePreferenceRow(title: L10n.text("이미지 파일명 규칙"), description: L10n.text("{yyyy}, {MM}, {dd}, {HH}, {mm}, {ss}, {counter} 토큰을 사용할 수 있습니다."), control: imageSaveFilenameField),
-        ])
-        let updateSection = makeSection(title: L10n.text("갱신"), rows: [
-            makePreferenceRow(title: L10n.text("OCR 최소 간격"), description: L10n.text("화면이 변해도 이 시간이 지난 뒤 다음 OCR을 시작합니다. 설정 범위는 100–2000ms입니다."), control: makeNumberControl(field: ocrIntervalField, stepper: ocrIntervalStepper, unit: "ms")),
-            makePreferenceRow(title: L10n.text("미러 갱신 방식"), description: L10n.text("번역을 한 번에 표시하거나, 완료되는 줄부터 점진적으로 표시합니다."), control: mirrorUpdateStylePopup),
-        ])
-        let ocrExecutionSection = makeSection(title: L10n.text("OCR 실행 방식"), rows: [
-            makePreferenceRow(title: L10n.text("자동 모드"), description: L10n.text("자동 갱신에서 사용할 OCR 실행 흐름을 선택합니다."), control: automaticStrategyPopup),
-            makePreferenceRow(title: L10n.text("수동 모드"), description: L10n.text("수동 실행에서 사용할 OCR 실행 흐름을 선택합니다."), control: manualStrategyPopup),
-        ])
-        let refinementConditionSection = makeSection(title: L10n.text("Refinement 실행 조건"), rows: [
-            makePreferenceRow(title: L10n.text("항상 실행"), description: L10n.text("일본어 줄의 신뢰도와 관계없이 보정 OCR을 실행합니다."), control: refinementAlwaysRunSwitch),
-            makePreferenceRow(title: L10n.text("일본어 줄 신뢰도 <"), description: L10n.text("일본어 줄이 이 값보다 낮은 경우 보정 OCR을 실행합니다."), control: refinementConfidenceField),
-            makePreferenceRow(title: L10n.text("대기 시간"), description: L10n.text("화면 움직임이 멈춘 뒤 보정 OCR을 시작하기 전 대기 시간입니다."), control: makeNumberControl(field: refinementDelayField, stepper: refinementDelayStepper, unit: "ms")),
-        ])
-        let languageSection = makeSection(title: L10n.text("OCR 언어 및 필터"), rows: [
-            makePreferenceRow(title: L10n.text("인식 언어"), description: L10n.text("Vision OCR에 전달할 지원 언어 순서를 선택합니다."), control: recognitionLanguagesPopup),
-            makePreferenceRow(title: L10n.text("저신뢰도 라인 필터"), description: L10n.text("일본어가 포함되지 않은 OCR 라인을 버릴 최소 confidence입니다. 0.00–1.00 범위이며 일본어 라인은 보호됩니다."), control: makeDecimalControl(field: ocrFilterConfidenceField, stepper: ocrFilterConfidenceStepper)),
-        ])
-        let advancedOCRSection = makeSection(title: L10n.text("고급 OCR"), rows: makeAdvancedOCRRows())
-
-        var generalSections: [NSView] = [startupSection, languageAndTranslationSection]
-#if LST_EXCLUDE_DEBUG_FEATURES
-        generalSections.append(updateSettingsSection)
-#endif
-        generalSections.append(settingsManagementSection)
-
         var definitions: [(String, String, String, [NSView])] = [
-            ("general", L10n.text("일반"), "gearshape", generalSections),
-            ("shortcuts", L10n.text("단축키"), "keyboard", shortcutSections),
-            ("display", L10n.text("화면 표시"), "rectangle.on.rectangle", [displayModeSection, mirrorDisplaySection, overlayDisplaySection, selectionDisplaySection]),
-            ("captureOCR", L10n.text("캡처 및 OCR"), "viewfinder", [captureSection, updateSection, ocrExecutionSection, refinementConditionSection, languageSection, advancedOCRSection]),
+            ("general", L10n.text("일반"), "gearshape", generalSections()),
+            ("recognition", L10n.text("번역 및 인식"), "text.viewfinder", recognitionSections()),
+            ("clipboard", L10n.text("클립보드 번역"), "doc.on.clipboard", clipboardSettings.sections(in: self)),
+            ("display", L10n.text("화면 표시"), "rectangle.on.rectangle", displaySections()),
+            ("region", L10n.text("영역 및 조작"), "selection.pin.in.out", regionSections()),
+            ("performance", L10n.text("갱신 및 성능"), "speedometer", performance.sections(in: self)),
+            ("shortcuts", L10n.text("단축키"), "keyboard", shortcutSections()),
         ]
 #if !LST_EXCLUDE_DEBUG_FEATURES
         definitions.append((
@@ -632,6 +545,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func showSettingsCategory(at index: Int) {
         guard settingsPages.indices.contains(index), let scrollView = settingsScrollView else { return }
+        window?.makeFirstResponder(nil)
         activeDocumentWidthConstraint?.isActive = false
         scrollView.documentView = settingsPages[index].documentView
         let widthConstraint = settingsPages[index].documentView.widthAnchor.constraint(
@@ -652,17 +566,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         selectionHotKeyButton.action = #selector(recordSelectionHotKey)
         selectionHotKeyButton.toolTip = L10n.text("누른 뒤 새 키 조합을 입력합니다. Esc를 누르면 취소합니다.")
         immediateTranslationHotKeyButton.bezelStyle = .rounded
+        clipboardTranslationHotKeyButton.bezelStyle = .rounded
         immediateTranslationHotKeyButton.target = self
+        clipboardTranslationHotKeyButton.target = self
         immediateTranslationHotKeyButton.action = #selector(recordImmediateTranslationHotKey)
+        clipboardTranslationHotKeyButton.action = #selector(recordClipboardTranslationHotKey)
         immediateTranslationHotKeyButton.toolTip = selectionHotKeyButton.toolTip
+        clipboardTranslationHotKeyButton.toolTip = selectionHotKeyButton.toolTip
         mirrorActivationHotKeyButton.bezelStyle = .rounded
         mirrorActivationHotKeyButton.target = self
         mirrorActivationHotKeyButton.action = #selector(recordMirrorActivationHotKey)
         configureHotKeyRemoveButton(selectionHotKeyRemoveButton)
         configureHotKeyRemoveButton(immediateTranslationHotKeyRemoveButton)
+        configureHotKeyRemoveButton(clipboardTranslationHotKeyRemoveButton)
         configureHotKeyRemoveButton(mirrorActivationHotKeyRemoveButton)
         selectionHotKeyRemoveButton.target = self; selectionHotKeyRemoveButton.action = #selector(removeSelectionHotKey)
         immediateTranslationHotKeyRemoveButton.target = self; immediateTranslationHotKeyRemoveButton.action = #selector(removeImmediateTranslationHotKey)
+        clipboardTranslationHotKeyRemoveButton.target = self; clipboardTranslationHotKeyRemoveButton.action = #selector(removeClipboardTranslationHotKey)
         mirrorActivationHotKeyRemoveButton.target = self; mirrorActivationHotKeyRemoveButton.action = #selector(removeMirrorActivationHotKey)
         resetButton.title = L10n.text("기본값으로 초기화…")
         resetButton.bezelStyle = .rounded
@@ -714,6 +634,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         translationDirectionControl.target = self
         translationDirectionControl.action = #selector(translationDirectionChanged)
         translationDirectionControl.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        translateEnglish.target = self
+        translateEnglish.action = #selector(englishTranslationChanged)
         protectNonSourceText.target = self
         protectNonSourceText.action = #selector(nonSourceTextProtectionChanged)
 
@@ -723,6 +645,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         mirrorFollowSize.target = self
         mirrorFollowSize.action = #selector(mirrorFollowSizeChanged)
+        axCoordinateCorrectionSwitch.target = self
+        axCoordinateCorrectionSwitch.action = #selector(axCoordinateCorrectionChanged)
         targetApplicationTracking.target = self
         targetApplicationTracking.action = #selector(targetApplicationTrackingChanged)
         launchAtLogin.target = self
@@ -740,8 +664,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             range: 10...100, increment: 5, action: #selector(overlayOpacityChanged(_:))
         )
         configureNumberControl(
-            field: activeOverlayOpacityField, stepper: activeOverlayOpacityStepper,
-            range: 10...100, increment: 5, action: #selector(activeOverlayOpacityChanged(_:))
+            field: inactiveRegionBorderOpacityField, stepper: inactiveRegionBorderOpacityStepper,
+            range: 0...100, increment: 5, action: #selector(inactiveRegionBorderOpacityChanged(_:))
         )
         configureNumberControl(
             field: overlayControlBarOpacityField,
@@ -758,16 +682,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         configureNumberControl(field: regionBorderOpacityField, stepper: regionBorderOpacityStepper,
                                range: 0...100, increment: 5, action: #selector(regionBorderOpacityChanged(_:)))
 
-        configureNumberControl(
-            field: captureFPSField, stepper: captureFPSStepper,
-            range: CapturePolicy.targetFPSRange, increment: 1,
-            action: #selector(capturePolicyChanged)
-        )
-        configureNumberControl(
-            field: ocrIntervalField, stepper: ocrIntervalStepper,
-            range: CapturePolicy.realtimeOCRIntervalMillisecondsRange, increment: 50,
-            action: #selector(capturePolicyChanged)
-        )
         configureDecimalControl(
             field: ocrFilterConfidenceField, stepper: ocrFilterConfidenceStepper,
             range: OCRRecognitionPolicy.minimumConfidenceRange, increment: 0.05,
@@ -798,15 +712,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         recognitionLanguagesPopup.addItems(withTitles: OCRRecognitionLanguageChoice.allCases.map(\.title))
         recognitionLanguagesPopup.target = self
         recognitionLanguagesPopup.action = #selector(recognitionLanguagesChanged)
-        configureNumberControl(
-            field: refinementDelayField, stepper: refinementDelayStepper,
-            range: RefinementOCRPolicy.delayMillisecondsRange, increment: 50,
-            action: #selector(refinementOCRPolicyChanged(_:))
-        )
-        refinementDelayField.toolTip = L10n.text("화면 움직임이 멈춘 뒤 refinement OCR을 시작할 때까지의 시간")
     }
 
-    private func makeImageSaveDirectoryControl() -> NSView {
+    func makeImageSaveDirectoryControl() -> NSView {
         let stack = NSStackView(views: [imageSaveDirectoryField, imageSaveDirectoryButton])
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -817,7 +725,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
-    private func makeAdvancedOCRRows() -> [NSView] {
+    func makeAdvancedOCRRows() -> [NSView] {
         [OCRMode.realtime, .refinement].map { mode in
             makePreferenceRow(title: "\(mode.rawValue) OCR",
                 description: mode == .realtime
@@ -828,7 +736,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    private func makeToolbarShortcutRows(for actions: [ToolbarShortcutAction]) -> [NSView] {
+    func makeToolbarShortcutRows(for actions: [ToolbarShortcutAction]) -> [NSView] {
         let configurableActions = ToolbarShortcutAction.configurableActions
         return actions.map { action in
             let button = NSButton()
@@ -851,8 +759,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    private func makeSelectionShortcutRows() -> [NSView] {
-        let actions = SelectionShortcutAction.allCases
+    func makeSelectionShortcutRows() -> [NSView] {
+        let actions = SelectionShortcutAction.availableActions
         return actions.map { action in
             let button = NSButton()
             button.bezelStyle = .rounded
@@ -875,11 +783,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func ocrDebugControl(for mode: OCRMode) -> NSView {
+        makeOCRControl(height: ocrHeightFields[mode]!, scale: ocrScaleFields[mode]!,
+                       correction: ocrCorrectionSwitches[mode]!, autoLanguage: ocrAutoLanguageSwitches[mode]!)
+    }
+
+    func makeOCRControl(height: NSTextField, scale: NSTextField, correction: NSSwitch, autoLanguage: NSSwitch) -> NSStackView {
         let rows = [
-            makeOCRControlRow(title: L10n.text("최소 높이"), control: ocrHeightFields[mode]!),
-            makeOCRControlRow(title: L10n.text("배율"), control: ocrScaleFields[mode]!),
-            makeOCRControlRow(title: L10n.text("언어 보정"), control: ocrCorrectionSwitches[mode]!),
-            makeOCRControlRow(title: L10n.text("언어 자동 판별"), control: ocrAutoLanguageSwitches[mode]!),
+            makeOCRControlRow(title: L10n.text("최소 높이"), control: height),
+            makeOCRControlRow(title: L10n.text("배율"), control: scale),
+            makeOCRControlRow(title: L10n.text("언어 보정"), control: correction),
+            makeOCRControlRow(title: L10n.text("언어 자동 판별"), control: autoLanguage),
         ]
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
@@ -909,52 +822,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return row
     }
 
-    @objc private func refinementOCRPolicyChanged(_ sender: Any?) {
-        if sender as AnyObject === refinementDelayStepper {
-            refinementDelayField.integerValue = refinementDelayStepper.integerValue
-        }
-        let automaticIndex = automaticStrategyPopup.indexOfSelectedItem
-        let manualIndex = manualStrategyPopup.indexOfSelectedItem
-        let policy = RefinementOCRPolicy(
-            automaticStrategy: OCRExecutionStrategy.allCases.indices.contains(automaticIndex)
-                ? OCRExecutionStrategy.allCases[automaticIndex]
-                : RefinementOCRPolicy.defaultAutomaticStrategy,
-            manualStrategy: OCRExecutionStrategy.allCases.indices.contains(manualIndex)
-                ? OCRExecutionStrategy.allCases[manualIndex]
-                : RefinementOCRPolicy.defaultManualStrategy,
-            alwaysRun: refinementAlwaysRunSwitch.state == .on,
-            confidenceThreshold: Float(refinementConfidenceField.stringValue) ?? RefinementOCRPolicy.defaultConfidenceThreshold,
-            delayMilliseconds: refinementDelayField.integerValue)
-        refinementConfidenceField.stringValue = String(format: "%.2f", policy.confidenceThreshold)
-        refinementDelayField.integerValue = policy.delayMilliseconds
-        refinementDelayStepper.integerValue = policy.delayMilliseconds
-        policy.save()
-        onRefinementOCRPolicyChange?(policy)
-    }
-
-    @objc private func ocrDebugSettingChanged(_ sender: Any?) {
-        for mode in [OCRMode.realtime, .refinement] {
-            let previousSettings = OCRSettings.load(mode: mode)
-            let height = Float(ocrHeightFields[mode]!.stringValue) ?? previousSettings.minimumTextHeight
-            let scale = Float(ocrScaleFields[mode]!.stringValue) ?? previousSettings.imageScale
-            let finalSettings = OCRSettings(
-                minimumTextHeight: height,
-                usesLanguageCorrection: ocrCorrectionSwitches[mode]!.state == .on,
-                automaticallyDetectsLanguage: ocrAutoLanguageSwitches[mode]!.state == .on, imageScale: scale)
-            finalSettings.save(mode: mode)
-            ocrHeightFields[mode]?.stringValue = String(format: "%.3f", finalSettings.minimumTextHeight)
-            ocrScaleFields[mode]?.stringValue = String(format: "%.1f", finalSettings.imageScale)
-            onOCRSettingsChange?(mode, finalSettings)
-        }
-    }
-
-    private func makeSection(title: String, rows: [NSView]) -> NSView {
+    func makeSection(title: String, rows: [NSView]) -> NSView {
         let sectionTitle = NSTextField(labelWithString: title)
         sectionTitle.font = .systemFont(ofSize: 15, weight: .semibold)
 
         var arrangedViews: [NSView] = []
         for (index, row) in rows.enumerated() {
-            if index > 0 { arrangedViews.append(makeSeparator()) }
+            if index > 0 {
+                let separator = makeSeparator()
+                arrangedViews.append(separator)
+                conditionalSeparators.append((separator, row, Array(rows.prefix(index))))
+            }
             arrangedViews.append(row)
         }
         let rowsStack = NSStackView(views: arrangedViews)
@@ -986,13 +864,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return section
     }
 
-    private func makePreferenceRow(
+    func makePreferenceRow(
         title: String, description: String, control: NSView,
-        verticalInset: CGFloat = SettingsLayoutMetrics.rowVerticalInset
+        verticalInset: CGFloat = SettingsLayoutMetrics.rowVerticalInset,
+        detail: NSTextField? = nil
     ) -> NSView {
         let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        let descriptionLabel = NSTextField(wrappingLabelWithString: description)
+        let descriptionLabel = detail ?? NSTextField(wrappingLabelWithString: description)
         descriptionLabel.font = .systemFont(ofSize: 12)
         descriptionLabel.textColor = .secondaryLabelColor
 
@@ -1016,6 +895,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             right: 0
         )
         row.translatesAutoresizingMaskIntoConstraints = false
+        // Wrapped multi-line descriptions must keep the same padding as numeric controls.
+        row.heightAnchor.constraint(greaterThanOrEqualTo: labels.heightAnchor, constant: 2 * verticalInset).isActive = true
         preferenceRowLayoutRecords.append(
             (title: title, row: row, controlColumn: controlColumn, control: control)
         )
@@ -1039,7 +920,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return column
     }
 
-    private func makeHotKeyControl(_ hotKey: NSButton, remove: NSButton) -> NSView {
+    func makeHotKeyControl(_ hotKey: NSButton, remove: NSButton) -> NSView {
         hotKey.widthAnchor.constraint(equalToConstant: 100).isActive = true
         let stack = NSStackView(views: [hotKey, remove])
         stack.orientation = .horizontal
@@ -1086,7 +967,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return separator
     }
 
-    private func configureNumberControl(
+    func configureNumberControl(
         field: NSTextField, stepper: NSStepper, range: ClosedRange<Int>,
         increment: Double, action: Selector
     ) {
@@ -1109,7 +990,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         stepper.action = action
     }
 
-    private func makeNumberControl(field: NSTextField, stepper: NSStepper, unit: String) -> NSView {
+    func makeNumberControl(field: NSTextField, stepper: NSStepper, unit: String) -> NSView {
         let unitLabel = NSTextField(labelWithString: unit)
         unitLabel.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [field, stepper, unitLabel])
@@ -1119,7 +1000,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
-    private func configureDecimalControl(
+    func configureDecimalControl(
         field: NSTextField, stepper: NSStepper, range: ClosedRange<Float>,
         increment: Double, action: Selector
     ) {
@@ -1143,7 +1024,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         stepper.action = action
     }
 
-    private func makeDecimalControl(field: NSTextField, stepper: NSStepper) -> NSView {
+    func makeDecimalControl(field: NSTextField, stepper: NSStepper) -> NSView {
         let stack = NSStackView(views: [field, stepper])
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -1151,39 +1032,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return stack
     }
 
-    @objc private func capturePolicyChanged(_ sender: Any?) {
-        if sender as AnyObject === captureFPSStepper {
-            captureFPSField.integerValue = captureFPSStepper.integerValue
-        } else if sender as AnyObject === ocrIntervalStepper {
-            ocrIntervalField.integerValue = ocrIntervalStepper.integerValue
-        }
-        let policy = CapturePolicy(
-            targetFPS: captureFPSField.integerValue,
-            realtimeOCRIntervalMilliseconds: ocrIntervalField.integerValue
-        )
-        captureFPSField.integerValue = policy.targetFPS
-        captureFPSStepper.integerValue = policy.targetFPS
-        ocrIntervalField.integerValue = policy.realtimeOCRIntervalMilliseconds
-        ocrIntervalStepper.integerValue = policy.realtimeOCRIntervalMilliseconds
-        policy.save()
-        onCapturePolicyChange?(policy)
-    }
-
-    @objc private func ocrFilterConfidenceChanged(_ sender: Any?) {
-        if sender as AnyObject === ocrFilterConfidenceStepper {
-            ocrFilterConfidenceField.doubleValue = ocrFilterConfidenceStepper.doubleValue
-        }
-        let confidence = OCRRecognitionPolicy.clamp(Float(ocrFilterConfidenceField.doubleValue))
-        ocrFilterConfidenceField.stringValue = String(format: "%.2f", confidence)
-        ocrFilterConfidenceStepper.doubleValue = Double(confidence)
-        OCRRecognitionPolicy.save(confidence)
-    }
-
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        if field === captureFPSField || field === ocrIntervalField {
-            capturePolicyChanged(field)
-        }
+        if field === previewFont || field === previewConfidence { previewChanged(field); return }
+        if field === fontCorrectionField { fontCorrectionChanged(field); return }
         if field === ocrFilterConfidenceField {
             ocrFilterConfidenceChanged(field)
         }
@@ -1193,8 +1045,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if field === overlayOpacityField {
             overlayOpacityChanged(field)
         }
-        if field === activeOverlayOpacityField {
-            activeOverlayOpacityChanged(field)
+        if field === inactiveRegionBorderOpacityField {
+            inactiveRegionBorderOpacityChanged(field)
         }
         if field === overlayControlBarOpacityField {
             overlayControlBarOpacityChanged(field)
@@ -1205,7 +1057,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if field === regionBorderOpacityField {
             regionBorderOpacityChanged(field)
         }
-        if field === refinementDelayField || field === refinementConfidenceField {
+        if field === refinementConfidenceField {
             refinementOCRPolicyChanged(field)
         }
         if field === imageSaveFilenameField {
@@ -1256,6 +1108,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         onTranslationDirectionChange?(direction)
     }
 
+    @objc private func englishTranslationChanged() { onEnglishTranslationChange?(translateEnglish.state == .on) }
+
     @objc private func nonSourceTextProtectionChanged() {
         onNonSourceTextProtectionChange?(protectNonSourceText.state == .on)
     }
@@ -1288,16 +1142,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         overlayOpacityStepper.integerValue = overlayOpacityField.integerValue
         onOverlayOpacityChange?(opacity)
     }
-    @objc private func activeOverlayOpacityChanged(_ sender: Any?) {
-        if sender as AnyObject === activeOverlayOpacityStepper {
-            activeOverlayOpacityField.integerValue = activeOverlayOpacityStepper.integerValue
+    @objc private func inactiveRegionBorderOpacityChanged(_ sender: Any?) {
+        if sender as AnyObject === inactiveRegionBorderOpacityStepper {
+            inactiveRegionBorderOpacityField.integerValue = inactiveRegionBorderOpacityStepper.integerValue
         }
-        let opacity = OverlayActiveOpacity.clamp(
-            CGFloat(activeOverlayOpacityField.integerValue) / 100
+        let opacity = RegionBorderInactiveOpacity.clamp(
+            CGFloat(inactiveRegionBorderOpacityField.integerValue) / 100
         )
-        activeOverlayOpacityField.integerValue = Int((opacity * 100).rounded())
-        activeOverlayOpacityStepper.integerValue = activeOverlayOpacityField.integerValue
-        onActiveOverlayOpacityChange?(opacity)
+        inactiveRegionBorderOpacityField.integerValue = Int((opacity * 100).rounded())
+        inactiveRegionBorderOpacityStepper.integerValue = inactiveRegionBorderOpacityField.integerValue
+        onInactiveRegionBorderOpacityChange?(opacity)
     }
     @objc private func overlayControlBarOpacityChanged(_ sender: Any?) {
         if sender as AnyObject === overlayControlBarOpacityStepper {
@@ -1324,6 +1178,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func overlayIgnoresMouseEventsChanged() {
         let enabled = overlayIgnoresMouseEvents.state == .on
         onOverlayMouseEventIgnoringChange?(enabled)
+        updateRegionInteractionControls()
     }
     @objc private func regionBorderOpacityChanged(_ sender: Any?) {
         if sender as AnyObject === regionBorderOpacityStepper {
@@ -1334,21 +1189,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         regionBorderOpacityStepper.integerValue = regionBorderOpacityField.integerValue
         onRegionBorderOpacityChange?(opacity)
     }
-    @objc private func recognitionLanguagesChanged() {
-        guard OCRRecognitionLanguageChoice.allCases.indices.contains(
-            recognitionLanguagesPopup.indexOfSelectedItem
-        ) else { return }
-        let choice = OCRRecognitionLanguageChoice.allCases[
-            recognitionLanguagesPopup.indexOfSelectedItem
-        ]
-        choice.save()
-    }
 
     @objc private func mirrorFollowSizeChanged() {
         let enabled = mirrorFollowSize.state == .on
         MirrorFollowsSelectionSize.save(enabled)
         onMirrorFollowSelectionSizeChange?(enabled)
     }
+
+    @objc private func axCoordinateCorrectionChanged() {
+        AXCoordinateCorrection.save(axCoordinateCorrectionSwitch.state == .on)
+        onAXCoordinateCorrectionChange?()
+    }
+
+
 
     @objc private func targetApplicationTrackingChanged() {
         let enabled = targetApplicationTracking.state == .on
@@ -1372,26 +1225,35 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func recordSelectionHotKey() {
+        recordGlobalShortcut(selectionHotKeyButton, change: onSelectionHotKeyChange, remove: onSelectionHotKeyRemove)
+    }
+
+    @objc private func recordClipboardTranslationHotKey() {
+        recordGlobalShortcut(clipboardTranslationHotKeyButton, change: onClipboardTranslationHotKeyChange,
+                             remove: onClipboardTranslationHotKeyRemove)
+    }
+
+    private func recordGlobalShortcut(_ button: NSButton, change: ((SelectionHotKey) -> Bool)?, remove: (() -> Bool)?) {
         stopRecordingHotKey()
         onHotKeyRecordingChange?(true)
-        selectionHotKeyButton.title = L10n.text("새 단축키 입력…")
+        button.title = L10n.text("새 단축키 입력…")
         hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if event.keyCode == UInt16(kVK_Delete) || event.keyCode == UInt16(kVK_ForwardDelete) {
-                _ = self.onSelectionHotKeyRemove?(); self.stopRecordingHotKey(); self.refresh(); return nil
+                _ = remove?(); self.stopRecordingHotKey(); self.refresh(); return nil
             }
             if event.keyCode == UInt16(kVK_Escape) {
                 self.stopRecordingHotKey()
-                self.selectionHotKeyButton.title = SelectionHotKey.load().title
+                self.refresh()
                 return nil
             }
             guard let hotKey = SelectionHotKey.make(from: event) else {
                 NSSound.beep()
                 return nil
             }
-            guard self.onSelectionHotKeyChange?(hotKey) == true else {
+            guard change?(hotKey) == true else {
                 NSSound.beep()
-                self.selectionHotKeyButton.title = L10n.text("사용 중 — 다시 입력")
+                button.title = L10n.text("사용 중 — 다시 입력")
                 return nil
             }
             self.stopRecordingHotKey()
@@ -1462,9 +1324,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 sender.title = ToolbarHotKey.load(action: action).settingsTitle
                 return nil
             }
-            guard let hotKey = action == .sessionControlSingleKey
+            let hotKey = action == .sessionControlSingleKey || action == .overlayOriginalView
                 ? ToolbarHotKey.makeSingleKey(from: event)
-                : ToolbarHotKey.make(from: event) else {
+                : ToolbarHotKey.make(from: event)
+            guard let hotKey, action != .overlayOriginalView || hotKey.modifiers != 0 else {
                 NSSound.beep()
                 return nil
             }
@@ -1487,7 +1350,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func recordSelectionShortcut(_ sender: NSButton) {
-        let actions = SelectionShortcutAction.allCases
+        let actions = SelectionShortcutAction.availableActions
         guard actions.indices.contains(sender.tag) else { return }
         let action = actions[sender.tag]
         stopRecordingHotKey()
@@ -1526,13 +1389,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func removeSelectionShortcut(_ sender: NSButton) {
-        let actions = SelectionShortcutAction.allCases
+        let actions = SelectionShortcutAction.availableActions
         guard actions.indices.contains(sender.tag) else { return }
         let action = actions[sender.tag]
         if onSelectionShortcutRemove?(action) == true { refresh() }
     }
 
     @objc private func removeSelectionHotKey() { if onSelectionHotKeyRemove?() == true { refresh() } }
+    @objc private func removeClipboardTranslationHotKey() { if onClipboardTranslationHotKeyRemove?() == true { refresh() } }
     @objc private func removeImmediateTranslationHotKey() { if onImmediateTranslationHotKeyRemove?() == true { refresh() } }
     @objc private func removeMirrorActivationHotKey() { if onMirrorActivationHotKeyRemove?() == true { refresh() } }
 
@@ -1561,5 +1425,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
         stopRecordingHotKey()
+    }
+}
+
+
+extension NSButton {
+    /// AppKit's disclosure bezel draws only a triangle. Keep the title and arrow in one hit target.
+    static func settingsDisclosure(_ title: String, target: AnyObject, action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: target, action: action)
+        button.isBordered = false
+        button.setButtonType(.toggle)
+        button.font = .systemFont(ofSize: 13, weight: .medium)
+        button.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        button.alternateImage = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.alternateTitle = title
+        button.setAccessibilityLabel(title)
+        return button
     }
 }

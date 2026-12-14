@@ -8,8 +8,12 @@ enum ProfileStage: String, Codable, CaseIterable, Sendable {
     case ocrRealtime
     case ocrRefinement
     case languageFiltering
+    case axPrefetchRead
+    case translationPrefetchForegroundWait
     case translationQueue
     case translationModel
+    case axParagraphPreparation
+    case axComposition
     case mirrorUpdate
     case mirrorComposite
     case mirrorDraw
@@ -21,8 +25,12 @@ enum ProfileStage: String, Codable, CaseIterable, Sendable {
         case .ocrRealtime: L10n.text("실시간 OCR")
         case .ocrRefinement: L10n.text("보정 OCR")
         case .languageFiltering: L10n.text("일본어 판별")
+        case .axPrefetchRead: "AX 선행 원문 읽기"
+        case .translationPrefetchForegroundWait: "선행 번역 호출 대기"
         case .translationQueue: L10n.text("번역 큐 대기")
         case .translationModel: L10n.text("번역 모델")
+        case .axParagraphPreparation: "AX 문단 배치 준비"
+        case .axComposition: "AX 최종 합성"
         case .mirrorUpdate: L10n.text("미러 프레임 교체")
         case .mirrorComposite: L10n.text("미러 네이티브 합성")
         case .mirrorDraw: L10n.text("미러 그리기")
@@ -293,7 +301,7 @@ final class PerformanceProfiler: @unchecked Sendable {
         }
     }
 
-    func stop() -> SessionReport? {
+    func stop(translationDirection: TranslationDirection? = nil) -> SessionReport? {
         samplerTask?.cancel()
         samplerTask = nil
         sampleSystem()
@@ -305,7 +313,7 @@ final class PerformanceProfiler: @unchecked Sendable {
         }
         guard let snapshot else { return nil }
         let metadata = ProfileMetadata(
-            schemaVersion: 13, translationDirection: TranslationDirection.load().rawValue,
+            schemaVersion: 13, translationDirection: (translationDirection ?? TranslationDirection.load()).rawValue,
             startedAt: snapshot.0, endedAt: snapshot.1,
             durationSeconds: Double(DispatchTime.now().uptimeNanoseconds &- snapshot.2) / 1_000_000_000,
             operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,

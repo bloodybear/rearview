@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "id": "database-peek-b10",
+  "name": "[core] Database Peek B10",
+  "version": 2,
+  "fixtureId": "project-database",
+  "fixtureVersion": "1b799a290d6987b170044914a450a732314c895194999f7322fec8f136a4c86c",
+  "fixtureVersions": {
+    "project-database": "1b799a290d6987b170044914a450a732314c895194999f7322fec8f136a4c86c"
+  },
+  "state": {
+    "coordinateSystem": "screen-top-left-points",
+    "window": {
+      "x": 0,
+      "y": 60,
+      "width": 1280,
+      "height": 800
+    },
+    "zoomPercent": 100,
+    "sidebar": {
+      "mode": "closed"
+    },
+    "presentation": {
+      "mode": "side",
+      "fixtureId": "project-database",
+      "rowIndex": 9,
+      "widthFraction": 0.6
+    },
+    "focus": {
+      "mode": "clear"
+    },
+    "scrolls": [
+      {
+        "scope": "main",
+        "axis": "y",
+        "mode": "start"
+      },
+      {
+        "scope": "preview",
+        "axis": "y",
+        "mode": "start"
+      }
+    ],
+    "databaseView": "表：一行で省略",
+    "required": [
+      "target",
+      "window",
+      "zoom",
+      "sidebar",
+      "focus",
+      "screenshot",
+      "finalState",
+      "databaseView",
+      "presentation",
+      "scroll.0",
+      "scroll.1"
+    ]
+  }
+}

@@ -95,6 +95,27 @@ if [[ -n "${REARVIEW_BUILD:-}" ]] &&
   exit 1
 fi
 
+WHATS_NEW_SOURCE=""
+WHATS_NEW_MEDIA_DIR=""
+if [[ "$PACKAGE_MODE" == "dev" ]]; then
+  draft="$ROOT/release-draft/whats-new.json"
+  [[ ! -f "$draft" ]] || WHATS_NEW_SOURCE="$draft"
+elif (( ${+REARVIEW_WHATS_NEW_SOURCE} )); then
+  WHATS_NEW_SOURCE="$REARVIEW_WHATS_NEW_SOURCE"
+  WHATS_NEW_MEDIA_DIR="${REARVIEW_WHATS_NEW_MEDIA_DIR:-}"
+else
+  archived_notes="$ROOT/Resources/WhatsNew/$APP_VERSION.json"
+  if [[ -f "$archived_notes" ]]; then
+    WHATS_NEW_SOURCE="$archived_notes"
+    WHATS_NEW_MEDIA_DIR="$ROOT/Resources/WhatsNew/$APP_VERSION"
+  fi
+fi
+WHATS_NEW_ASSETS=""
+if [[ -n "$WHATS_NEW_SOURCE" ]]; then
+  WHATS_NEW_MEDIA_DIR="${WHATS_NEW_MEDIA_DIR:-${WHATS_NEW_SOURCE:h}}"
+  WHATS_NEW_ASSETS="$(python3 "$ROOT/scripts/prepare_whats_new.py" "$WHATS_NEW_SOURCE")"
+fi
+
 if [[ -z "${SDKROOT:-}" ]]; then
   SDKROOT=$(/usr/bin/xcrun --sdk macosx --show-sdk-path) || {
     print -u2 -- "error: unable to locate the macOS SDK with xcrun"
@@ -113,11 +134,17 @@ swift build -c "$BUILD_CONFIGURATION" --disable-sandbox \
   --security-path "$ROOT/.swiftpm-security" \
   "${FEATURE_BUILD_ARGUMENTS[@]}"
 
+"$ROOT/scripts/build_yomi.sh" "$ROOT/.build/yomi"
+
 /bin/rm -rf "$APP"
 /bin/mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 /bin/cp "$ROOT/.build/$BUILD_CONFIGURATION/Rearview" \
   "$APP/Contents/MacOS/Rearview"
 /bin/cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+SOURCE_REVISION="$(git describe --always --dirty)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+/usr/libexec/PlistBuddy -c "Add :RearviewSourceRevision string $SOURCE_REVISION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :RearviewBuildDate string $BUILD_DATE" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" \
   "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_BUILD" \
@@ -128,12 +155,45 @@ if [[ -z "$SPARKLE_FRAMEWORK" || ! -d "$SPARKLE_FRAMEWORK" ]]; then
   exit 1
 fi
 /bin/mkdir -p "$APP/Contents/Frameworks"
+/bin/cp "$ROOT/.build/yomi/librearview_yomi.dylib" "$APP/Contents/Frameworks/"
+/usr/bin/codesign --force --sign "$SIGNING_IDENTITY" "$APP/Contents/Frameworks/librearview_yomi.dylib"
+/bin/mkdir -p "$APP/Contents/Resources/Licenses"
+/bin/cp "$ROOT/tools/yomi-bridge/LICENSE-Yomi" "$APP/Contents/Resources/Licenses/Yomi.txt"
+/bin/cp "$ROOT/tools/yomi-bridge/LICENSE-Go" "$APP/Contents/Resources/Licenses/Go.txt"
+/bin/cp "$ROOT/.build/yomi/yomi-build.json" "$APP/Contents/Resources/yomi-build.json"
 /usr/bin/ditto "$SPARKLE_FRAMEWORK" "$APP/Contents/Frameworks/Sparkle.framework"
 /usr/bin/install_name_tool -add_rpath '@loader_path/../Frameworks' \
   "$APP/Contents/MacOS/Rearview"
 if [[ "$PACKAGE_MODE" == "dev" ]]; then
   /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier io.github.bloodybear.rearview.dev' \
     "$APP/Contents/Info.plist"
+fi
+if [[ -n "$WHATS_NEW_SOURCE" ]]; then
+  /bin/cp "$WHATS_NEW_SOURCE" "$APP/Contents/Resources/whats-new.json"
+  media_destination="$APP/Contents/Resources/WhatsNewMedia"
+  for asset in "${(@f)WHATS_NEW_ASSETS}"; do
+    [[ -n "$asset" ]] || continue
+    source_asset="$WHATS_NEW_MEDIA_DIR/$asset"
+    if [[ "$asset" == *.mp4 ]]; then
+      [[ "$PACKAGE_MODE" == "dev" ]] || continue
+      if [[ -s "$source_asset" ]]; then
+        /bin/mkdir -p "$media_destination"
+        /bin/cp "$source_asset" "$media_destination/$asset"
+      else
+        print -u2 -- "warning: preview video is missing: $source_asset"
+      fi
+    elif [[ "$WHATS_NEW_MEDIA_DIR" == "$ROOT/Resources/WhatsNew/$APP_VERSION" && -s "$source_asset.heic" ]]; then
+      /bin/mkdir -p "$media_destination"
+      /bin/cp "$source_asset.heic" "$media_destination/$asset.heic"
+    elif [[ -s "$source_asset" ]]; then
+      python3 "$ROOT/scripts/prepare_whats_new.py" --optimize-image "$source_asset" "$media_destination/$asset.heic"
+    elif [[ "$PACKAGE_MODE" == "dev" ]]; then
+      print -u2 -- "warning: preview image is missing: $source_asset"
+    else
+      print -u2 -- "error: announcement image is missing: $source_asset"
+      exit 1
+    fi
+  done
 fi
 for localization in "$ROOT"/Resources/*.lproj; do
   /bin/cp -R "$localization" "$APP/Contents/Resources/"

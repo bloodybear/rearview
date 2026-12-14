@@ -6,6 +6,23 @@ import Testing
 
 @Suite
 struct SettingsAndShortcutTests {
+    @Test func fontCorrectionSettingsRoundTrip() {
+        withTestDefaults { defaults in
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == OCRFontCorrection.defaultPercent(.vision))
+            defaults.set("invalid", forKey: OCRFontCorrection.key(.vision))
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == OCRFontCorrection.defaultPercent(.vision))
+            defaults.set(92, forKey: OCRFontCorrection.key(.vision))
+            defaults.set(112, forKey: OCRFontCorrection.key(.yomi))
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == 92)
+            #expect(OCRFontCorrection.percent(.yomi, defaults: defaults) == 112)
+            defaults.set(200, forKey: OCRFontCorrection.key(.yomi))
+            #expect(OCRFontCorrection.percent(.yomi, defaults: defaults) == 150)
+            AppSettings.reset(to: defaults)
+            #expect(OCRFontCorrection.percent(.vision, defaults: defaults) == OCRFontCorrection.defaultPercent(.vision))
+            #expect(OCRFontCorrection.percent(.yomi, defaults: defaults) == OCRFontCorrection.defaultPercent(.yomi))
+        }
+    }
+
     @Test func displayLanguageLocalizationAndResetRoundTrip() {
         withTestDefaults { defaults in
             #expect(AppDisplayLanguage.load(
@@ -110,10 +127,11 @@ struct SettingsAndShortcutTests {
 
     @Test func toolbarShortcutDefaultsAndPresentation() {
         withTestDefaults { defaults in
-            #expect(ToolbarShortcutAction.allCases.count == 27)
-            #expect(ToolbarHotKey.defaultValue(for: .protectNonSourceText).keyCode == UInt32(kVK_ANSI_4))
-            #expect(ToolbarHotKey.defaultValue(for: .refreshMode).keyCode == UInt32(kVK_ANSI_5))
-            #expect(ToolbarHotKey.defaultValue(for: .modeSpecificDisplayControl).keyCode == UInt32(kVK_ANSI_6))
+            #expect(ToolbarShortcutAction.allCases.count == 30)
+            #expect(ToolbarHotKey.defaultValue(for: .translateEnglish).keyCode == UInt32(kVK_ANSI_4))
+            #expect(ToolbarHotKey.defaultValue(for: .protectNonSourceText).keyCode == UInt32(kVK_ANSI_5))
+            #expect(ToolbarHotKey.defaultValue(for: .refreshMode).keyCode == UInt32(kVK_ANSI_6))
+            #expect(ToolbarHotKey.defaultValue(for: .modeSpecificDisplayControl).keyCode == UInt32(kVK_ANSI_7))
             #expect(ToolbarHotKey.defaultValue(for: .dockTop).keyCode == UInt32(kVK_UpArrow))
             #expect(ToolbarHotKey.defaultValue(for: .dockBottom).keyCode == UInt32(kVK_DownArrow))
             #expect(ToolbarHotKey.defaultValue(for: .dockLeft).keyCode == UInt32(kVK_LeftArrow))
@@ -124,6 +142,15 @@ struct SettingsAndShortcutTests {
             #expect(ToolbarHotKey.defaultValue(for: .sessionControlSingleKey) == space)
             #expect(space.title == "␣")
             #expect(space.settingsTitle == "SPACE")
+            let original = ToolbarHotKey.load(action: .overlayOriginalView, from: defaults)
+            #expect(original.keyCode == space.keyCode)
+            #expect(original.modifiers == UInt32(shiftKey))
+            #expect(original.isEnabled)
+            #expect(!matchesLocalShortcut(eventKeyCode: UInt16(kVK_Space), eventModifiers: [],
+                                          shortcutKeyCode: original.keyCode, shortcutModifiers: original.modifiers))
+            original.save(action: .sessionControlSingleKey, to: defaults)
+            #expect(!ToolbarHotKey.load(action: .overlayOriginalView, from: defaults).isEnabled)
+
 
             for action in ToolbarShortcutAction.configurableActions {
                 #expect(ToolbarHotKey.defaultValue(for: action) == AppDefaults.toolbarHotKey(for: action))
@@ -162,6 +189,36 @@ struct SettingsAndShortcutTests {
                 keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(controlKey | optionKey),
                 keyLabel: "1", isEnabled: false
             ).title == L10n.text("사용 안 함"))
+        }
+    }
+
+    @Test func windowSelectionPreservesExistingSpaceAssignmentAndResetsToDrag() {
+        withTestDefaults { defaults in
+            let space = ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults)
+            #expect(space.isEnabled)
+            #expect(space.settingsTitle == "SPACE")
+            #expect(space.title == "␣")
+            #expect(RegionSelectionMode.load(from: defaults) == .drag)
+
+            space.save(selectionAction: .displayMode, to: defaults)
+            #expect(!ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults).isEnabled)
+            #expect(ToolbarHotKey.load(selectionAction: .displayMode, from: defaults) == space)
+
+            let custom = ToolbarHotKey(keyCode: UInt32(kVK_ANSI_V), modifiers: 0,
+                                       keyLabel: "V", isEnabled: true)
+            custom.save(selectionAction: .selectionMode, to: defaults)
+            #expect(ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults) == custom)
+            RegionSelectionMode.window.save(to: defaults)
+            #expect(RegionSelectionMode.load(from: defaults) == .window)
+
+            custom.save(selectionAction: .displayMode, to: defaults)
+            #expect(!ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults).isEnabled)
+            space.save(selectionAction: .displayMode, to: defaults)
+            #expect(ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults) == custom)
+
+            AppSettings.reset(to: defaults)
+            #expect(RegionSelectionMode.load(from: defaults) == .drag)
+            #expect(ToolbarHotKey.load(selectionAction: .selectionMode, from: defaults) == space)
         }
     }
 
@@ -243,7 +300,7 @@ struct SettingsAndShortcutTests {
             #expect(OverlayControlBarOpacity.clamp(-1) == 0)
             #expect(OverlayControlBarOpacity.clamp(2) == 1)
             #expect(OverlayControlBarOpacity.load(from: defaults) == AppDefaults.inactiveControlBarOpacity)
-            #expect(OverlayActiveOpacity.load(from: defaults) == OverlayActiveOpacity.defaultValue)
+            #expect(RegionBorderInactiveOpacity.load(from: defaults) == RegionBorderInactiveOpacity.defaultValue)
             #expect(OverlayControlBarActiveOpacity.load(from: defaults)
                 == OverlayControlBarActiveOpacity.defaultValue)
             #expect(OverlayOpacity.load(from: defaults) == AppDefaults.inactiveOverlayOpacity)
@@ -260,16 +317,16 @@ struct SettingsAndShortcutTests {
 
             OverlayOpacity.save(0.65, to: defaults)
             #expect(expectApproximatelyEqual(OverlayOpacity.load(from: defaults), 0.65))
-            OverlayActiveOpacity.save(0.91, to: defaults)
-            #expect(expectApproximatelyEqual(OverlayActiveOpacity.load(from: defaults), 0.91))
+            RegionBorderInactiveOpacity.save(0.91, to: defaults)
+            #expect(expectApproximatelyEqual(RegionBorderInactiveOpacity.load(from: defaults), 0.91))
             OverlayControlBarActiveOpacity.save(0.82, to: defaults)
             #expect(expectApproximatelyEqual(OverlayControlBarActiveOpacity.load(from: defaults), 0.82))
             RegionBorderOpacity.save(0.45, to: defaults)
             #expect(expectApproximatelyEqual(RegionBorderOpacity.load(from: defaults), 0.45))
 
             var presentation = OverlayPresentationSettings.load(from: defaults)
-            presentation.inactiveContentOpacity = 0.51
-            presentation.activeContentOpacity = 0.92
+            presentation.contentOpacity = 0.51
+            presentation.inactiveRegionBorderOpacity = 0.32
             presentation.inactiveControlBarOpacity = 0.43
             presentation.activeControlBarOpacity = 0.84
             presentation.regionBorderOpacity = 0.46
@@ -298,6 +355,7 @@ struct SettingsAndShortcutTests {
         )
         let overlayIDs = overlay.map(\.id)
         #expect(!overlayIDs.contains(.docking))
+        #expect(overlayIDs.contains(.refreshTrace))
         #expect(OverlayControlBarCatalog.compactOrder == [
             .refreshMode, .translationDirection, .displayMode, .application
         ])
@@ -317,21 +375,21 @@ struct SettingsAndShortcutTests {
         #expect(overlayControlBarTranslationDirectionSymbolName(
             for: .koreanToJapanese
         ) == "character.square.ja")
-        #expect(overlayIDs.firstIndex(of: .protectNonSourceText)
+        #expect(overlayIDs.firstIndex(of: .translateEnglish)
             == overlayIDs.firstIndex(of: .translationDirection).map { $0 + 1 })
         #expect(overlay.contains(where: { $0.id == .search }))
         #expect(!overlay.contains(where: { $0.id == .zoomOut }))
-        #expect(overlayControlBarResponsiveLayout(width: 800, items: overlay)
+        #expect(overlayControlBarResponsiveLayout(width: 1000, items: overlay)
             == OverlayControlBarResponsiveLayout(visibleItemIDs: overlayIDs, overflowItemIDs: []))
         let overlayCompactPresentation = overlayControlBarResponsivePresentation(
-            width: 782,
+            width: 814 + OverlayControlBarMetrics.iconControlWidth + OverlayControlBarMetrics.itemSpacing,
             items: overlay,
             includesChrome: true,
             minimumSpacerWidth: OverlayControlBarMetrics.itemSpacing
         )
         #expect(overlayCompactPresentation.layout.visibleItemIDs == overlayIDs)
         #expect(overlayCompactPresentation.layout.overflowItemIDs.isEmpty)
-        #expect(overlayCompactPresentation.compactedItemIDs == [.refreshMode])
+        #expect(overlayCompactPresentation.compactedItemIDs == [.refreshMode, .translationDirection])
         var previousVisibleCount = 0
         for width in stride(from: CGFloat(200), through: 650, by: 1) {
             let layout = overlayControlBarResponsiveLayout(width: width, items: overlay)
@@ -343,7 +401,8 @@ struct SettingsAndShortcutTests {
         let releaseOverlay = OverlayControlBarCatalog.availableItems(
             displayMode: .overlay, debugFeaturesEnabled: false
         )
-        #expect(overlayControlBarResponsiveLayout(width: 800, items: releaseOverlay)
+        #expect(!releaseOverlay.contains(where: { $0.id == .refreshTrace }))
+        #expect(overlayControlBarResponsiveLayout(width: 850, items: releaseOverlay)
             == OverlayControlBarResponsiveLayout(
                 visibleItemIDs: releaseOverlay.map(\.id), overflowItemIDs: []
             ))
@@ -379,7 +438,7 @@ struct SettingsAndShortcutTests {
         #expect(mirrorCompactPresentation.layout.visibleItemIDs == mirrorIDs)
         #expect(mirrorCompactPresentation.layout.overflowItemIDs.isEmpty)
         #expect(mirrorCompactPresentation.compactedItemIDs == [
-            .refreshMode, .translationDirection, .displayMode
+            .refreshMode, .translationDirection, .displayMode, .application
         ])
         let mirrorTooNarrowPresentation = overlayControlBarResponsivePresentation(
             width: 1,
@@ -429,17 +488,60 @@ struct SettingsAndShortcutTests {
             #expect(!MirrorFollowsSelectionSize.load(from: defaults))
 
             #expect(CapturePolicy().targetFPS == AppDefaults.captureTargetFPS)
-            #expect(CapturePolicy().realtimeOCRInterval
+            #expect(CapturePolicy().refreshInterval(usesAX: false)
                 == .milliseconds(AppDefaults.realtimeOCRIntervalMilliseconds))
-            let low = CapturePolicy(targetFPS: 0, realtimeOCRIntervalMilliseconds: 99)
+            #expect(CapturePolicy().refreshInterval(usesAX: true) == .milliseconds(250))
+            defaults.set(850, forKey: CapturePolicy.realtimeOCRIntervalMillisecondsKey)
+            #expect(OCRProviderChoice.load(from: defaults) == .hybrid)
+            #expect(CapturePolicy.load(from: defaults).refreshInterval(usesAX: false) == .milliseconds(500))
+            OCRProviderChoice.vision.save(to: defaults)
+            #expect(CapturePolicy.load(from: defaults).refreshInterval(usesAX: false) == .milliseconds(850))
+            #expect(CapturePolicy.load(from: defaults).refreshInterval(usesAX: true) == .milliseconds(250))
+            let low = CapturePolicy(targetFPS: 0, realtimeOCRIntervalMilliseconds: 99, axRefreshIntervalMilliseconds: 99)
             #expect(low.targetFPS == 1)
             #expect(low.realtimeOCRIntervalMilliseconds == 100)
-            let high = CapturePolicy(targetFPS: 31, realtimeOCRIntervalMilliseconds: 2_001)
+            #expect(low.axRefreshIntervalMilliseconds == 100)
+            let high = CapturePolicy(targetFPS: 31, realtimeOCRIntervalMilliseconds: 2_001, axRefreshIntervalMilliseconds: 2_001)
             #expect(high.targetFPS == 30)
             #expect(high.realtimeOCRIntervalMilliseconds == 2_000)
-            let saved = CapturePolicy(targetFPS: 7, realtimeOCRIntervalMilliseconds: 850)
+            #expect(high.axRefreshIntervalMilliseconds == 2_000)
+            #expect(CapturePolicy.load(from: defaults).axSettleInterval == .milliseconds(200))
+            #expect(CapturePolicy(axSettleMilliseconds: -1).axSettleInterval == .zero)
+            #expect(CapturePolicy(axSettleMilliseconds: 2_001).axSettleInterval == .milliseconds(2_000))
+            let saved = CapturePolicy(targetFPS: 7, realtimeOCRIntervalMilliseconds: 850,
+                                      axRefreshIntervalMilliseconds: 350, axSettleMilliseconds: 325)
             saved.save(to: defaults)
             #expect(CapturePolicy.load(from: defaults) == saved)
         }
     }
+    @Test func unifiedOpacityPreservesLegacyValuesAndReset() {
+        withTestDefaults { defaults in
+            defaults.set(0.42, forKey: "overlayOpacity")
+            defaults.set(0.94, forKey: "overlayActiveOpacity")
+            defaults.set(0.73, forKey: "regionBorderOpacity")
+            var settings = OverlayPresentationSettings.load(from: defaults)
+            #expect(expectApproximatelyEqual(settings.contentOpacity, 0.42))
+            #expect(expectApproximatelyEqual(settings.regionBorderOpacity, 0.73))
+            #expect(settings.inactiveRegionBorderOpacity == 0.30)
+            settings.save(to: defaults)
+            #expect(defaults.object(forKey: "overlayActiveOpacity") == nil)
+            settings.inactiveRegionBorderOpacity = 0.16
+            settings.inactiveControlBarOpacity = 0.27
+            settings.activeControlBarOpacity = 0.69
+            settings.save(to: defaults)
+            MirrorBackgroundOpacity.save(0.36, to: defaults)
+            AppSettings.reset(to: defaults)
+            let reset = OverlayPresentationSettings.load(from: defaults)
+            #expect(reset.contentOpacity == 0.90)
+            #expect(reset.regionBorderOpacity == 0.84)
+            #expect(reset.inactiveRegionBorderOpacity == 0.30)
+            #expect(reset.inactiveControlBarOpacity == 0.20)
+            #expect(reset.activeControlBarOpacity == 0.75)
+            #expect(MirrorBackgroundOpacity.load(from: defaults) == 0.96)
+            reset.save(to: defaults)
+            #expect(OverlayPresentationSettings.load(from: defaults) == reset)
+            #expect(defaults.object(forKey: "overlayActiveOpacity") == nil)
+        }
+    }
+
 }

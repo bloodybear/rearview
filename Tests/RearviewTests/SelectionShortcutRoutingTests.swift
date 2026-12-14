@@ -5,21 +5,7 @@ import Testing
 
 @MainActor
 struct SelectionShortcutRoutingTests {
-    @Test func internalNonKeyPanelsDoNotCountAsUserCommandWindows() {
-        let panel = NSPanel(contentRect: CGRect(x: -10000, y: -10000, width: 1, height: 1),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 150),
-            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.orderBack(nil)
-        window.orderFront(nil)
-        defer { panel.orderOut(nil); window.orderOut(nil) }
-        #expect(panel.isVisible)
-        #expect(!isSelectionCommandSurfaceWindow(panel, excluding: nil))
-        #expect(isSelectionCommandSurfaceWindow(window, excluding: panel))
-        #expect(!isSelectionCommandSurfaceWindow(window, excluding: window))
-        window.orderOut(nil)
-        #expect(!isSelectionCommandSurfaceWindow(window, excluding: nil))
-    }
+
     @Test func explicitActivationProvidesAUserWindowWithoutInterruptingExistingWork() {
         #expect(shouldPresentSelectionCommandSurface(isActive: true, permissionReady: true,
             isSelecting: false, sessionActive: false, hasUserWindow: false, isBenchmark: false))

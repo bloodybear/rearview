@@ -99,8 +99,16 @@ final class CaptureApplicationPicker {
         return resolveCaptureTarget(windows: result.windows, intersecting: result.selection)
     }
 
+    func prepareCapture(for selection: CGRect, on screen: NSScreen) async throws
+        -> (CaptureTargetResolution, CaptureStartPreparation?) {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let result = try await visibleWindows(for: selection, on: screen, content: content)
+        return (resolveCaptureTarget(windows: result.windows, intersecting: result.selection),
+                CaptureStartPreparation(content: content))
+    }
+
     private func visibleWindows(
-        for selection: CGRect, on screen: NSScreen
+        for selection: CGRect, on screen: NSScreen, content preparedContent: SCShareableContent? = nil
     ) async throws -> (windows: [(application: CaptureApplication, frame: CGRect)], selection: CGRect) {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
             throw TranslatorError.noDisplay
@@ -109,7 +117,9 @@ final class CaptureApplicationPicker {
         let selectionInCaptureCoordinates = screenCaptureRect(
             for: selection, screenFrame: screen.frame, displayBounds: CGDisplayBounds(displayID)
         )
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content: SCShareableContent
+        if let preparedContent { content = preparedContent }
+        else { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) }
         let orderedWindowIDs = frontToBackWindowIDs()
         let order = Dictionary(uniqueKeysWithValues: orderedWindowIDs.enumerated().map { ($1, $0) })
         let ownPID = getpid()
@@ -141,4 +151,50 @@ final class CaptureApplicationPicker {
             (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value
         }
     }
+}
+
+struct CaptureWindowCandidate: Equatable {
+    let selection: CGRect
+    let application: CaptureApplication
+}
+
+@MainActor
+func captureWindow(at point: CGPoint, on screen: NSScreen) -> CaptureWindowCandidate? {
+    guard screen.frame.contains(point),
+          let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+          let windows = CGWindowListCopyWindowInfo(
+              [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+          ) as? [[String: Any]] else { return nil }
+
+    let displayBounds = CGDisplayBounds(display.uint32Value)
+    let capturePoint = CGPoint(x: displayBounds.minX + point.x - screen.frame.minX,
+                               y: displayBounds.minY + screen.frame.maxY - point.y)
+    for window in windows {
+        guard (window[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+              ((window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+              let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+              pid != getpid(),
+              let id = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+              let bounds = window[kCGWindowBounds as String] as? [String: Any],
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              frame.contains(capturePoint),
+              let owner = NSRunningApplication(processIdentifier: pid),
+              let bundleIdentifier = owner.bundleIdentifier else { continue }
+
+        let visibleFrame = frame.intersection(displayBounds)
+        guard !visibleFrame.isNull,
+              visibleFrame.width >= 32, visibleFrame.height >= 20 else { return nil }
+        let selection = appKitSelectionRect(
+            for: visibleFrame, screenFrame: screen.frame, displayBounds: displayBounds
+        )
+        return CaptureWindowCandidate(
+            selection: selection,
+            application: CaptureApplication(
+                processID: pid, bundleIdentifier: bundleIdentifier,
+                name: owner.localizedName ?? bundleIdentifier,
+                anchorWindowID: id, anchorWindowFrame: frame
+            )
+        )
+    }
+    return nil
 }

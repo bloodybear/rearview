@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 2,
+  "id": "database-board-default",
+  "name": "Database Board Default",
+  "version": 3,
+  "fixtureId": "project-database",
+  "fixtureVersion": "1b799a290d6987b170044914a450a732314c895194999f7322fec8f136a4c86c",
+  "fixtureVersions": {
+    "project-database": "1b799a290d6987b170044914a450a732314c895194999f7322fec8f136a4c86c"
+  },
+  "state": {
+    "coordinateSystem": "screen-top-left-points",
+    "window": {
+      "x": 0,
+      "y": 60,
+      "width": 1024,
+      "height": 700
+    },
+    "zoomPercent": 100,
+    "sidebar": {
+      "mode": "closed"
+    },
+    "presentation": {
+      "mode": "none"
+    },
+    "focus": {
+      "mode": "clear"
+    },
+    "scrolls": [
+      {
+        "scope": "main",
+        "axis": "y",
+        "mode": "start"
+      },
+      {
+        "scope": "database",
+        "axis": "x",
+        "mode": "start"
+      }
+    ],
+    "databaseView": "ボード：状態ごとのカード",
+    "required": [
+      "target",
+      "window",
+      "zoom",
+      "sidebar",
+      "focus",
+      "screenshot",
+      "finalState",
+      "databaseView",
+      "presentation",
+      "scroll.0",
+      "scroll.1"
+    ]
+  }
+}

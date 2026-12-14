@@ -1,5 +1,33 @@
 import AppKit
+import NotionAXCore
 import CoreText
+import ApplicationServices
+
+@MainActor private final class RefreshTraceOpenButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor private final class RefreshTraceNotice: NSStackView {
+    private let label = MirrorStatusCapsule()
+    let openButton = RefreshTraceOpenButton(title: "보고서 열기", target: nil, action: nil)
+    private var url: URL?
+    init() {
+        super.init(frame:.zero)
+        orientation = .horizontal; spacing = 6
+        openButton.title = "보고서 열기"
+        openButton.bezelStyle = .rounded
+        openButton.target = self; openButton.action = #selector(openReport)
+        addArrangedSubview(label); addArrangedSubview(openButton)
+        isHidden = true; openButton.isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func update(_ title: String, url: URL?) {
+        self.url = url; label.toolTip = title
+        label.show(title:title, symbol:url == nil ? "record.circle" : "checkmark.circle.fill", warning:title.contains("실패") || title.contains("제한"))
+        isHidden = title.isEmpty; openButton.isHidden = url == nil
+    }
+    @objc private func openReport() { if let url { NSWorkspace.shared.open(url.appendingPathComponent("index.html")) } }
+}
 
 enum OpacityPopoverMetrics {
     static let width: CGFloat = 344
@@ -246,6 +274,22 @@ func mirrorInitialTextRect(sourceRect: CGRect, inside bounds: CGRect) -> CGRect 
     mirrorInitialTextExpansionRect(sourceRect: sourceRect).intersection(bounds)
 }
 
+/// Rendering capacity only; OCR geometry and source selection stay unchanged.
+func mirrorCorrectedTextRect(sourceRect: CGRect, sourceIndex: Int, otherRects: [CGRect], inside bounds: CGRect, percent: Int) -> CGRect {
+    let base = mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds)
+    guard percent > 100, !base.isEmpty else { return base }
+    let desired = sourceRect.height * (CGFloat(percent) / 100 - 1)
+        * MirrorTextLayoutTuning.backgroundVerticalExpansionFactor / 2
+    var extra = min(desired, max(0, min(base.minY - bounds.minY, bounds.maxY - base.maxY)))
+    for (index, other) in otherRects.enumerated() where index != sourceIndex && other.minX < base.maxX && other.maxX > base.minX {
+        let obstacle = mirrorInitialTextRect(sourceRect: other, inside: bounds)
+        if obstacle.maxY <= base.minY { extra = min(extra, (base.minY - obstacle.maxY) / 2) }
+        else if obstacle.minY >= base.maxY { extra = min(extra, (obstacle.minY - base.maxY) / 2) }
+        else { extra = 0 }
+    }
+    return base.insetBy(dx: 0, dy: -max(0, extra))
+}
+
 func mirrorRectsOverlap(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
     lhs.width > 0 && lhs.height > 0 && rhs.width > 0 && rhs.height > 0
         && lhs.minX < rhs.maxX && lhs.maxX > rhs.minX
@@ -280,7 +324,7 @@ private func mirrorVerticalOverlap(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
 
 func mirrorOneLineTextRect(
     sourceRect: CGRect, requiredWidth: CGFloat, otherRects: [CGRect],
-    reservedCollisionRects: [CGRect], inside bounds: CGRect, sourceIndex: Int
+    reservedCollisionRects: [CGRect], inside bounds: CGRect, sourceIndex: Int, verticalRect: CGRect? = nil
 ) -> CGRect {
     guard sourceRect.width > 0, sourceRect.height > 0 else { return sourceRect }
     let obstacles = otherRects.enumerated().compactMap { index, rect in
@@ -288,7 +332,7 @@ func mirrorOneLineTextRect(
     } + reservedCollisionRects
     var rightLimit = bounds.maxX
     var leftLimit = bounds.minX
-    for obstacle in obstacles where mirrorVerticalOverlap(obstacle, sourceRect) {
+    for obstacle in obstacles where mirrorVerticalOverlap(obstacle, verticalRect ?? sourceRect) {
         if obstacle.minX >= sourceRect.maxX {
             rightLimit = min(rightLimit, obstacle.minX)
         } else if obstacle.maxX <= sourceRect.minX {
@@ -306,9 +350,9 @@ func mirrorOneLineTextRect(
     let leftExtra = min(desiredExtra - rightExtra, availableLeft)
     return CGRect(
         x: sourceRect.minX - leftExtra,
-        y: mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds).minY,
+        y: (verticalRect ?? mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds)).minY,
         width: sourceRect.width + leftExtra + rightExtra,
-        height: mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds).height
+        height: (verticalRect ?? mirrorInitialTextRect(sourceRect: sourceRect, inside: bounds)).height
     ).intersection(bounds)
 }
 
@@ -348,32 +392,59 @@ func mirrorClipboardText(items: [MirrorItem]) -> String {
     return result
 }
 
+/// A monotonic hold shared by both result surfaces. Incoming progress cannot
+/// erase a failure before the user has had a chance to see it.
+struct MirrorFailureHold {
+    private(set) var until: TimeInterval?
+    mutating func begin(at now: TimeInterval) { until = now + 5 }
+    func isActive(at now: TimeInterval) -> Bool { until.map { now < $0 } ?? false }
+    mutating func reset() { until = nil }
+}
+
 enum MirrorProcessingStatus: Equatable {
+    case preparing
     case recognizing
     case translating(completed: Int, total: Int)
+    case prefetching(completed: Int, total: Int)
     case completed(failures: Int)
-    case recognitionFailed
+    case axCompleted(translationFailures: Int, imageFailures: Int, extractionIncomplete: Bool)
+    case failure(SessionFailure)
 
     var title: String {
         switch self {
+        case .preparing:
+            return L10n.text("번역 준비 중")
         case .recognizing:
-            L10n.text("텍스트 인식 중")
+            return L10n.text("텍스트 인식 중")
         case .translating(let completed, let total):
-            L10n.format("번역 중 %d/%d", completed, total)
+            return L10n.format("번역 중 %d/%d", completed, total)
+        case .prefetching(let completed, let total):
+            return L10n.format("미리 읽기 %d/%d", completed, total)
         case .completed(let failures):
-            failures == 0
+            return failures == 0
                 ? L10n.text("완료")
                 : L10n.format("완료 · %d줄 실패", failures)
-        case .recognitionFailed:
-            L10n.text("텍스트 인식 실패")
+        case .axCompleted(let translationFailures, let imageFailures, let extractionIncomplete):
+            var parts = [L10n.text("완료")]
+            if translationFailures > 0 { parts.append(L10n.format("번역 %d건 실패", translationFailures)) }
+            if imageFailures > 0 { parts.append(L10n.format("이미지 처리 %d건 실패", imageFailures)) }
+            if extractionIncomplete { parts.append(L10n.text("AX 추출 미완료")) }
+            return parts.joined(separator: " · ")
+        case .failure(let failure):
+            return failure.message
         }
     }
 
     var isProcessing: Bool {
         switch self {
-        case .recognizing, .translating: true
-        case .completed, .recognitionFailed: false
+        case .preparing, .recognizing, .translating, .prefetching: true
+        case .completed, .axCompleted, .failure: false
         }
+    }
+
+    var isFailure: Bool {
+        if case .failure = self { return true }
+        return false
     }
 }
 
@@ -383,10 +454,13 @@ enum MirrorStatusOrigin: Equatable, Sendable {
 }
 
 @MainActor
-private final class MirrorStatusCapsule: NSVisualEffectView {
+final class MirrorStatusCapsule: NSVisualEffectView {
     private let spinner = NSProgressIndicator()
     private let resultIcon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private let settingsButton = NSButton()
+    var permissionAction: NSButton? { settingsButton.isHidden ? nil : settingsButton }
+    private var failure: SessionFailure?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -404,9 +478,17 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
         resultIcon.contentTintColor = .labelColor
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = .labelColor
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byWordWrapping
+        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        settingsButton.bezelStyle = .inline
+        settingsButton.target = self
+        settingsButton.action = #selector(openFailureSettings)
+        let settingsHelp = L10n.text("권한 설정 열기")
+        settingsButton.toolTip = settingsHelp
+        settingsButton.setAccessibilityLabel(settingsHelp)
+        settingsButton.isHidden = true
 
-        let stack = NSStackView(views: [spinner, resultIcon, label])
+        let stack = NSStackView(views: [spinner, resultIcon, label, settingsButton])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 6
@@ -431,22 +513,43 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 
     required init?(coder: NSCoder) { nil }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !settingsButton.isHidden, let hit = super.hitTest(point), hit === settingsButton else { return nil }
+        return hit
+    }
+
+    @objc private func openFailureSettings() {
+        guard let permission = failure?.permission, let url = failure?.settingsURL else { return }
+        if !NSWorkspace.shared.open(url) {
+            let name = permission == .accessibility ? L10n.text("손쉬운 사용") : L10n.text("화면 기록")
+            show(title: L10n.format("시스템 설정 → 개인정보 보호 및 보안 → %@에서 권한을 허용하세요.", name),
+                 symbol: "exclamationmark.circle.fill")
+        }
+    }
 
     func show(_ status: MirrorProcessingStatus) {
         if status.isProcessing {
             show(title: status.title, isProcessing: true)
         } else {
-            let symbol = status == .recognitionFailed ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
-            show(title: status.title, symbol: symbol)
+            let symbol = status.isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
+            if case .failure(let failure) = status {
+                show(title: status.title, isProcessing: false, symbol: symbol, failure: failure)
+            } else {
+                show(title: status.title, symbol: symbol)
+            }
         }
     }
 
-    func show(title: String, symbol: String) {
+    func show(title: String, symbol: String, warning: Bool = false) {
         show(title: title, isProcessing: false, symbol: symbol)
+        if warning { label.textColor = .systemOrange; resultIcon.contentTintColor = .systemOrange }
     }
 
-    private func show(title: String, isProcessing: Bool, symbol: String? = nil) {
+    private func show(title: String, isProcessing: Bool, symbol: String? = nil, failure: SessionFailure? = nil) {
+        self.failure = failure
+        resultIcon.contentTintColor = failure == nil ? .labelColor : .systemOrange
+        label.textColor = failure == nil ? .labelColor : .systemOrange
+        settingsButton.isHidden = failure?.settingsURL == nil
         label.stringValue = title
         spinner.isHidden = !isProcessing
         resultIcon.isHidden = isProcessing
@@ -466,6 +569,8 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 
     func hide(animated: Bool) {
         spinner.stopAnimation(nil)
+        settingsButton.isHidden = true
+        failure = nil
         guard animated else {
             alphaValue = 0
             isHidden = true
@@ -481,7 +586,7 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 }
 
 @MainActor
-private final class MirrorSaveRevealButton: NSButton {
+final class MirrorSaveRevealButton: NSButton {
     var onReveal: (() -> Void)?
     private var trackingAreaReference: NSTrackingArea?
     private var isPointerInside = false
@@ -557,16 +662,23 @@ private final class MirrorSaveRevealButton: NSButton {
 
 @MainActor
 private final class OverlayPassThroughContentView: NSView {
+    weak var traceInteractiveView: NSView?
     weak var interactiveView: NSView?
+    weak var statusCapsule: MirrorStatusCapsule?
     weak var backgroundInteractiveView: NSView?
     var allowsBackgroundInteraction = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let target = traceInteractiveView, !target.isHidden, target.bounds.contains(target.convert(point, from:self)) { return target }
         if let interactiveView, !interactiveView.isHidden {
             let pointInTarget = interactiveView.convert(point, from: self)
             if interactiveView.bounds.contains(pointInTarget) {
                 return interactiveView
             }
+        }
+        if let statusCapsule, !statusCapsule.isHidden, let action = statusCapsule.permissionAction,
+           action.bounds.contains(action.convert(point, from: self)) {
+            return action
         }
         guard allowsBackgroundInteraction,
               let backgroundInteractiveView,
@@ -577,22 +689,20 @@ private final class OverlayPassThroughContentView: NSView {
 }
 
 @MainActor
-private final class MirrorPauseBadge: NSVisualEffectView {
+private final class MirrorResultBadge: NSVisualEffectView {
     private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: L10n.text("일시정지"))
+    private let label = NSTextField(labelWithString: "")
+    private let showsTrackingState: Bool
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(showsTrackingState: Bool = false) {
+        self.showsTrackingState = showsTrackingState
+        super.init(frame: .zero)
         material = .hudWindow
         blendingMode = .withinWindow
         state = .active
         wantsLayer = true
         layer?.cornerRadius = 10
 
-        icon.image = NSImage(
-            systemSymbolName: "pause.fill",
-            accessibilityDescription: L10n.text("일시정지")
-        )
         icon.contentTintColor = .systemOrange
         icon.translatesAutoresizingMaskIntoConstraints = false
         label.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -612,26 +722,27 @@ private final class MirrorPauseBadge: NSVisualEffectView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
         ])
-        setAccessibilityLabel(L10n.text("자동 갱신 일시정지"))
+        refreshLocalization()
         isHidden = true
     }
 
     required init?(coder: NSCoder) { nil }
 
     func refreshLocalization() {
-        label.stringValue = L10n.text("일시정지")
+        let title = L10n.text(showsTrackingState ? "창 추적 대기 중" : "일시정지")
+        label.stringValue = title
         icon.image = NSImage(
-            systemSymbolName: "pause.fill",
-            accessibilityDescription: L10n.text("일시정지")
+            systemSymbolName: showsTrackingState ? "exclamationmark.circle.fill" : "pause.fill",
+            accessibilityDescription: title
         )
-        setAccessibilityLabel(L10n.text("자동 갱신 일시정지"))
+        setAccessibilityLabel(showsTrackingState ? title : L10n.text("자동 갱신 일시정지"))
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 @MainActor
-private final class MirrorZoomBadge: NSVisualEffectView {
+final class MirrorZoomBadge: NSVisualEffectView {
     private let label = NSTextField(labelWithString: "")
 
     override init(frame frameRect: NSRect) {
@@ -671,13 +782,13 @@ private final class MirrorZoomBadge: NSVisualEffectView {
 }
 
 @MainActor
-private final class MirrorSearchField: NSSearchField {
+final class MirrorSearchField: NSSearchField {
     var onEscape: (() -> Void)?
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
 @MainActor
-private final class MirrorSearchBar: NSVisualEffectView {
+final class MirrorSearchBar: NSVisualEffectView {
     let field = MirrorSearchField()
     let caseSensitiveButton = NSButton(
         checkboxWithTitle: L10n.text("대소문자"), target: nil, action: nil
@@ -795,27 +906,35 @@ private final class OverlaySearchPanel: NSPanel {
 @MainActor
 final class TranslationOverlayPanel: NSPanel {
     let translationView = NativeTranslationMirrorView()
+    private let traceNotice = RefreshTraceNotice()
     private let statusCapsule = MirrorStatusCapsule()
     private let statusStack = NSStackView()
     private let saveRevealButton = MirrorSaveRevealButton()
-    private let pauseBadge = MirrorPauseBadge()
+    private let pauseBadge = MirrorResultBadge()
+    private let trackingBadge = MirrorResultBadge(showsTrackingState: true)
     private let container = OverlayPassThroughContentView()
+    private var inputTimer: Timer?
+    private var inputLocalMonitor: Any?
+    private var inputGlobalMonitor: Any?
+    private var modifierInputActive = false
+    private var interactionSessionActive = true
+    private var interactionAllowed = true
+    private var workspaceVisible = true
+    private var inputPreferenceObserver: NSObjectProtocol?
     private var selectionModeEnabled = false
     private var ignoresSelectionMouseEvents: Bool
     private var mouseGestureActive = false
-    private var inactiveOpacity: CGFloat
-    private var activeOpacity: CGFloat
+    private var contentOpacity: CGFloat
 
     var onSelectionSessionBegin: (() -> Void)?
     var onCopy: (() -> Void)?
 
     init(
-        selection: CGRect, inactiveOpacity: CGFloat, activeOpacity: CGFloat,
+        selection: CGRect, opacity: CGFloat,
         ignoresMouseEvents: Bool
     ) {
         ignoresSelectionMouseEvents = ignoresMouseEvents
-        self.inactiveOpacity = OverlayOpacity.clamp(inactiveOpacity)
-        self.activeOpacity = OverlayActiveOpacity.clamp(activeOpacity)
+        self.contentOpacity = OverlayOpacity.clamp(opacity)
         super.init(
             contentRect: selection, styleMask: [.borderless],
             backing: .buffered, defer: false
@@ -828,8 +947,9 @@ final class TranslationOverlayPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         collectionBehavior = [.fullScreenAuxiliary, .stationary]
+        acceptsMouseMovedEvents = true
         self.ignoresMouseEvents = true
-        alphaValue = NSApp.isActive ? self.activeOpacity : self.inactiveOpacity
+        alphaValue = self.contentOpacity
 
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor.clear.cgColor
@@ -839,17 +959,27 @@ final class TranslationOverlayPanel: NSPanel {
         translationView.translatesAutoresizingMaskIntoConstraints = false
         statusCapsule.translatesAutoresizingMaskIntoConstraints = false
         pauseBadge.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.orientation = .horizontal
-        statusStack.alignment = .centerY
+        statusStack.orientation = .vertical
+        statusStack.alignment = .centerX
         statusStack.spacing = 4
         statusStack.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.addArrangedSubview(statusCapsule)
-        statusStack.addArrangedSubview(saveRevealButton)
+        statusStack.addArrangedSubview(traceNotice)
+        let processingRow = NSStackView(views:[statusCapsule, saveRevealButton])
+        processingRow.orientation = .horizontal; processingRow.alignment = .centerY; processingRow.spacing = 4
+        statusStack.addArrangedSubview(processingRow)
+        container.traceInteractiveView = traceNotice.openButton
         container.interactiveView = saveRevealButton
+        container.statusCapsule = statusCapsule
         container.backgroundInteractiveView = translationView
         container.addSubview(translationView)
         container.addSubview(statusStack)
         container.addSubview(pauseBadge)
+        trackingBadge.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(trackingBadge)
+        NSLayoutConstraint.activate([
+            trackingBadge.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            trackingBadge.centerXAnchor.constraint(equalTo: container.centerXAnchor)
+        ])
         NSLayoutConstraint.activate([
             translationView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             translationView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -857,6 +987,7 @@ final class TranslationOverlayPanel: NSPanel {
             translationView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             statusStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
             statusStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 12),
             pauseBadge.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
             pauseBadge.centerXAnchor.constraint(equalTo: container.centerXAnchor)
         ])
@@ -866,6 +997,11 @@ final class TranslationOverlayPanel: NSPanel {
         translationView.onMouseGestureActiveChange = { [weak self] active in
             self?.mouseGestureActive = active
             self?.updateInteraction()
+        }
+        inputPreferenceObserver = NotificationCenter.default.addObserver(
+            forName: RegionInteractionPreference.changed, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.configureInputObservation() }
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(updateOpacityForApplicationState),
@@ -880,8 +1016,98 @@ final class TranslationOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    func refreshInteractionState() {
+    private var canObserveInput: Bool {
+        interactionSessionActive && interactionAllowed && workspaceVisible && isVisible && isOnActiveSpace
+            && translationView.isRenderingActive && ignoresSelectionMouseEvents
+    }
+
+    private func stopInputObservation() {
+        inputTimer?.invalidate()
+        inputTimer = nil
+        if let inputLocalMonitor { NSEvent.removeMonitor(inputLocalMonitor) }
+        if let inputGlobalMonitor { NSEvent.removeMonitor(inputGlobalMonitor) }
+        inputLocalMonitor = nil
+        inputGlobalMonitor = nil
+    }
+
+    private func configureInputObservation() {
+        stopInputObservation()
+        if canObserveInput {
+            let mask: NSEvent.EventTypeMask = [.flagsChanged, .leftMouseUp, .rightMouseUp, .otherMouseUp]
+            inputLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                Task { @MainActor [weak self] in self?.updateInteraction() }
+                return event
+            }
+            inputGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateInteraction() }
+            }
+            if !AXIsProcessTrusted() || inputGlobalMonitor == nil {
+                let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.updateInteraction() }
+                }
+                inputTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
         updateInteraction()
+    }
+
+    override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        super.order(place, relativeTo: otherWin)
+        configureInputObservation()
+    }
+
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        configureInputObservation()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        translationView.dismissFullTextPopover()
+        super.orderOut(sender)
+        configureInputObservation()
+    }
+
+    override func close() {
+        interactionSessionActive = false
+        stopInputObservation()
+        if let inputPreferenceObserver { NotificationCenter.default.removeObserver(inputPreferenceObserver) }
+        inputPreferenceObserver = nil
+        super.close()
+    }
+
+    func setInteractionsEnabled(_ enabled: Bool) {
+        interactionAllowed = enabled
+        if !enabled { mouseGestureActive = false; translationView.dismissFullTextPopover() }
+        configureInputObservation()
+    }
+
+    func setWorkspaceVisible(_ visible: Bool) {
+        workspaceVisible = visible
+        if !visible { mouseGestureActive = false; translationView.dismissFullTextPopover() }
+        configureInputObservation()
+    }
+
+    func setSessionActive(_ active: Bool) {
+        interactionSessionActive = active
+        if !active { mouseGestureActive = false; translationView.dismissFullTextPopover() }
+        configureInputObservation()
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self,
+            name: NSApplication.didResignActiveNotification, object: nil)
+        if active {
+            NotificationCenter.default.addObserver(self,
+                selector: #selector(updateOpacityForApplicationState),
+                name: NSApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self,
+                selector: #selector(updateOpacityForApplicationState),
+                name: NSApplication.didResignActiveNotification, object: nil)
+        }
+    }
+
+    func refreshInteractionState() {
+        configureInputObservation()
     }
 
     func resetInteractionState() {
@@ -897,21 +1123,20 @@ final class TranslationOverlayPanel: NSPanel {
 
     func setIgnoresSelectionMouseEvents(_ enabled: Bool) {
         ignoresSelectionMouseEvents = enabled
-        updateInteraction()
+        configureInputObservation()
     }
 
-    func setOverlayOpacities(inactive: CGFloat, active: CGFloat) {
-        inactiveOpacity = OverlayOpacity.clamp(inactive)
-        activeOpacity = OverlayActiveOpacity.clamp(active)
+    func setContentOpacity(_ opacity: CGFloat) {
+        contentOpacity = OverlayOpacity.clamp(opacity)
         updateOpacityForApplicationState()
     }
 
     @objc private func updateOpacityForApplicationState() {
-        alphaValue = NSApp.isActive ? activeOpacity : inactiveOpacity
+        alphaValue = contentOpacity
     }
 
     func setSelectionFrame(_ selection: CGRect) {
-        setFrame(selection, display: true)
+        if frame != selection { setFrame(selection, display: false) }
     }
 
 
@@ -920,25 +1145,52 @@ final class TranslationOverlayPanel: NSPanel {
         translationView.needsDisplay = true
     }
 
-    func showStatus(_ status: MirrorProcessingStatus) { statusCapsule.show(status) }
-    func showStatus(title: String, symbol: String) { statusCapsule.show(title: title, symbol: symbol) }
-    func hideStatus(animated: Bool) { statusCapsule.hide(animated: animated) }
+    func showStatus(_ status: MirrorProcessingStatus) {
+        statusCapsule.show(status)
+        updateInteraction()
+    }
+    func showStatus(title: String, symbol: String) {
+        statusCapsule.show(title: title, symbol: symbol)
+        updateInteraction()
+    }
+    func hideStatus(animated: Bool) {
+        statusCapsule.hide(animated: animated)
+        updateInteraction()
+    }
     func showSaveRevealButton(_ visible: Bool, onReveal: (() -> Void)? = nil) {
         saveRevealButton.onReveal = onReveal
         saveRevealButton.isHidden = !visible
         updateInteraction()
     }
+    func setTraceNotice(_ title: String, url: URL?) { traceNotice.update(title, url:url); updateInteraction() }
     func setPaused(_ paused: Bool) { pauseBadge.isHidden = !paused }
 
-    func refreshLocalization() { pauseBadge.refreshLocalization() }
+    func setWindowTrackingWaiting(_ waiting: Bool) { trackingBadge.isHidden = !waiting }
 
-    private func updateInteraction() {
-        let allowsTranslationInteraction = mouseGestureActive || overlayAcceptsMouseEvents(
+    func refreshLocalization() {
+        pauseBadge.refreshLocalization()
+        trackingBadge.refreshLocalization()
+    }
+
+#if DEBUG || !LST_EXCLUDE_DEBUG_FEATURES
+    var observesInputForTesting: Bool { inputLocalMonitor != nil || inputGlobalMonitor != nil || inputTimer != nil }
+    func refreshInteractionForTesting(flags: NSEvent.ModifierFlags, pressedButtons: Int = 0) {
+        updateInteraction(flags: flags, pressedButtons: pressedButtons)
+    }
+#endif
+
+    private func updateInteraction(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags, pressedButtons: Int = NSEvent.pressedMouseButtons) {
+        let requested = canObserveInput && RegionInteractionPreference.matches(flags)
+        if !requested || modifierInputActive || pressedButtons == 0 {
+            modifierInputActive = requested
+        }
+        let allowsTranslationInteraction = interactionSessionActive && interactionAllowed && workspaceVisible && (mouseGestureActive || overlayAcceptsMouseEvents(
             selectionModeEnabled: selectionModeEnabled,
-            ignoresMouseEvents: ignoresSelectionMouseEvents
-        )
+            ignoresMouseEvents: ignoresSelectionMouseEvents, modifiersMatch: modifierInputActive
+        ))
+        translationView.fullTextHoverEnabled = allowsTranslationInteraction
         container.allowsBackgroundInteraction = allowsTranslationInteraction
-        ignoresMouseEvents = !(saveRevealButton.isHidden == false || allowsTranslationInteraction)
+        ignoresMouseEvents = !(!traceNotice.openButton.isHidden || saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
 
     }
 }
@@ -950,8 +1202,7 @@ public enum OverlayPanelTesting {
     public static func verifiesInteractionRouting() -> Bool {
         let panel = TranslationOverlayPanel(
             selection: CGRect(x: 0, y: 0, width: 320, height: 180),
-            inactiveOpacity: 1,
-            activeOpacity: 1,
+            opacity: 1,
             ignoresMouseEvents: true
         )
         defer { panel.close() }
@@ -1057,11 +1308,16 @@ fileprivate final class MirrorDockPreviewPanel: NSPanel {
         }
     }
 
-    func hide() {
+    func hide(immediately: Bool = false) {
         hideGeneration += 1
         let generation = hideGeneration
         hideCompletionTimer?.invalidate()
         hideCompletionTimer = nil
+        if immediately {
+            orderOut(nil)
+            alphaValue = 1
+            return
+        }
         guard isVisible else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.12
@@ -1178,10 +1434,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private let overlaySearchPanel: OverlaySearchPanel
     private let overlayControlBar: OverlayControlBarController
     private let mirrorControlBar: OverlayControlBarController
+    private let traceNotice = RefreshTraceNotice()
     private let statusCapsule = MirrorStatusCapsule()
     private let statusStack = NSStackView()
     private let saveRevealButton = MirrorSaveRevealButton()
-    private let pauseBadge = MirrorPauseBadge()
+    private let pauseBadge = MirrorResultBadge()
+    private let trackingBadge = MirrorResultBadge(showsTrackingState: true)
     private let zoomBadge = MirrorZoomBadge()
     private let searchBar = MirrorSearchBar()
     private let ocrInspector = NSTextField(wrappingLabelWithString: "")
@@ -1196,6 +1454,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private var hasAppliedNativeContentSize = false
     private var statusFrameID: UInt64?
     private var statusDismissal: Task<Void, Never>?
+    private var failureHold = MirrorFailureHold()
+    private var pendingProcessingStatus: (MirrorProcessingStatus, UInt64, MirrorStatusOrigin)?
     private var transientStatusDismissal: Task<Void, Never>?
     private var zoomBadgeDismissal: Task<Void, Never>?
     private var currentProcessingStatus: MirrorProcessingStatus?
@@ -1207,8 +1467,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private var translationDirection = TranslationDirection.load()
     private var selectionModeActive = false
     private var overlaySettings: OverlayPresentationSettings
-    private var overlayOpacity: CGFloat { overlaySettings.inactiveContentOpacity }
-    private var activeOverlayOpacity: CGFloat { overlaySettings.activeContentOpacity }
+    private var overlayOpacity: CGFloat { overlaySettings.contentOpacity }
+    private var inactiveRegionBorderOpacity: CGFloat { overlaySettings.inactiveRegionBorderOpacity }
     private var selectionFrame: CGRect
     private var dockingState: MirrorDockingState
     private var dockingAnchor: MirrorDockingAnchor?
@@ -1231,12 +1491,51 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     var onBackgroundOpacityChange: ((CGFloat) -> Void)?
     var onOverlayPresentationChange: ((OverlayPresentationSettings) -> Void)?
     var onDisplayModeChange: ((TranslationDisplayMode) -> Void)?
+    var onExtractionModeToggle: (() -> Void)?
+    func setOriginalView(_ enabled: Bool) {
+        originalView = enabled
+        controlBars.forEach { $0.setOriginalView(enabled) }
+        guard enabled else { return }
+        awaitingOriginalViewResult = true
+        closeSearch()
+        setSelectionModeActive(false, notifySelectionBegin: false)
+        hideStatusOnAllSurfaces(animated: false)
+        overlayPanel.resetInteractionState()
+        overlayPanel.orderOut(nil)
+        overlayPanel.translationView.frameSnapshot = nil
+        mirrorView.frameSnapshot = nil
+        controlBars.forEach {
+            $0.setCopyAllEnabled(false)
+            $0.setCopyImageEnabled(false)
+        }
+    }
+
+    func clearTranslationOutput() {
+        if let frame = mirrorView.frameSnapshot {
+            display(MirrorFrame(image: frame.image, translatedItems: [], frameID: frame.frameID))
+        }
+    }
+    func clearTextInteractions() {
+        mirrorView.clearSelection(nil); mirrorView.clearSearch()
+        overlayPanel.translationView.clearSelection(nil); overlayPanel.translationView.clearSearch()
+    }
+    func setExtractionMode(_ mode: TextExtractionMode) { controlBars.forEach { $0.setExtractionMode(mode) } }
     var onTranslationDirectionChange: ((TranslationDirection) -> Void)?
+    var onEnglishTranslationChange: ((Bool) -> Void)?
     var onNonSourceTextProtectionChange: ((Bool) -> Void)?
     var onFollowSelectionSizeChange: ((Bool) -> Void)?
     var onApplicationCaptureChange: ((CaptureApplication?) -> Void)?
     var onApplicationListRequest: (() -> Void)?
     var onRefreshModeChange: ((RefreshMode) -> Void)?
+    private var originalView = false
+    private var awaitingOriginalViewResult = false
+
+    var sessionSurfaceIsOnActiveSpace: Bool {
+        if displayMode == .mirror { return isVisible && isOnActiveSpace }
+        if originalView || awaitingOriginalViewResult { return overlayControlBar.isVisibleOnActiveSpace }
+        return overlayPanel.isVisible && overlayPanel.isOnActiveSpace
+    }
+    var onOriginalViewToggle: (() -> Void)?
     var onPauseChange: ((Bool) -> Void)?
     var onImmediateTranslation: (() -> Void)?
     var onOverlaySelectionDrag: ((CGRect, NSScreen, RegionBorderController.Change, Bool) -> Void)?
@@ -1258,7 +1557,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         selection: CGRect, screen: NSScreen, backgroundOpacity: CGFloat,
         displayMode: TranslationDisplayMode,
         overlaySettings: OverlayPresentationSettings,
-        initialDockingState: MirrorDockingState = .undocked
+        initialDockingState: MirrorDockingState = .undocked,
+        initiallyVisible: Bool = true
     ) {
         originalContentSize = selection.size
         selectionFrame = selection
@@ -1270,8 +1570,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             : .alignment(MirrorDockAlignment.shortcutDefault(for: initialDockingState))
         overlayPanel = TranslationOverlayPanel(
             selection: selection,
-            inactiveOpacity: self.overlaySettings.inactiveContentOpacity,
-            activeOpacity: self.overlaySettings.activeContentOpacity,
+            opacity: self.overlaySettings.contentOpacity,
             ignoresMouseEvents: self.overlaySettings.ignoresMouseEvents
         )
         overlaySearchPanel = OverlaySearchPanel(selection: selection)
@@ -1279,10 +1578,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             selection: selection,
             screen: screen,
             displayMode: displayMode,
-            overlayOpacity: self.overlaySettings.inactiveContentOpacity,
+            overlayOpacity: self.overlaySettings.contentOpacity,
             translationBackgroundOpacity: backgroundOpacity,
             controlBarOpacity: self.overlaySettings.inactiveControlBarOpacity,
-            activeOverlayOpacity: self.overlaySettings.activeContentOpacity,
+            inactiveRegionBorderOpacity: self.overlaySettings.inactiveRegionBorderOpacity,
             activeControlBarOpacity: self.overlaySettings.activeControlBarOpacity,
             regionBorderOpacity: self.overlaySettings.regionBorderOpacity,
             ignoresMouseEvents: self.overlaySettings.ignoresMouseEvents
@@ -1291,10 +1590,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             selection: selection,
             screen: screen,
             displayMode: displayMode,
-            overlayOpacity: self.overlaySettings.inactiveContentOpacity,
+            overlayOpacity: self.overlaySettings.contentOpacity,
             translationBackgroundOpacity: backgroundOpacity,
             controlBarOpacity: self.overlaySettings.inactiveControlBarOpacity,
-            activeOverlayOpacity: self.overlaySettings.activeContentOpacity,
+            inactiveRegionBorderOpacity: self.overlaySettings.inactiveRegionBorderOpacity,
             activeControlBarOpacity: self.overlaySettings.activeControlBarOpacity,
             regionBorderOpacity: self.overlaySettings.regionBorderOpacity,
             ignoresMouseEvents: self.overlaySettings.ignoresMouseEvents,
@@ -1309,6 +1608,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
+        sessionPresentationActive = initiallyVisible
+        isReleasedWhenClosed = false
         title = L10n.text("번역 미러")
         titleVisibility = .hidden
         titlebarAppearsTransparent = false
@@ -1324,12 +1625,14 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         let contentContainer = NSView()
         mirrorView.translatesAutoresizingMaskIntoConstraints = false
         statusCapsule.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.orientation = .horizontal
-        statusStack.alignment = .centerY
+        statusStack.orientation = .vertical
+        statusStack.alignment = .centerX
         statusStack.spacing = 4
         statusStack.translatesAutoresizingMaskIntoConstraints = false
-        statusStack.addArrangedSubview(statusCapsule)
-        statusStack.addArrangedSubview(saveRevealButton)
+        statusStack.addArrangedSubview(traceNotice)
+        let processingRow = NSStackView(views:[statusCapsule, saveRevealButton])
+        processingRow.orientation = .horizontal; processingRow.alignment = .centerY; processingRow.spacing = 4
+        statusStack.addArrangedSubview(processingRow)
         pauseBadge.translatesAutoresizingMaskIntoConstraints = false
         zoomBadge.translatesAutoresizingMaskIntoConstraints = false
         searchBar.translatesAutoresizingMaskIntoConstraints = false
@@ -1345,6 +1648,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         contentContainer.addSubview(searchBar)
         contentContainer.addSubview(ocrInspector)
         contentContainer.addSubview(pauseBadge)
+        trackingBadge.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(trackingBadge)
+        NSLayoutConstraint.activate([
+            trackingBadge.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 12),
+            trackingBadge.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor)
+        ])
         contentContainer.addSubview(zoomBadge)
         NSLayoutConstraint.activate([
             mirrorView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
@@ -1352,6 +1661,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             mirrorView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
             mirrorView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
             statusStack.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -12),
+            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentContainer.leadingAnchor, constant: 12),
             statusStack.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -12)
             ,pauseBadge.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -12)
             ,pauseBadge.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor)
@@ -1388,8 +1698,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         controlBar.onDisplayModeChange = { [weak self] mode in
             self?.displayModeDidChange(mode)
         }
+        controlBar.onExtractionModeToggle = { [weak self] in self?.onExtractionModeToggle?() }
         controlBar.onTranslationDirectionChange = { [weak self] direction in
             self?.translationDirectionDidChange(direction)
+        }
+        controlBar.onEnglishTranslationToggle = { [weak self] in
+            self?.onEnglishTranslationChange?(!EnglishTranslationPreference.load())
         }
         controlBar.onNonSourceTextProtectionToggle = { [weak self] in
             self?.nonSourceTextProtectionDidChange()
@@ -1403,6 +1717,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         controlBar.onRefreshModeChange = { [weak self] mode in
             self?.refreshModeDidChange(mode)
         }
+        controlBar.onOriginalViewToggle = { [weak self] in self?.onOriginalViewToggle?() }
         controlBar.onPauseChange = { [weak self] paused in
             self?.pauseDidChange(paused)
         }
@@ -1444,12 +1759,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         }
         controlBar.onOverlayOpacityChange = { [weak self] opacity in
             self?.requestOverlayPresentationChange {
-                $0.inactiveContentOpacity = opacity
+                $0.contentOpacity = opacity
             }
         }
-        controlBar.onActiveOverlayOpacityChange = { [weak self] opacity in
+        controlBar.onInactiveRegionBorderOpacityChange = { [weak self] opacity in
             self?.requestOverlayPresentationChange {
-                $0.activeContentOpacity = opacity
+                $0.inactiveRegionBorderOpacity = opacity
             }
         }
         controlBar.onTranslationBackgroundOpacityChange = { [weak self] opacity in
@@ -1560,14 +1875,150 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             }
         }
         controlBars.forEach { $0.setMirrorDocking(dockingState) }
-        orderFrontRegardless()
+        if initiallyVisible {
+            orderFrontRegardless()
+            applyDisplayMode(displayMode, notify: false)
+        } else {
+            deactivateSession()
+        }
+    }
+
+    private(set) var sessionPresentationActive = true
+
+    func prepareForSession(
+        selection: CGRect, screen: NSScreen, displayMode: TranslationDisplayMode,
+        overlaySettings: OverlayPresentationSettings, docking: MirrorDockingState
+    ) {
+        deactivateSession(hide: false)
+        refreshLocalization()
+        selectionFrame = selection
+        originalContentSize = selection.size
+        latestImagePixelSize = nil
+        hasAppliedNativeContentSize = false
+        dockingState = docking
+        dockingAnchor = docking == .undocked ? nil
+            : .alignment(MirrorDockAlignment.shortcutDefault(for: docking))
+        self.displayMode = displayMode
+        setOverlayPresentationSettings(overlaySettings)
+        overlayPanel.setSelectionFrame(selection)
+        overlaySearchPanel.setSelectionFrame(selection)
+        controlBars.forEach { $0.setSelectionFrame(selection) }
+        let contentFrame = defaultMirrorContentFrame(
+            selectionSize: selection.size, visibleFrame: screen.visibleFrame
+        )
+        isApplyingDockingFrame = true
+        var targetFrame = frameRect(forContentRect: NSRect(origin: .zero, size: contentFrame.size))
+        targetFrame.origin = NSPoint(x: screen.visibleFrame.midX - targetFrame.width / 2,
+                                     y: screen.visibleFrame.midY - targetFrame.height / 2)
+        if frame != targetFrame { setFrame(targetFrame, display: false) }
+        isApplyingDockingFrame = false
+        if dockingState != .undocked, !applyDockingFrame(for: dockingState, notifyFailure: false) {
+            dockingState = .undocked
+            dockingAnchor = nil
+        }
+        controlBars.forEach { $0.setMirrorDocking(dockingState) }
+    }
+
+    var onFirstSessionDraw: (() -> Void)?
+
+    func setOverlayWorkspaceVisible(_ visible: Bool) {
+        overlayPanel.setWorkspaceVisible(visible)
+    }
+
+    func setSessionReady(_ ready: Bool) {
+        overlayPanel.setInteractionsEnabled(ready)
+        controlBars.forEach { $0.setSessionReady(ready) }
+    }
+
+    func presentSession() {
+        let previousKeyWindow = NSApp.keyWindow
+        if isMiniaturized { deminiaturize(nil) }
+        defer {
+            if isKeyWindow, previousKeyWindow !== self {
+                if let previousKeyWindow { previousKeyWindow.makeKey() }
+                else { resignKey() }
+            }
+        }
+        sessionPresentationActive = true
+        controlBars.forEach { $0.setSessionActive(true) }
+        overlayPanel.setSessionActive(true)
+        let firstDraw: () -> Void = { [weak self] in
+            guard let self, self.sessionPresentationActive else { return }
+            let callback = self.onFirstSessionDraw
+            self.onFirstSessionDraw = nil
+            callback?()
+        }
+        mirrorView.onFirstDraw = firstDraw
+        overlayPanel.translationView.onFirstDraw = firstDraw
         applyDisplayMode(displayMode, notify: false)
+    }
+
+    func deactivateSession(hide: Bool = true) {
+        sessionPresentationActive = false
+        onFirstSessionDraw = nil
+        statusDismissal?.cancel()
+        statusDismissal = nil
+        failureHold.reset()
+        pendingProcessingStatus = nil
+        transientStatusDismissal?.cancel()
+        transientStatusDismissal = nil
+        zoomBadgeDismissal?.cancel()
+        zoomBadgeDismissal = nil
+        stopDragReleasePolling()
+        wasDraggingWindow = false
+        dockPreview.hide(immediately: true)
+        closeSearch()
+        searchBars.forEach {
+            $0.field.stringValue = ""
+            $0.caseSensitiveButton.state = .off
+            $0.regexButton.state = .off
+            $0.countLabel.stringValue = ""
+        }
+        setSelectionModeActive(false, notifySelectionBegin: false)
+        mirrorView.resetForSession()
+        overlayPanel.translationView.resetForSession()
+        statusFrameID = nil
+        currentProcessingStatus = nil
+        isProcessingStatusVisible = false
+        isTransientStatusVisible = false
+        transientSavedURL = nil
+        originalView = false
+        awaitingOriginalViewResult = false
+        ocrInspector.stringValue = ""
+        ocrInspector.isHidden = true
+        hideStatusOnAllSurfaces(animated: false)
+        saveRevealButton.isHidden = true
+        overlayPanel.showSaveRevealButton(false)
+        setPaused(false)
+        setWindowTrackingWaiting(false)
+        zoomBadge.hide()
+        overlayPanel.resetInteractionState()
+        overlayPanel.setSessionActive(false)
+        if hide { overlayPanel.orderOut(nil) }
+        overlaySearchPanel.orderOut(nil)
+        controlBars.forEach {
+            $0.setOriginalView(false)
+            $0.setCopyAllEnabled(false)
+            $0.setCopyImageEnabled(false)
+            $0.setSessionActive(false, hide: hide)
+        }
+        if hide { orderOut(nil) }
+    }
+
+    override func close() {
+        if closingForSessionStop {
+            super.close()
+        } else {
+            deactivateSession()
+            onUserClose?()
+        }
     }
 
     private var closingForSessionStop = false
     private var auxiliaryWindowsClosed = false
 
     func closeForSessionStop() {
+        deactivateSession()
         closingForSessionStop = true
         close()
     }
@@ -1591,6 +2042,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
+        guard sessionPresentationActive else { return }
         // The window callback is the reliable boundary for the cached
         // composite used during live resize.
         mirrorView.finishLiveResize()
@@ -1664,6 +2116,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
+        guard sessionPresentationActive else { return }
         guard !isApplyingDockingFrame else { return }
         let dragging = NSEvent.pressedMouseButtons & 1 != 0
         if dragging {
@@ -1689,6 +2142,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     private func beginWindowDragSession() {
+        guard sessionPresentationActive else { return }
         wasDraggingWindow = true
         startDragReleasePolling()
     }
@@ -1933,6 +2387,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func showSearch(selectQuery: Bool = false) {
+        guard !originalView, !awaitingOriginalViewResult else { return }
         let bar = displayMode == .overlay ? overlaySearchPanel.searchBar : searchBar
         bar.isHidden = false
         if displayMode == .overlay {
@@ -1953,8 +2408,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if displayMode == .overlay {
             orderOut(nil)
-            overlayPanel.orderFrontRegardless()
             overlayControlBar.show()
+            guard !originalView, !awaitingOriginalViewResult else {
+                overlayControlBar.activateForInteraction()
+                return
+            }
+            overlayPanel.orderFrontRegardless()
             overlayPanel.makeKey()
             overlayPanel.makeFirstResponder(overlayPanel.translationView)
         } else {
@@ -2001,6 +2460,14 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         _ status: MirrorProcessingStatus, frameID: UInt64,
         origin: MirrorStatusOrigin = .automatic
     ) {
+        if failureHold.isActive(at: ProcessInfo.processInfo.systemUptime) {
+            if !status.isFailure { pendingProcessingStatus = (status, frameID, origin) }
+            return
+        }
+        if status.isFailure {
+            failureHold.begin(at: ProcessInfo.processInfo.systemUptime)
+            pendingProcessingStatus = nil
+        }
         if origin == .userAction, isTransientStatusVisible {
             transientStatusDismissal?.cancel()
             transientStatusDismissal = nil
@@ -2016,23 +2483,39 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             statusDismissal?.cancel()
             statusDismissal = nil
         } else {
-            guard statusFrameID == frameID else { return }
+            guard status.isFailure || statusFrameID == frameID else { return }
+            statusFrameID = frameID
             isProcessingStatusVisible = false
+            if status.isFailure, displayMode == .overlay, awaitingOriginalViewResult, !originalView,
+               sessionSurfaceIsOnActiveSpace {
+                overlayPanel.orderFrontRegardless()
+            }
         }
         if !isTransientStatusVisible { showStatusOnActiveSurface(status) }
         guard !status.isProcessing else { return }
         statusDismissal?.cancel()
+        statusDismissal = nil
+        guard sessionPresentationActive else { return }
         statusDismissal = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(status == .recognitionFailed ? 1500 : 500))
-            guard !Task.isCancelled, self?.statusFrameID == frameID,
-                  self?.isTransientStatusVisible == false else { return }
-            self?.hideStatusOnAllSurfaces(animated: true)
-            self?.statusFrameID = nil
-            self?.currentProcessingStatus = nil
+            try? await Task.sleep(for: .milliseconds(status.isFailure ? 5000 : 500))
+            guard !Task.isCancelled, let self, self.statusFrameID == frameID else { return }
+            self.failureHold.reset()
+            if let pending = self.pendingProcessingStatus {
+                self.pendingProcessingStatus = nil
+                self.statusFrameID = pending.1
+                self.showProcessingStatus(pending.0,frameID:pending.1,origin:pending.2)
+                return
+            }
+            guard !self.isTransientStatusVisible else { return }
+            self.hideStatusOnAllSurfaces(animated: true)
+            self.statusFrameID = nil
+            self.currentProcessingStatus = nil
         }
     }
 
     func cancelProcessingStatus() {
+        failureHold.reset()
+        pendingProcessingStatus = nil
         statusFrameID = nil
         currentProcessingStatus = nil
         isProcessingStatusVisible = false
@@ -2058,7 +2541,15 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             }
         }
         mirrorView.frameSnapshot = frame
-        if displayMode == .overlay { overlayPanel.display(frame) }
+        if displayMode == .overlay, !originalView {
+            overlayPanel.display(frame)
+            if awaitingOriginalViewResult {
+                awaitingOriginalViewResult = false
+                overlayPanel.orderFrontRegardless()
+            }
+        } else if displayMode == .mirror {
+            awaitingOriginalViewResult = false
+        }
         mirrorView.needsDisplay = true
         let copyEnabled = !frame.translatedItems.isEmpty
         controlBars.forEach {
@@ -2068,23 +2559,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func copyAllText() {
-        let text = mirrorClipboardText(items: activeTranslationView.frameSnapshot?.translatedItems ?? [])
-        guard !text.isEmpty else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        showCopyConfirmation()
+        activeTranslationView.copyAllText()
     }
 
     func copyImage() {
-        guard let image = activeTranslationView.compositedImage(),
-              let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let png = bitmap.representation(using: .png, properties: [:]) else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
-        pasteboard.setData(tiff, forType: .tiff)
+        guard activeTranslationView.copyImage() else { return }
         showCopyConfirmation(title: L10n.text("이미지 복사됨"))
     }
 
@@ -2159,22 +2638,27 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    func setBackgroundOpacity(_ opacity: CGFloat) {
+    func refreshFontCorrection() {
+        mirrorView.refreshFontCorrection()
+        overlayPanel.translationView.refreshFontCorrection()
+    }
+
+    func setBackgroundOpacity(_ opacity: CGFloat, notify: Bool = true) {
         let value = displayMode == .overlay ? 1 : MirrorBackgroundOpacity.clamp(opacity)
         mirrorView.backgroundOpacity = value
         overlayPanel.translationView.backgroundOpacity = value
         controlBars.forEach { $0.setTranslationBackgroundOpacity(value) }
         mirrorView.needsDisplay = true
         overlayPanel.translationView.needsDisplay = true
-        onBackgroundOpacityChange?(value)
+        if notify { onBackgroundOpacityChange?(MirrorBackgroundOpacity.clamp(opacity)) }
     }
 
     func setOverlayOpacity(_ opacity: CGFloat) {
-        requestOverlayPresentationChange { $0.inactiveContentOpacity = opacity }
+        requestOverlayPresentationChange { $0.contentOpacity = opacity }
     }
 
-    func setActiveOverlayOpacity(_ opacity: CGFloat) {
-        requestOverlayPresentationChange { $0.activeContentOpacity = opacity }
+    func setInactiveRegionBorderOpacity(_ opacity: CGFloat) {
+        requestOverlayPresentationChange { $0.inactiveRegionBorderOpacity = opacity }
     }
 
     func setOverlayControlBarOpacity(_ opacity: CGFloat) {
@@ -2195,14 +2679,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
 
     func setOverlayPresentationSettings(_ settings: OverlayPresentationSettings) {
         overlaySettings = settings.normalized()
-        overlayPanel.setOverlayOpacities(
-            inactive: overlaySettings.inactiveContentOpacity,
-            active: overlaySettings.activeContentOpacity
-        )
+        overlayPanel.setContentOpacity(overlaySettings.contentOpacity)
         overlayPanel.setIgnoresSelectionMouseEvents(overlaySettings.ignoresMouseEvents)
         controlBars.forEach {
-            $0.setOverlayOpacity(overlaySettings.inactiveContentOpacity)
-            $0.setActiveOverlayOpacity(overlaySettings.activeContentOpacity)
+            $0.setOverlayOpacity(overlaySettings.contentOpacity)
+            $0.setInactiveRegionBorderOpacity(overlaySettings.inactiveRegionBorderOpacity)
             $0.setControlBarOpacity(overlaySettings.inactiveControlBarOpacity)
             $0.setActiveControlBarOpacity(overlaySettings.activeControlBarOpacity)
             $0.setRegionBorderOpacity(overlaySettings.regionBorderOpacity)
@@ -2226,6 +2707,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     func refreshLocalization() {
         title = L10n.text("번역 미러")
         pauseBadge.refreshLocalization()
+        trackingBadge.refreshLocalization()
         searchBars.forEach { $0.refreshLocalization() }
         overlayPanel.refreshLocalization()
         controlBars.forEach { $0.refreshLocalization() }
@@ -2304,6 +2786,8 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         onTranslationDirectionChange?(direction)
     }
 
+    func setIncludesEnglish(_ enabled: Bool) { controlBars.forEach { $0.setIncludesEnglish(enabled) } }
+
     func setProtectsNonSourceText(_ enabled: Bool) {
         controlBars.forEach { $0.setProtectsNonSourceText(enabled) }
     }
@@ -2342,6 +2826,12 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         if changed, active, notifySelectionBegin {
             onTextSelectionBegin?()
         }
+    }
+
+    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool) {
+        traceNotice.update(title, url:url)
+        overlayPanel.setTraceNotice(title, url:url)
+        controlBars.forEach { $0.setRefreshTraceState(recording:recording, finishing:finishing) }
     }
 
     func setOCRDebugOverlay(_ enabled: Bool) {
@@ -2421,6 +2911,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         }
     }
 
+    func trackedSelectionWillResize() {
+        activeTranslationView.beginTrackedResize()
+    }
+
     func selectionDidMove(_ delta: CGPoint) {
         activeTranslationView.moveImage(by: delta)
     }
@@ -2482,6 +2976,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         overlayPanel.setPaused(paused)
         controlBars.forEach { $0.setPaused(paused) }
     }
+    func setWindowTrackingWaiting(_ waiting: Bool) {
+        trackingBadge.isHidden = !waiting
+        overlayPanel.setWindowTrackingWaiting(waiting)
+    }
+
     func pauseDidChange(_ paused: Bool) { onPauseChange?(paused) }
     func translateImmediately() { onImmediateTranslation?() }
 
@@ -2514,6 +3013,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
 
     private func focusActiveTranslationDisplay() {
         if displayMode == .overlay {
+            guard !originalView, !awaitingOriginalViewResult else { return }
             overlayPanel.makeKey()
             overlayPanel.makeFirstResponder(overlayPanel.translationView)
         } else {
@@ -2523,6 +3023,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     private func applyDisplayMode(_ mode: TranslationDisplayMode, notify: Bool) {
+        guard sessionPresentationActive else { displayMode = mode; return }
         let searchWasVisible = isSearchVisible
         setSelectionModeActive(false, notifySelectionBegin: false)
         let changed = displayMode != mode
@@ -2537,13 +3038,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             dockPreview.hide()
             if let snapshot = mirrorView.frameSnapshot { overlayPanel.display(snapshot) }
             overlayPanel.setSelectionFrame(selectionFrame)
-            overlayPanel.setOverlayOpacities(
-                inactive: overlayOpacity, active: activeOverlayOpacity
-            )
+            overlayPanel.setContentOpacity(overlayOpacity)
             mirrorView.backgroundOpacity = 1
             overlayPanel.translationView.backgroundOpacity = 1
             controlBars.forEach { $0.setTranslationBackgroundOpacity(1) }
-            overlayPanel.orderFrontRegardless()
+            if !originalView, !awaitingOriginalViewResult { overlayPanel.orderFrontRegardless() }
             overlayPanel.refreshInteractionState()
             orderOut(nil)
             overlayControlBar.show()
@@ -2559,7 +3058,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
             overlayPanel.resetInteractionState()
             overlayPanel.orderOut(nil)
             orderFrontRegardless()
-            setBackgroundOpacity(MirrorBackgroundOpacity.load())
+            setBackgroundOpacity(MirrorBackgroundOpacity.load(), notify: false)
             if dockingState != .undocked {
                 _ = applyDockingFrame(for: dockingState, notifyFailure: false)
             }
@@ -2627,6 +3126,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     private func hideStatusOnAllSurfaces(animated: Bool) {
         statusCapsule.hide(animated: animated)
         overlayPanel.hideStatus(animated: animated)
+        if awaitingOriginalViewResult { overlayPanel.orderOut(nil) }
         saveRevealButton.isHidden = true
         overlayPanel.showSaveRevealButton(false)
     }
@@ -2802,7 +3302,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
 }
 
 @MainActor
-private final class MirrorControlBarAccessoryController: NSTitlebarAccessoryViewController {
+final class MirrorControlBarAccessoryController: NSTitlebarAccessoryViewController {
     private weak var controlBar: OverlayControlBarController?
     private weak var mirrorWindow: NSWindow?
     private weak var hostedView: NSView?

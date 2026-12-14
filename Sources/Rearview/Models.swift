@@ -19,12 +19,16 @@ enum AppDefaults {
     static let displayLanguage: AppDisplayLanguage = .english
     static let translationDirection: TranslationDirection = .japaneseToKorean
     static let protectNonSourceText = false
+    static let translateEnglish = false
 
     // MARK: Shortcuts
 
     // Global Shortcuts
     static let selectionHotKey = SelectionHotKey(
         keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | shiftKey), keyLabel: "1"
+    )
+    static let clipboardTranslationHotKey = SelectionHotKey(
+        keyCode: UInt32(kVK_ANSI_2), modifiers: UInt32(cmdKey | shiftKey), keyLabel: "2"
     )
     static let immediateTranslationHotKey = ImmediateTranslationHotKey(
         keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | optionKey), keyLabel: "1"
@@ -33,9 +37,11 @@ enum AppDefaults {
         keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(controlKey | optionKey), keyLabel: "1"
     )
 
-    // Region-selection single-key docking shortcuts
+    // Region-selection single-key shortcuts
     static func selectionShortcut(for action: SelectionShortcutAction) -> ToolbarHotKey {
         switch action {
+        case .selectionMode:
+            ToolbarHotKey(keyCode: UInt32(kVK_Space), modifiers: 0, keyLabel: "Space", isEnabled: true)
         case .displayMode:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_2), modifiers: 0, keyLabel: "2", isEnabled: true)
         case .dockTop:
@@ -66,13 +72,15 @@ enum AppDefaults {
         case .search:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_F), modifiers: command, keyLabel: "F", isEnabled: true)
         case .applicationCapture:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_1), modifiers: command, keyLabel: "1", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_E), modifiers: command, keyLabel: "E", isEnabled: true)
         case .displayMode:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_2), modifiers: command, keyLabel: "2", isEnabled: true)
-        case .protectNonSourceText:
+        case .translateEnglish:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_4), modifiers: command, keyLabel: "4", isEnabled: true)
+        case .protectNonSourceText:
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_5), modifiers: command, keyLabel: "5", isEnabled: true)
         case .modeSpecificDisplayControl:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_6), modifiers: command, keyLabel: "6", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_7), modifiers: command, keyLabel: "7", isEnabled: true)
         case .followSelectionSize:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_8), modifiers: command, keyLabel: "8", isEnabled: true)
         case .dockTop:
@@ -91,10 +99,14 @@ enum AppDefaults {
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_Minus), modifiers: command, keyLabel: "-", isEnabled: true)
         case .zoomIn:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_Equal), modifiers: command, keyLabel: "=", isEnabled: true)
+        case .extractionMode:
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_1), modifiers: command, keyLabel: "1", isEnabled: true)
         case .translationDirection:
             ToolbarHotKey(keyCode: UInt32(kVK_ANSI_3), modifiers: command, keyLabel: "3", isEnabled: true)
         case .refreshMode:
-            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_5), modifiers: command, keyLabel: "5", isEnabled: true)
+            ToolbarHotKey(keyCode: UInt32(kVK_ANSI_6), modifiers: command, keyLabel: "6", isEnabled: true)
+        case .overlayOriginalView:
+            ToolbarHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(shiftKey), keyLabel: "Space", isEnabled: true)
         case .sessionControlSingleKey:
             ToolbarHotKey(keyCode: UInt32(kVK_Space), modifiers: 0, keyLabel: "Space", isEnabled: true)
         case .selectionMode:
@@ -124,14 +136,14 @@ enum AppDefaults {
     static let imageSaveFilenameTemplate = "{yyyy-MM-dd_HH-mm-ss}_{counter}"
 
     // Overlay
-    static let inactiveOverlayOpacity: CGFloat = 0.85
-    static let activeOverlayOpacity: CGFloat = 0.96
+    static let inactiveOverlayOpacity: CGFloat = 0.90
     static let inactiveControlBarOpacity: CGFloat = 0.20
     static let activeControlBarOpacity: CGFloat = 0.75
     static let overlayIgnoresMouseEvents = true
 
     // Selection Area > Area Border Opacity
-    static let regionBorderOpacity: CGFloat = 0.96
+    static let regionBorderOpacity: CGFloat = 0.84
+    static let inactiveRegionBorderOpacity: CGFloat = 0.30
 
     // MARK: Capture and OCR
 
@@ -142,7 +154,9 @@ enum AppDefaults {
     // Refresh
     static let refreshMode: RefreshMode = .automatic
     static let realtimeOCRIntervalMilliseconds = 500
-    static let mirrorUpdateStyle: MirrorUpdateStyle = .atomic
+    static let axRefreshIntervalMilliseconds = 250
+    static let axScrollCoordinateCorrectionKey = "axScrollCoordinateCorrectionEnabled"
+    static let mirrorUpdateStyle: MirrorUpdateStyle = .progressive
 
     // OCR Execution
     static let automaticOCRStrategy: OCRExecutionStrategy = .realtimeImmediately
@@ -180,10 +194,13 @@ enum ImageSaveSettings {
     static let directoryDefaultsKey = "imageSave.directoryPath"
     static let filenameTemplateDefaultsKey = "imageSave.filenameTemplate"
 
+    static func configuredDirectoryURL(from defaults: UserDefaults = .standard) -> URL? {
+        guard let path = defaults.string(forKey: directoryDefaultsKey), !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
     static func directoryURL(from defaults: UserDefaults = .standard) -> URL {
-        if let path = defaults.string(forKey: directoryDefaultsKey), !path.isEmpty {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
+        if let directory = configuredDirectoryURL(from: defaults) { return directory }
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents")
         return documents.appendingPathComponent("Rearview", isDirectory: true)
@@ -204,25 +221,35 @@ enum ImageSaveSettings {
 }
 
 enum AppSettings {
+    static func migrate(in defaults: UserDefaults = .standard) {
+        let upgrading = defaults.bool(forKey: OCRProfile.migrated)
+            || defaults.object(forKey: OCRProvider.defaultsKey) != nil
+        OCRProfile.migrate(in: defaults)
+        ClipboardTranslationPreferences.migrate(in: defaults, upgrading: upgrading)
+    }
+
     static let defaultsKeys: [String] = [
+        TextExtractionPreference.defaultsKey, RegionInteractionPreference.modeKey, RegionInteractionPreference.modifiersKey,
         SelectionHotKey.keyCodeDefaultsKey, SelectionHotKey.modifiersDefaultsKey, SelectionHotKey.keyLabelDefaultsKey,
         "selectionHotKeyEnabled",
+        ClipboardTranslationHotKey.code, ClipboardTranslationHotKey.modifiers,
+        ClipboardTranslationHotKey.label, ClipboardTranslationHotKey.enabled,
         ImmediateTranslationHotKey.keyCodeDefaultsKey, ImmediateTranslationHotKey.modifiersDefaultsKey, ImmediateTranslationHotKey.keyLabelDefaultsKey,
         "immediateTranslationHotKeyEnabled",
         "mirrorActivationHotKeyKeyCode", "mirrorActivationHotKeyModifiers", "mirrorActivationHotKeyLabel", "mirrorActivationHotKeyEnabled",
         MirrorUpdateStyle.defaultsKey, TranslationDisplayMode.defaultsKey, RefreshMode.defaultsKey,
-        OverlayOpacity.defaultsKey,
-        OverlayActiveOpacity.defaultsKey, OverlayControlBarOpacity.defaultsKey,
+        OverlayOpacity.defaultsKey, RegionBorderInactiveOpacity.defaultsKey,
+        "overlayActiveOpacity", OverlayControlBarOpacity.defaultsKey,
         OverlayControlBarActiveOpacity.defaultsKey,
         OverlayIgnoresMouseEvents.defaultsKey,
         "overlayInteractionModifier", MirrorBackgroundOpacity.defaultsKey, RegionBorderOpacity.defaultsKey,
         MirrorAlwaysOnTop.defaultsKey, DebugFeatures.defaultsKey, MirrorFollowsSelectionSize.defaultsKey,
-        MirrorDockingState.defaultsKey, MirrorDockingState.undockedFrameKey,
+        RegionSelectionMode.defaultsKey, MirrorDockingState.defaultsKey, MirrorDockingState.undockedFrameKey,
         LaunchAtLogin.defaultsKey, TargetApplicationTracking.defaultsKey,
         // Legacy overlay toolbar size, retained only so Reset Settings removes it.
         "overlayToolbarSize",
         TranslationDirection.defaultsKey,
-        TranslationTextProtection.defaultsKey,
+        TranslationTextProtection.defaultsKey, EnglishTranslationPreference.defaultsKey,
         AppDisplayLanguage.defaultsKey,
     ] + ToolbarShortcutAction.allCases.flatMap { action in
             let key = "toolbarShortcut.\(action.rawValue)"
@@ -240,13 +267,14 @@ enum AppSettings {
         "toolbarShortcut.alwaysOnTop.label", "toolbarShortcut.alwaysOnTop.enabled",
         "toolbarShortcut.pause.keyCode", "toolbarShortcut.pause.modifiers",
         "toolbarShortcut.pause.label", "toolbarShortcut.pause.enabled",
-        CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey,
-        OCRRecognitionPolicy.minimumConfidenceKey, RefinementOCRPolicy.automaticStrategyKey,
+        AppDefaults.axScrollCoordinateCorrectionKey, AXCoordinateCorrection.legacyKey, AXCoordinateCorrection.enabledKey,
+        RefreshTiming.customKey, ChangeSensitivity.key, CapturePolicy.targetFPSKey, CapturePolicy.realtimeOCRIntervalMillisecondsKey, CapturePolicy.axRefreshIntervalMillisecondsKey, CapturePolicy.axSettleMillisecondsKey, "axScrollMethod",
+        "ocr.filter.minimumConfidence", RefinementOCRPolicy.automaticStrategyKey,
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
-        OCRRecognitionLanguageChoice.defaultsKey,
+        OCRFontCorrection.key(.vision), OCRFontCorrection.key(.yomi), OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
-    ] + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
+    ] + ClipboardTranslationPreferences.resetKeys + OCRProfile.resetKeys + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
         return [
             "\(key)engine", "\(key)level", "\(key)minimumTextHeight",
@@ -257,6 +285,23 @@ enum AppSettings {
 
     static func reset(to defaults: UserDefaults = .standard) {
         defaultsKeys.forEach { defaults.removeObject(forKey: $0) }
+        // Subsequent edits after a reset must never become migration sources.
+        OCRProfile.migrate(in: defaults)
+        ClipboardTranslationPreferences().save(to: defaults)
+        if defaults === UserDefaults.standard {
+            NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
+        }
+    }
+}
+
+enum EnglishTranslationPreference {
+    static let defaultsKey = "translation.includeEnglish"
+    static let defaultValue = AppDefaults.translateEnglish
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) == nil ? defaultValue : defaults.bool(forKey: defaultsKey)
+    }
+    static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
     }
 }
 
@@ -386,6 +431,30 @@ enum HotKeyKeyLabel {
     }
 }
 
+/// Uses the same event validation and display format as region selection, with independent storage.
+enum ClipboardTranslationHotKey {
+    static let code = "clipboardTranslationHotKeyKeyCode"
+    static let modifiers = "clipboardTranslationHotKeyModifiers"
+    static let label = "clipboardTranslationHotKeyLabel"
+    static let enabled = "clipboardTranslationHotKeyEnabled"
+
+    static func load(from defaults: UserDefaults = .standard) -> SelectionHotKey {
+        let fallback = AppDefaults.clipboardTranslationHotKey
+        guard let key = defaults.object(forKey: code) as? NSNumber,
+              let flags = defaults.object(forKey: modifiers) as? NSNumber,
+              let title = defaults.string(forKey: label), !title.isEmpty else { return fallback }
+        return SelectionHotKey(keyCode: key.uint32Value, modifiers: flags.uint32Value, keyLabel: title,
+                               isEnabled: defaults.object(forKey: enabled) as? Bool ?? fallback.isEnabled)
+    }
+
+    static func save(_ value: SelectionHotKey, to defaults: UserDefaults = .standard) {
+        defaults.set(Int(value.keyCode), forKey: code)
+        defaults.set(Int(value.modifiers), forKey: modifiers)
+        defaults.set(value.keyLabel, forKey: label)
+        defaults.set(value.isEnabled, forKey: enabled)
+    }
+}
+
 struct ImmediateTranslationHotKey: Equatable, Sendable {
     static let keyCodeDefaultsKey = "immediateTranslationHotKeyKeyCode"
     static let modifiersDefaultsKey = "immediateTranslationHotKeyModifiers"
@@ -469,11 +538,14 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
     case openSettings
     case stopTranslation
     case applicationCapture
+    case extractionMode
     case translationDirection
     case protectNonSourceText
+    case translateEnglish
     case displayMode
     case refreshMode
     case sessionControlSingleKey
+    case overlayOriginalView
     case modeSpecificDisplayControl
     case selectAll
     case copySelection
@@ -507,10 +579,13 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
         case .openSettings: L10n.text("설정 열기")
         case .stopTranslation: L10n.text("번역 종료")
         case .applicationCapture: L10n.text("캡처 대상 선택")
+        case .extractionMode: L10n.text("AX/OCR 모드 전환")
         case .translationDirection: L10n.text("번역 방향 전환")
+        case .translateEnglish: L10n.text("영어 문장도 번역")
         case .protectNonSourceText: L10n.text("원문 외 텍스트 보호 전환")
         case .displayMode: L10n.text("미러/오버레이 모드 전환")
         case .refreshMode: L10n.text("자동/수동 갱신 전환")
+        case .overlayOriginalView: L10n.text("원본 보기 / 번역문 보기")
         case .sessionControlSingleKey: L10n.text("일시정지/재생/즉시 번역")
         case .modeSpecificDisplayControl: L10n.text("모드별 화면 동작 전환")
         case .selectAll: L10n.text("전체 선택")
@@ -542,14 +617,20 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
             L10n.text("현재 번역 세션과 화면 캡처를 종료합니다.")
         case .applicationCapture:
             L10n.text("현재 영역에서 캡처할 앱을 선택합니다.")
+        case .extractionMode:
+            L10n.text("현재 대상과 관계없이 공용 AX/OCR 모드를 전환합니다.")
         case .translationDirection:
             L10n.text("일→한과 한→일 번역 방향을 전환합니다.")
+        case .translateEnglish:
+            L10n.text("영어 중심 문장을 현재 목표 언어로 번역합니다. 원문 외 텍스트 보호가 켜져 있어도 적용하며, 코드 블록의 보호 정책은 유지합니다.")
         case .protectNonSourceText:
             L10n.text("영어·반대 언어·숫자를 번역에서 제외하거나 혼합 문맥을 유지하도록 전환합니다.")
         case .displayMode:
             L10n.text("번역 결과를 별도 미러 창에 표시하거나 원래 영역 위에 오버레이로 표시합니다.")
         case .refreshMode:
             L10n.text("화면 변화를 감지해 자동으로 갱신하거나, 사용자가 직접 번역을 실행하는 방식으로 전환합니다.")
+        case .overlayOriginalView:
+            L10n.text("오버레이와 클립보드 번역창에서 원본과 번역문을 전환합니다.")
         case .sessionControlSingleKey:
             L10n.text("자동 갱신 모드에서는 번역을 일시정지하거나 재생하고, 수동 갱신 모드에서는 현재 영역을 즉시 번역합니다. 보조 키 없이 단일 키로 동작합니다.")
         case .modeSpecificDisplayControl:
@@ -662,7 +743,31 @@ struct ToolbarHotKey: Equatable, Sendable {
         guard defaults.object(forKey: "\(prefix).keyCode") != nil,
               let label = defaults.string(forKey: "\(prefix).label"),
               !label.isEmpty else {
-            return defaultValue(for: action)
+            let shortcut = defaultValue(for: action)
+            if action == .overlayOriginalView {
+                let existing = ToolbarShortcutAction.allCases.filter { $0 != action }.map {
+                    load(action: $0, from: defaults)
+                }
+                let selection = SelectionHotKey.load(from: defaults)
+                let immediate = ImmediateTranslationHotKey.load(from: defaults)
+                let activation = MirrorActivationHotKey.load(from: defaults)
+                let clipboard = ClipboardTranslationHotKey.load(from: defaults)
+                let globals = [
+                    (selection.keyCode, selection.modifiers, selection.isEnabled),
+                    (immediate.keyCode, immediate.modifiers, immediate.isEnabled),
+                    (activation.keyCode, activation.modifiers, activation.isEnabled),
+                    (clipboard.keyCode, clipboard.modifiers, clipboard.isEnabled)
+                ]
+                if existing.contains(where: {
+                    $0.isEnabled && $0.keyCode == shortcut.keyCode && $0.modifiers == shortcut.modifiers
+                }) || globals.contains(where: { code, modifiers, enabled in
+                    enabled && code == shortcut.keyCode && modifiers == shortcut.modifiers
+                }) {
+                    return ToolbarHotKey(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers,
+                                         keyLabel: shortcut.keyLabel, isEnabled: false)
+                }
+            }
+            return shortcut
         }
         return ToolbarHotKey(
             keyCode: UInt32(defaults.integer(forKey: "\(prefix).keyCode")),
@@ -764,15 +869,36 @@ func applyMenuShortcut(_ hotKey: ImmediateTranslationHotKey, to item: NSMenuItem
 /// Single-key shortcuts usable on the region-selection screen. Separate from
 /// the running-session toolbar shortcuts: while selecting, only the bare key
 /// (no modifier) is matched, so these are configured independently.
+enum RegionSelectionMode: String {
+    case drag
+    case window
+
+    static let defaultsKey = "regionSelectionMode"
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .drag
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+}
+
 enum SelectionShortcutAction: String, CaseIterable, Sendable {
+    case selectionMode
     case displayMode
     case dockTop
     case dockBottom
     case dockLeft
     case dockRight
 
+    static var availableActions: [Self] {
+        allCases
+    }
+
     var title: String {
         switch self {
+        case .selectionMode: L10n.text("드래그/창 선택 전환")
         case .displayMode: L10n.text("미러/오버레이 모드 전환")
         case .dockTop: L10n.text("위쪽에 도킹")
         case .dockBottom: L10n.text("아래쪽에 도킹")
@@ -783,6 +909,8 @@ enum SelectionShortcutAction: String, CaseIterable, Sendable {
 
     var settingsDescription: String {
         switch self {
+        case .selectionMode:
+            L10n.text("영역 선택 화면에서 드래그 선택과 창 선택을 전환합니다.")
         case .displayMode:
             L10n.text("영역 선택 화면에서 미러/오버레이 모드를 전환합니다.")
         case .dockTop, .dockBottom, .dockLeft, .dockRight:
@@ -800,19 +928,29 @@ extension ToolbarHotKey {
         selectionAction: SelectionShortcutAction, from defaults: UserDefaults = .standard
     ) -> ToolbarHotKey {
         let prefix = "selectionShortcut.\(selectionAction.rawValue)"
-        guard defaults.object(forKey: "\(prefix).keyCode") != nil,
-              let label = defaults.string(forKey: "\(prefix).label"),
-              !label.isEmpty else {
-            return defaultValue(selectionAction: selectionAction)
+        var shortcut = defaultValue(selectionAction: selectionAction)
+        if defaults.object(forKey: "\(prefix).keyCode") != nil,
+           let label = defaults.string(forKey: "\(prefix).label"),
+           !label.isEmpty {
+            shortcut = ToolbarHotKey(
+                keyCode: UInt32(defaults.integer(forKey: "\(prefix).keyCode")),
+                modifiers: 0,
+                keyLabel: label,
+                isEnabled: defaults.object(forKey: "\(prefix).enabled") == nil
+                    ? shortcut.isEnabled : defaults.bool(forKey: "\(prefix).enabled")
+            )
         }
-        return ToolbarHotKey(
-            keyCode: UInt32(defaults.integer(forKey: "\(prefix).keyCode")),
-            modifiers: 0,
-            keyLabel: label,
-            isEnabled: defaults.object(forKey: "\(prefix).enabled") == nil
-                ? defaultValue(selectionAction: selectionAction).isEnabled
-                : defaults.bool(forKey: "\(prefix).enabled")
-        )
+        // While the experiment is off, another action can claim this key.
+        if selectionAction == .selectionMode, shortcut.isEnabled,
+           SelectionShortcutAction.allCases.contains(where: { action in
+               guard action != .selectionMode else { return false }
+               let existing = load(selectionAction: action, from: defaults)
+               return existing.isEnabled && existing.keyCode == shortcut.keyCode
+           }) {
+            return ToolbarHotKey(keyCode: shortcut.keyCode, modifiers: 0,
+                                 keyLabel: shortcut.keyLabel, isEnabled: false)
+        }
+        return shortcut
     }
 
     func save(
@@ -941,7 +1079,7 @@ extension CaptureTarget {
     }
 }
 
-enum MirrorUpdateStyle: String, CaseIterable, Sendable {
+enum MirrorUpdateStyle: String, CaseIterable, Codable, Sendable {
     case atomic
     case progressive
 
@@ -1024,23 +1162,6 @@ enum OverlayOpacity {
     }
 }
 
-enum OverlayActiveOpacity {
-    static let defaultsKey = "overlayActiveOpacity"
-    static let defaultValue = AppDefaults.activeOverlayOpacity
-    static let range = OverlayOpacity.range
-
-    static func load(from defaults: UserDefaults = .standard) -> CGFloat {
-        guard defaults.object(forKey: defaultsKey) != nil else { return defaultValue }
-        return clamp(CGFloat(defaults.double(forKey: defaultsKey)))
-    }
-
-    static func save(_ value: CGFloat, to defaults: UserDefaults = .standard) {
-        defaults.set(Double(clamp(value)), forKey: defaultsKey)
-    }
-
-    static func clamp(_ value: CGFloat) -> CGFloat { OverlayOpacity.clamp(value) }
-}
-
 enum OverlayControlBarOpacity {
     static let defaultsKey = "overlayControlBarOpacity"
     static let defaultValue = AppDefaults.inactiveControlBarOpacity
@@ -1092,28 +1213,27 @@ enum OverlayIgnoresMouseEvents {
 }
 
 struct OverlayPresentationSettings: Equatable, Sendable {
-    var inactiveContentOpacity: CGFloat
-    var activeContentOpacity: CGFloat
+    var contentOpacity: CGFloat
     var inactiveControlBarOpacity: CGFloat
     var activeControlBarOpacity: CGFloat
     var regionBorderOpacity: CGFloat
+    var inactiveRegionBorderOpacity: CGFloat = AppDefaults.inactiveRegionBorderOpacity
     var ignoresMouseEvents: Bool
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
         Self(
-            inactiveContentOpacity: OverlayOpacity.load(from: defaults),
-            activeContentOpacity: OverlayActiveOpacity.load(from: defaults),
+            contentOpacity: OverlayOpacity.load(from: defaults),
             inactiveControlBarOpacity: OverlayControlBarOpacity.load(from: defaults),
             activeControlBarOpacity: OverlayControlBarActiveOpacity.load(from: defaults),
             regionBorderOpacity: RegionBorderOpacity.load(from: defaults),
+            inactiveRegionBorderOpacity: RegionBorderInactiveOpacity.load(from: defaults),
             ignoresMouseEvents: OverlayIgnoresMouseEvents.load(from: defaults)
         )
     }
 
     func normalized() -> Self {
         Self(
-            inactiveContentOpacity: OverlayOpacity.clamp(inactiveContentOpacity),
-            activeContentOpacity: OverlayActiveOpacity.clamp(activeContentOpacity),
+            contentOpacity: OverlayOpacity.clamp(contentOpacity),
             inactiveControlBarOpacity: OverlayControlBarOpacity.clamp(
                 inactiveControlBarOpacity
             ),
@@ -1121,14 +1241,16 @@ struct OverlayPresentationSettings: Equatable, Sendable {
                 activeControlBarOpacity
             ),
             regionBorderOpacity: RegionBorderOpacity.clamp(regionBorderOpacity),
+            inactiveRegionBorderOpacity: RegionBorderOpacity.clamp(inactiveRegionBorderOpacity),
             ignoresMouseEvents: ignoresMouseEvents
         )
     }
 
     func save(to defaults: UserDefaults = .standard) {
         let value = normalized()
-        OverlayOpacity.save(value.inactiveContentOpacity, to: defaults)
-        OverlayActiveOpacity.save(value.activeContentOpacity, to: defaults)
+        OverlayOpacity.save(value.contentOpacity, to: defaults)
+        defaults.removeObject(forKey: "overlayActiveOpacity")
+        RegionBorderInactiveOpacity.save(value.inactiveRegionBorderOpacity, to: defaults)
         OverlayControlBarOpacity.save(value.inactiveControlBarOpacity, to: defaults)
         OverlayControlBarActiveOpacity.save(value.activeControlBarOpacity, to: defaults)
         RegionBorderOpacity.save(value.regionBorderOpacity, to: defaults)
@@ -1137,9 +1259,9 @@ struct OverlayPresentationSettings: Equatable, Sendable {
 }
 
 func overlayAcceptsMouseEvents(
-    selectionModeEnabled: Bool, ignoresMouseEvents: Bool
+    selectionModeEnabled: Bool, ignoresMouseEvents: Bool, modifiersMatch: Bool = false
 ) -> Bool {
-    selectionModeEnabled || !ignoresMouseEvents
+    selectionModeEnabled || !ignoresMouseEvents || modifiersMatch
 }
 
 enum MirrorBackgroundOpacity {
@@ -1255,55 +1377,151 @@ enum TargetApplicationTracking {
     static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) { defaults.set(enabled, forKey: defaultsKey) }
 }
 
-struct CapturePolicy: Equatable, Sendable {
-    static let targetFPSKey = "captureTargetFPS"
-    static let realtimeOCRIntervalMillisecondsKey = "realtimeOCRIntervalMilliseconds"
-    static let defaultTargetFPS = AppDefaults.captureTargetFPS
-    static let defaultRealtimeOCRIntervalMilliseconds = AppDefaults.realtimeOCRIntervalMilliseconds
-    static let targetFPSRange = 1...30
-    static let realtimeOCRIntervalMillisecondsRange = 100...2_000
-
-    let targetFPS: Int
-    let realtimeOCRIntervalMilliseconds: Int
-
-    init(
-        targetFPS: Int = defaultTargetFPS,
-        realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds
-    ) {
-        self.targetFPS = Self.targetFPSRange.clamp(targetFPS)
-        self.realtimeOCRIntervalMilliseconds =
-            Self.realtimeOCRIntervalMillisecondsRange.clamp(realtimeOCRIntervalMilliseconds)
+enum AXCoordinateCorrection {
+    static let enabledKey = "axCoordinateCorrectionEnabled"
+    static let legacyKey = "axCoordinateCorrection"
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: enabledKey) != nil { return defaults.bool(forKey: enabledKey) }
+        let raw = defaults.string(forKey: legacyKey)
+        let enabled = raw == "yomi" || (raw == nil && defaults.object(forKey: AppDefaults.axScrollCoordinateCorrectionKey) == nil)
+        save(enabled, to: defaults)
+        return enabled
     }
-
-    var realtimeOCRInterval: Duration {
-        .milliseconds(Int64(realtimeOCRIntervalMilliseconds))
-    }
-
-    static func load(from defaults: UserDefaults = .standard) -> CapturePolicy {
-        CapturePolicy(
-            targetFPS: defaults.object(forKey: targetFPSKey) == nil
-                ? defaultTargetFPS : defaults.integer(forKey: targetFPSKey),
-            realtimeOCRIntervalMilliseconds:
-                defaults.object(forKey: realtimeOCRIntervalMillisecondsKey) == nil
-                ? defaultRealtimeOCRIntervalMilliseconds
-                : defaults.integer(forKey: realtimeOCRIntervalMillisecondsKey)
-        )
-    }
-
-    func save(to defaults: UserDefaults = .standard) {
-        defaults.set(targetFPS, forKey: Self.targetFPSKey)
-        defaults.set(
-            realtimeOCRIntervalMilliseconds,
-            forKey: Self.realtimeOCRIntervalMillisecondsKey
-        )
-    }
-
-    var deliveryInterval: Duration {
-        .milliseconds(Int64((1_000.0 / Double(targetFPS)).rounded(.down)))
+    static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: enabledKey)
+        defaults.removeObject(forKey: legacyKey)
+        defaults.removeObject(forKey: AppDefaults.axScrollCoordinateCorrectionKey)
+        defaults.removeObject(forKey: "axScrollMethod")
     }
 }
 
-enum OCRExecutionStrategy: String, CaseIterable, Sendable {
+enum OCRFontCorrection {
+    static func key(_ provider: OCRProvider) -> String { "ocr.\(provider.rawValue).fontCorrectionPercent" }
+    // Paired native AX/OCR captures; see tools/ocr-font/README.md.
+    static func defaultPercent(_ provider: OCRProvider) -> Int { provider == .vision ? 100 : 136 }
+    static func percent(_ provider: OCRProvider, defaults: UserDefaults = .standard) -> Int {
+        OCRProfile.standalone(provider).font(in: defaults)
+    }
+}
+
+struct OCRProviderSettings: Equatable, Sendable {
+    static let defaultYomiIntervalMilliseconds = 250
+    static let partialIntervalKey = "ocr.yomi.partialMinimumIntervalMilliseconds"
+    static let defaultPartialIntervalMilliseconds = 50
+    static let defaultVisionPartialIntervalMilliseconds = 50
+    static let visionPartialIntervalKey = "ocr.vision.partialMinimumIntervalMilliseconds"
+    static func partialIntervalKey(for provider: OCRProvider) -> String {
+        provider == .vision ? visionPartialIntervalKey : partialIntervalKey
+    }
+    static func partialInterval(provider: OCRProvider = .yomi, from defaults: UserDefaults = .standard) -> Int {
+        OCRProfile.standalone(provider).partial(in: defaults)
+    }
+    let minimumIntervalMilliseconds: Int
+    let minimumConfidence: Float
+    static func intervalKey(for provider: OCRProvider) -> String {
+        provider == .vision ? "realtimeOCRIntervalMilliseconds" : "ocr.yomi.minimumIntervalMilliseconds"
+    }
+    static func load(provider: OCRProvider, from defaults: UserDefaults = .standard) -> Self {
+        let profile = OCRProfile.standalone(provider)
+        return Self(minimumIntervalMilliseconds: profile.full(in: defaults),
+                    minimumConfidence: profile.confidence(in: defaults))
+    }
+    func save(provider: OCRProvider, to defaults: UserDefaults = .standard) {
+        defaults.set(min(2000, max(100, minimumIntervalMilliseconds)), forKey: Self.intervalKey(for: provider))
+        defaults.set(OCRRecognitionPolicy.clamp(minimumConfidence), forKey: OCRRecognitionPolicy.key(for: provider))
+    }
+}
+
+enum AXScrollPreference {
+    static let key = "ax.scrollUpdates.enabled"
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
+        AXPartialPreference.enabled(in: defaults) && load(from: defaults)
+    }
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
+}
+
+enum AXPartialPreference {
+    static let defaultIntervalMilliseconds = 50
+    static let key = "ax.partialUpdates.enabled"
+    static let intervalKey = "ax.partialMinimumIntervalMilliseconds"
+    static func enabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
+    static func interval(in defaults: UserDefaults = .standard) -> Int {
+        defaults.object(forKey: intervalKey) == nil ? defaultIntervalMilliseconds : min(2000, max(0, defaults.integer(forKey: intervalKey)))
+    }
+}
+
+struct CapturePolicy: Equatable, Sendable {
+    static let targetFPSKey = "captureTargetFPS"
+    static let realtimeOCRIntervalMillisecondsKey = "realtimeOCRIntervalMilliseconds"
+    static let axRefreshIntervalMillisecondsKey = "axRefreshIntervalMilliseconds"
+    static let axSettleMillisecondsKey = "axSettleMilliseconds"
+    static let defaultAXSettleMilliseconds = 200
+    static let axSettleMillisecondsRange = 0...2_000
+    static let defaultTargetFPS = AppDefaults.captureTargetFPS
+    static let defaultRealtimeOCRIntervalMilliseconds = AppDefaults.realtimeOCRIntervalMilliseconds
+    static let targetFPSRange = 1...30
+    static let refreshIntervalMillisecondsRange = 100...2_000
+
+    let targetFPS: Int
+    let sensitivity: ChangeSensitivity
+    let realtimeOCRIntervalMilliseconds: Int
+    let axRefreshIntervalMilliseconds: Int
+    let axPartialIntervalMilliseconds: Int
+    let axSettleMilliseconds: Int
+
+    var axSettleInterval: Duration { .milliseconds(Int64(axSettleMilliseconds)) }
+
+    init(
+        targetFPS: Int = defaultTargetFPS,
+        sensitivity: ChangeSensitivity = .normal,
+        realtimeOCRIntervalMilliseconds: Int = defaultRealtimeOCRIntervalMilliseconds,
+        axRefreshIntervalMilliseconds: Int = AppDefaults.axRefreshIntervalMilliseconds,
+        axPartialIntervalMilliseconds: Int = AXPartialPreference.defaultIntervalMilliseconds,
+        axSettleMilliseconds: Int = defaultAXSettleMilliseconds
+    ) {
+        self.targetFPS = Self.targetFPSRange.clamp(targetFPS)
+        self.sensitivity = sensitivity
+        self.realtimeOCRIntervalMilliseconds =
+            Self.refreshIntervalMillisecondsRange.clamp(realtimeOCRIntervalMilliseconds)
+        self.axPartialIntervalMilliseconds = min(2000, max(0, axPartialIntervalMilliseconds))
+        self.axSettleMilliseconds = Self.axSettleMillisecondsRange.clamp(axSettleMilliseconds)
+        self.axRefreshIntervalMilliseconds = Self.refreshIntervalMillisecondsRange.clamp(axRefreshIntervalMilliseconds)
+    }
+
+    func refreshInterval(usesAX: Bool) -> Duration {
+        .milliseconds(Int64(usesAX ? axRefreshIntervalMilliseconds : realtimeOCRIntervalMilliseconds))
+    }
+
+    static func load(from defaults: UserDefaults = .standard, provider: OCRProvider? = nil) -> CapturePolicy {
+        return CapturePolicy(
+            targetFPS: defaults.object(forKey: targetFPSKey) == nil
+                ? defaultTargetFPS : defaults.integer(forKey: targetFPSKey),
+            sensitivity: ChangeSensitivity.load(from: defaults),
+            realtimeOCRIntervalMilliseconds: (provider.map(OCRProfile.standalone) ?? .active(in: defaults)).full(in: defaults),
+            axRefreshIntervalMilliseconds: defaults.object(forKey: axRefreshIntervalMillisecondsKey) == nil
+                ? AppDefaults.axRefreshIntervalMilliseconds : defaults.integer(forKey: axRefreshIntervalMillisecondsKey),
+            axPartialIntervalMilliseconds: AXPartialPreference.interval(in: defaults),
+            axSettleMilliseconds: defaults.object(forKey: axSettleMillisecondsKey) == nil
+                ? defaultAXSettleMilliseconds : defaults.integer(forKey: axSettleMillisecondsKey)
+        )
+    }
+
+    func save(to defaults: UserDefaults = .standard, provider: OCRProvider? = nil, includesOCRInterval: Bool = true) {
+        let realtimeOCRIntervalMillisecondsKey = (provider.map(OCRProfile.standalone) ?? .active(in: defaults)).fullKey
+        defaults.set(targetFPS, forKey: Self.targetFPSKey)
+        defaults.set(sensitivity.rawValue, forKey: ChangeSensitivity.key)
+        if includesOCRInterval { defaults.set(realtimeOCRIntervalMilliseconds, forKey: realtimeOCRIntervalMillisecondsKey) }
+        defaults.set(axRefreshIntervalMilliseconds, forKey: Self.axRefreshIntervalMillisecondsKey)
+        defaults.set(axPartialIntervalMilliseconds, forKey: AXPartialPreference.intervalKey)
+        defaults.set(axSettleMilliseconds, forKey: Self.axSettleMillisecondsKey)
+    }
+}
+
+enum OCRExecutionStrategy: String, CaseIterable, Codable, Sendable {
     case realtimeThenRefinement
     case refinementImmediately
     case realtimeImmediately
@@ -1352,6 +1570,10 @@ struct RefinementOCRPolicy: Equatable, Sendable {
 
     var delay: Duration { .milliseconds(Int64(delayMilliseconds)) }
 
+    func effective(for choice: OCRProviderChoice) -> Self {
+        choice == .vision ? self : Self(automaticStrategy: .realtimeImmediately, manualStrategy: .realtimeImmediately)
+    }
+
     static func load(from defaults: UserDefaults = .standard) -> RefinementOCRPolicy {
         RefinementOCRPolicy(
             automaticStrategy: OCRExecutionStrategy(
@@ -1378,7 +1600,7 @@ struct RefinementOCRPolicy: Equatable, Sendable {
     }
 }
 
-enum OCRRecognitionLanguageChoice: String, CaseIterable, Sendable {
+enum OCRRecognitionLanguageChoice: String, CaseIterable, Codable, Sendable {
     case japaneseFirst
     case koreanFirst
     case unset
@@ -1399,14 +1621,44 @@ enum OCRRecognitionLanguageChoice: String, CaseIterable, Sendable {
         }
     }
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        Self(rawValue: defaults.string(forKey: defaultsKey) ?? "") ?? defaultChoice
+        OCRProfile.active(in: defaults).language(in: defaults)
     }
-    func save(to defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Self.defaultsKey) }
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: OCRProfile.active(in: defaults).languageKey)
+    }
 }
 
 enum OCRRecognitionLevel: String, CaseIterable, Sendable {
     case accurate
     case fast
+}
+
+/// Each choice owns its settings. The stable provider also handles manual requests.
+enum OCRProviderChoice: String, CaseIterable, Sendable {
+    case vision, yomi, hybrid
+
+    var provider: OCRProvider { self == .yomi ? .yomi : .vision }
+    var title: String { self == .hybrid ? L10n.text("하이브리드 (Yomi + Vision)") : provider.title }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: OCRProvider.defaultsKey) ?? "") ?? .hybrid
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: OCRProvider.defaultsKey)
+    }
+}
+
+enum OCRProvider: String, CaseIterable, Codable, Sendable {
+    case vision, yomi
+    static let defaultsKey = "ocr.provider"
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        OCRProviderChoice.load(from: defaults).provider
+    }
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+    var title: String { self == .vision ? "Vision" : "Yomi" }
 }
 
 enum OCREngine: String, CaseIterable, Sendable {
@@ -1473,7 +1725,7 @@ struct OCRSettings: Sendable, Equatable {
     }
 
     static func load(mode: OCRMode, from defaults: UserDefaults = .standard) -> OCRSettings {
-        let key = "ocr.\(mode.rawValue)."
+        let key = mode == .realtime ? OCRProfile.active(in: defaults).key("ocr.\(mode.rawValue).") : "ocr.\(mode.rawValue)."
         return OCRSettings(
             engine: defaultEngine,
             recognitionLevel: defaultRecognitionLevel,
@@ -1494,7 +1746,7 @@ struct OCRSettings: Sendable, Equatable {
     }
 
     func save(mode: OCRMode, to defaults: UserDefaults = .standard) {
-        let key = "ocr.\(mode.rawValue)."
+        let key = mode == .realtime ? OCRProfile.active(in: defaults).key("ocr.\(mode.rawValue).") : "ocr.\(mode.rawValue)."
         defaults.set(Self.defaultEngine.rawValue, forKey: key + "engine")
         defaults.set(Self.defaultRecognitionLevel.rawValue, forKey: key + "level")
         defaults.set(minimumTextHeight, forKey: key + "minimumTextHeight")
@@ -1515,7 +1767,7 @@ private extension ClosedRange where Bound == Float {
     func clamp(_ value: Float) -> Float { Swift.min(upperBound, Swift.max(lowerBound, value)) }
 }
 
-struct RecognizedTextFragment: Sendable, Equatable {
+struct RecognizedTextFragment: Codable, Sendable, Equatable {
     let text: String
     /// Vision normalized coordinates, with a bottom-left origin.
     let normalizedRect: CGRect
@@ -1531,6 +1783,8 @@ struct RecognizedLine: Sendable, Identifiable {
     let foreground: RGBAColor
     let selectionFragments: [RecognizedTextFragment]
     let selectionGeometrySource: OCRSelectionGeometrySource?
+    var translationSource: TranslationSource? = nil
+    var ocrProvider: OCRProvider? = nil
 
     init(
         id: UUID = UUID(), sourceText: String, normalizedRect: CGRect,
@@ -1558,21 +1812,27 @@ struct MirrorItem: Sendable, Identifiable {
     let id: UUID
     let translatedText: String
     let presentation: MirrorItemPresentation
+    let ocrProvider: OCRProvider?
     let normalizedRect: CGRect
     let background: RGBAColor
     let foreground: RGBAColor
     let sourceSelectionFragments: [RecognizedTextFragment]
     let selectionGeometrySource: OCRSelectionGeometrySource?
+    /// Retained solely for comparing a subsequent recognition at this position.
+    let recognizedSource: String?
 
     init(
         id: UUID, translatedText: String, presentation: MirrorItemPresentation,
         normalizedRect: CGRect, background: RGBAColor, foreground: RGBAColor,
         sourceSelectionFragments: [RecognizedTextFragment] = [],
-        selectionGeometrySource: OCRSelectionGeometrySource? = nil
+        selectionGeometrySource: OCRSelectionGeometrySource? = nil, ocrProvider: OCRProvider? = nil,
+        recognizedSource: String? = nil
     ) {
         self.id = id
         self.translatedText = translatedText
         self.presentation = presentation
+        self.ocrProvider = ocrProvider
+        self.recognizedSource = recognizedSource
         self.normalizedRect = normalizedRect
         self.background = background
         self.foreground = foreground
@@ -1608,18 +1868,31 @@ func makeMirrorItems(
             background: line.background,
             foreground: line.foreground,
             sourceSelectionFragments: line.selectionFragments,
-            selectionGeometrySource: line.selectionGeometrySource
+            selectionGeometrySource: line.selectionGeometrySource, ocrProvider: line.ocrProvider,
+            recognizedSource: line.translationSource == .excluded ? nil : line.sourceText
         )
     }
 }
 
-struct MirrorFrame {
+struct MirrorFrame: Sendable {
+    var continuity: TranslationContinuity?
+    var usesHybridProfile: Bool
+    var ocrProvider: OCRProvider = .vision
+    var diagnosticContext: DiagnosticFrameContext? = nil
+    var axArtwork: AXRenderArtwork? = nil
+    var axPreview: AXPreviewComposite? = nil
+    var isTransientOCR = false
+    var onOCRDraw: (@MainActor @Sendable (Int, Int) -> Void)? = nil
+    var imageOCRLayers: [AXImageOCRLayer] = []
     let image: CGImage
     let translatedItems: [MirrorItem]
     let ocrDebugItems: [OCRDebugItem]
     let frameID: UInt64
 
-    init(image: CGImage, translatedItems: [MirrorItem], ocrDebugItems: [OCRDebugItem] = [], frameID: UInt64) {
+    init(image: CGImage, translatedItems: [MirrorItem], ocrDebugItems: [OCRDebugItem] = [], frameID: UInt64,
+         ocrProvider: OCRProvider = .vision, usesHybridProfile: Bool = OCRProviderChoice.load() == .hybrid) {
+        self.usesHybridProfile = usesHybridProfile
+        self.ocrProvider = ocrProvider
         self.image = image
         self.translatedItems = translatedItems
         self.ocrDebugItems = ocrDebugItems
@@ -1627,7 +1900,7 @@ struct MirrorFrame {
     }
 }
 
-enum OCRDebugStatus: String, Sendable {
+enum OCRDebugStatus: String, Codable, Sendable {
     case noCandidate = "No Candidate"
     case lowConfidence = "Low Confidence"
     case nonJapanese = "Non-Japanese"
@@ -1647,7 +1920,7 @@ enum OCRDebugStatus: String, Sendable {
     }
 }
 
-struct OCRDebugItem: Sendable, Identifiable {
+struct OCRDebugItem: Codable, Sendable, Identifiable {
     let id: UUID
     let status: OCRDebugStatus
     let rawText: String?
@@ -1669,7 +1942,7 @@ struct OCRDebugItem: Sendable, Identifiable {
     }
 }
 
-struct RGBAColor: Sendable, Equatable {
+struct RGBAColor: Codable, Sendable, Equatable {
     let red: CGFloat
     let green: CGFloat
     let blue: CGFloat
@@ -1687,6 +1960,7 @@ enum TranslatorError: LocalizedError {
     case screenPermission
     case noDisplay
     case languageModelUnavailable
+    case englishLanguageModelUnavailable
     case translationSessionUnavailable
     case invalidSelection
     case captureApplicationUnavailable(String)
@@ -1695,11 +1969,42 @@ enum TranslatorError: LocalizedError {
         switch self {
         case .screenPermission: L10n.text("화면 기록 권한이 필요합니다.")
         case .noDisplay: L10n.text("캡처할 디스플레이를 찾을 수 없습니다.")
+        case .englishLanguageModelUnavailable: L10n.text("영어 번역을 준비하지 못했습니다. 언어팩 설치 상태를 확인하고 영어 번역을 다시 켜세요.")
         case .languageModelUnavailable: L10n.text("일본어·한국어 번역 언어팩을 설치해야 합니다.")
         case .translationSessionUnavailable: L10n.text("로컬 번역 세션을 준비하는 중입니다. 잠시 후 다시 시도하세요.")
         case .invalidSelection: L10n.text("한 모니터 안에서 충분한 크기의 영역을 선택하세요.")
         case .captureApplicationUnavailable(let name):
             L10n.format("캡처할 앱 ‘%@’을 찾을 수 없습니다. 앱이 실행 중인지 확인하세요.", name)
         }
+    }
+}
+
+enum RegionInteractionPreference {
+    static let modeKey = "regionInteraction.requiresModifiers"
+    static let modifiersKey = "regionInteraction.modifiers"
+    static let changed = Notification.Name("regionInteractionPreferenceChanged")
+    static var requiresModifiers: Bool { UserDefaults.standard.bool(forKey: modeKey) }
+    static var modifiers: NSEvent.ModifierFlags {
+        let raw = UInt(UserDefaults.standard.integer(forKey: modifiersKey))
+        let supported: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+        let value = NSEvent.ModifierFlags(rawValue: raw).intersection(supported)
+        return value.isEmpty ? .option : value
+    }
+    static func matches(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.intersection(modifiers) == modifiers
+    }
+}
+
+enum RegionBorderInactiveOpacity {
+    static let defaultsKey = "regionBorderInactiveOpacity"
+    static let defaultValue = AppDefaults.inactiveRegionBorderOpacity
+    static let range: ClosedRange<CGFloat> = 0...1
+    static func clamp(_ value: CGFloat) -> CGFloat { RegionBorderOpacity.clamp(value) }
+    static func load(from defaults: UserDefaults = .standard) -> CGFloat {
+        guard defaults.object(forKey: defaultsKey) != nil else { return defaultValue }
+        return RegionBorderOpacity.clamp(CGFloat(defaults.double(forKey: defaultsKey)))
+    }
+    static func save(_ value: CGFloat, to defaults: UserDefaults = .standard) {
+        defaults.set(Double(RegionBorderOpacity.clamp(value)), forKey: defaultsKey)
     }
 }

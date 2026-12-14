@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import ApplicationServices
 import Carbon
 import SwiftUI
 import ServiceManagement
@@ -40,17 +41,22 @@ enum ScreenCapturePermissionConfirmation {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let shortcutLogger = Logger(subsystem: "io.github.bloodybear.rearview", category: "shortcuts")
     private let permissionClient: ScreenCapturePermissionClient
     private let defaults: UserDefaults
     private let broker = TranslationBroker()
-    private lazy var coordinator = SessionCoordinator(broker: broker)
+    private lazy var coordinator = SessionCoordinator(broker: broker, initialTextExtractionMode: TextExtractionPreference.load(), persistsExtractionMode: true)
     private let selector = ScreenSelectionController()
 #if LST_EXCLUDE_DEBUG_FEATURES
     private let appUpdater: AppUpdater
 #endif
     private var statusItem: NSStatusItem!
+    private(set) var clipboardTranslation: ClipboardTranslationCoordinator?
+    private var clipboardMenuItem: NSMenuItem?
+    private var clipboardHotKeyRef: EventHotKeyRef?
+    private var clipboardHotKey: SelectionHotKey
+    private let clipboard: () -> NSPasteboard
     private var selectionMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
     private var debugMenuItems: [NSMenuItem] = []
@@ -78,10 +84,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRecording = false
     private var permissionIntroductionWindow: ScreenCapturePermissionWindowController?
     private var permissionRecoveryWindow: ScreenCapturePermissionWindowController?
+    private var accessibilityPermissionWindow: ScreenCapturePermissionWindowController?
+    private var awaitsScreenCaptureConfirmation = false
+    private var whatsNewWindow: WhatsNewWindow?
+    private var outputPrewarmTask: Task<Void, Never>?
+    private let appVersion: String?
+    private let accessibilityTrusted: () -> Bool
+    private let applicationServicesInstaller: (() -> Void)?
     private var permissionCheckTask: Task<Void, Never>?
     private var permissionCheckGeneration: UInt = 0
     private var hasInstalledApplicationServices = false
     private var screenCapturePermissionGranted = false
+    private var accessibilityMonitor: Timer?
+    private var permissionsReady: Bool {
+        screenCapturePermissionGranted && accessibilityTrusted()
+    }
 #if !LST_EXCLUDE_DEBUG_FEATURES
     private var debugCaptureWindow: NSWindow?
     private var debugCaptureStatusLabel: NSTextField?
@@ -93,14 +110,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     init(
         permissionClient: ScreenCapturePermissionClient = .live,
-        defaults: UserDefaults = .standard
+        clipboard: @escaping () -> NSPasteboard = { .general },
+        defaults: UserDefaults = .standard,
+        appVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        accessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
+        applicationServicesInstaller: (() -> Void)? = nil
     ) {
         self.permissionClient = permissionClient
+        self.clipboard = clipboard
+        self.clipboardHotKey = ClipboardTranslationHotKey.load(from: defaults)
         self.defaults = defaults
+        self.appVersion = appVersion
+        self.accessibilityTrusted = accessibilityTrusted
+        self.applicationServicesInstaller = applicationServicesInstaller
 #if LST_EXCLUDE_DEBUG_FEATURES
         self.appUpdater = AppUpdater()
 #endif
         super.init()
+        defaults.removeObject(forKey: "accessibilityPermissionSkippedVersions")
 #if LST_EXCLUDE_DEBUG_FEATURES
         appUpdater.onStateChange = { [weak self] _ in
             self?.rebuildStatusMenu()
@@ -112,12 +139,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        NotificationCenter.default.addObserver(self, selector:#selector(toggleRefreshTrace), name:Notification.Name("RearviewToggleRefreshTrace"), object:nil)
+        RefreshTrace.shared.onChange = { [weak self] in self?.refreshTracePresentation() }
+        RefreshTrace.shared.recover()
+#endif
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.recheckAccessibilityPermission() }
+        }
+        accessibilityMonitor = timer
+        RunLoop.main.add(timer, forMode: .common)
+        DiagnosticBundleWriter.cleanupOrphans()
+        // Clipboard translation does not access the screen or the accessibility API.
+        installShortcutDelivery()
+        installStatusItem()
         _ = synchronizeLaunchAtLogin()
         if permissionClient.preflight() {
             startScreenCapturePermissionProbe()
         } else {
             showPermissionIntroductionWindow()
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        recheckAccessibilityPermission()
     }
 
     func applicationShouldHandleReopen(
@@ -127,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if !LST_EXCLUDE_DEBUG_FEATURES
         shortcutLogger.debug("Selection lifecycle: reopen ready=\(self.screenCapturePermissionGranted)")
         #endif
-        if screenCapturePermissionGranted {
+        if permissionsReady {
             presentSelectionCommandSurfaceIfNeeded(isActive: true)
             return true
         }
@@ -147,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcutLogger.debug("Selection command surface: active=\(isActive), ready=\(self.screenCapturePermissionGranted), anyVisibleNonHost=\(anyVisibleNonHost), hasUserWindow=\(hasUserWindow)")
         #endif
         guard shouldPresentSelectionCommandSurface(isActive: isActive,
-            permissionReady: screenCapturePermissionGranted,
+            permissionReady: permissionsReady,
             isSelecting: selector.isSelecting, sessionActive: coordinator.isSessionActive,
             hasUserWindow: hasUserWindow,
             isBenchmark: CommandLine.arguments.contains("--benchmark")) else { return }
@@ -161,11 +206,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hasInstalledApplicationServices = true
         screenCapturePermissionGranted = true
-        installTranslationHost()
+        if let applicationServicesInstaller { applicationServicesInstaller(); return }
+        translationHost = Self.makeTranslationHost(broker)
         installStatusItem()
-        installHotKey()
-        installLocalShortcutMonitor()
+        registerSessionHotKeys()
+        outputPrewarmTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { return }
+                if self.coordinator.isSessionActive { return }
+                guard !self.selector.isSelecting,
+                      self.whatsNewWindow?.window?.isVisible != true,
+                      self.permissionIntroductionWindow?.window?.isVisible != true,
+                      self.permissionRecoveryWindow?.window?.isVisible != true,
+                      NSApp.modalWindow == nil else { continue }
+                self.coordinator.prewarmOutputWindows()
+                return
+            }
+        }
 #if LST_EXCLUDE_DEBUG_FEATURES
+        WhatsNew.presentOnLaunch(version: appVersion, in: defaults, present: presentWhatsNew)
         appUpdater.startIfConfigured()
 #endif
 #if !LST_EXCLUDE_DEBUG_FEATURES
@@ -210,7 +270,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
     }
 
+    @discardableResult
+    private func presentWhatsNew(_ announcement: WhatsNew) -> Bool {
+        if let whatsNewWindow, whatsNewWindow.window?.isVisible == true {
+            return whatsNewWindow.present()
+        }
+        let controller = WhatsNewWindow(announcement)
+        whatsNewWindow = controller
+        return controller.present()
+    }
+
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    @objc private func previewWhatsNew() {
+        guard let announcement = WhatsNew.load(version: appVersion, language: .load(from: defaults)) else {
+            let alert = NSAlert()
+            alert.messageText = L10n.text("새로운 기능 미리보기")
+            alert.informativeText = L10n.text("release-draft/whats-new.json을 준비하고 개발 앱을 다시 빌드하세요.")
+            alert.runModal()
+            return
+        }
+        presentWhatsNew(announcement)
+    }
+#endif
+
     func applicationWillTerminate(_ notification: Notification) {
+        accessibilityMonitor?.invalidate()
+        accessibilityMonitor = nil
+        outputPrewarmTask?.cancel()
+        clipboardTranslation?.onClose = nil
+        clipboardTranslation?.close()
+        clipboardTranslation = nil
+        if let clipboardHotKeyRef { UnregisterEventHotKey(clipboardHotKeyRef) }
+        coordinator.disposeOutputWindows()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let immediateTranslationHotKeyRef { UnregisterEventHotKey(immediateTranslationHotKeyRef) }
         if let mirrorActivationHotKeyRef { UnregisterEventHotKey(mirrorActivationHotKeyRef) }
@@ -225,22 +316,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
     }
 
-    private func installTranslationHost() {
+    static func makeTranslationHost(_ broker: TranslationBroker) -> NSPanel {
         let panel = NSPanel(
             contentRect: CGRect(x: -10_000, y: -10_000, width: 1, height: 1),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.isReleasedWhenClosed = false
         panel.contentView = NSHostingView(rootView: TranslationBridgeView(broker: broker))
         panel.alphaValue = 0.01
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary]
         panel.orderBack(nil)
-        translationHost = panel
+        return panel
     }
 
     private func installStatusItem() {
+        guard statusItem == nil else { return }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         rebuildStatusMenu()
     }
@@ -273,6 +366,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = makeStatusMenu()
     }
 
+#if !LST_EXCLUDE_DEBUG_FEATURES
+    private var tracePresentationTimer: Task<Void,Never>?
+    private func refreshTracePresentation() {
+        rebuildStatusMenu()
+        tracePresentationTimer?.cancel()
+        guard RefreshTrace.shared.startedAt != nil else { return }
+        let trace = RefreshTrace.shared
+        tracePresentationTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let active = trace.isRecording || trace.isFinishing
+                var title = trace.isRecording ? "갱신 추적 중 · " + trace.elapsedTitle : trace.isFinishing ? "갱신 추적 저장 중…" : "갱신 추적 저장됨 · " + (trace.lastDirectory?.path ?? "")
+                if !active, trace.stopReason != "user" { title = "갱신 추적 종료 (\(trace.stopReasonTitle)) · " + (trace.lastDirectory?.path ?? "") }
+                if !active, let error = trace.lastError { title = "갱신 추적 저장 실패 · " + error }
+                self.coordinator.setRefreshTracePresentation(title:title, url:active ? nil:trace.lastDirectory, recording:trace.isRecording, finishing:trace.isFinishing)
+                if !active {
+                    self.coordinator.setDebugFeaturesEnabled(DebugFeatures.load())
+                    try? await Task.sleep(for:.seconds(trace.lastError == nil ? 4 : 5))
+                    if !Task.isCancelled { self.coordinator.setRefreshTracePresentation(title:"",url:nil,recording:false,finishing:false) }
+                    return
+                }
+                try? await Task.sleep(for:.seconds(1))
+            }
+        }
+    }
+    @objc private func toggleRefreshTrace() {
+        let trace = RefreshTrace.shared
+        if trace.isRecording { trace.stop(); return }
+        guard !trace.isFinishing, coordinator.hasActiveRefreshTraceSession else { return }
+        do { try trace.start(settings:coordinator.refreshTraceSettings()); coordinator.seedRefreshTrace() }
+        catch {
+            tracePresentationTimer?.cancel()
+            coordinator.setRefreshTracePresentation(title:"갱신 추적 시작 실패 · " + error.localizedDescription,url:nil,recording:false,finishing:false)
+            tracePresentationTimer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for:.seconds(5))
+                guard !Task.isCancelled else { return }
+                self?.coordinator.setRefreshTracePresentation(title:"",url:nil,recording:false,finishing:false)
+            }
+        }
+    }
+    @objc private func openRefreshTrace() { RefreshTrace.shared.open() }
+    @objc private func revealRefreshTrace() { RefreshTrace.shared.reveal() }
+#endif
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        if menuItem.action == #selector(toggleRefreshTrace) {
+            let trace = RefreshTrace.shared
+            return !trace.isFinishing && (trace.isRecording || coordinator.hasActiveRefreshTraceSession)
+        }
+        if menuItem.action == #selector(revealRefreshTrace) { return RefreshTrace.shared.lastDirectory != nil }
+        if menuItem.action == #selector(openRefreshTrace) {
+            let trace = RefreshTrace.shared
+            return trace.lastDirectory != nil && !trace.isRecording && !trace.isFinishing
+        }
+#endif
+        return menuItem.isEnabled
+    }
+    @objc private func exportDiagnostics() { coordinator.exportDiagnostics() }
+
     private func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
         let selectionItem = menu.addItem(
@@ -280,12 +432,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(beginSelection), keyEquivalent: ""
         )
         selectionMenuItem = selectionItem
+        clipboardMenuItem = menu.addItem(
+            withTitle: L10n.text("클립보드 번역"),
+            action: #selector(translateClipboard), keyEquivalent: ""
+        )
         settingsMenuItem = menu.addItem(
             withTitle: L10n.text("설정…"), action: #selector(showSettings),
             keyEquivalent: ""
         )
 #if LST_EXCLUDE_DEBUG_FEATURES
         appUpdater.addCheckForUpdatesItem(to: menu)
+#else
+        menu.addItem(withTitle: L10n.text("새로운 기능 미리보기") + "…",
+                     action: #selector(previewWhatsNew), keyEquivalent: "")
 #endif
         updateStatusMenuShortcuts()
 #if !LST_EXCLUDE_DEBUG_FEATURES
@@ -300,7 +459,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ]
         setDebugMenuItemsVisible(DebugFeatures.load())
 #endif
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        let trace = RefreshTrace.shared
+        let reportItem = menu.addItem(withTitle: "마지막 갱신 추적 보고서 열기", action: #selector(openRefreshTrace), keyEquivalent: "")
+        reportItem.isEnabled = trace.lastDirectory != nil && !trace.isRecording && !trace.isFinishing
+        let folderItem=menu.addItem(withTitle:"갱신 추적 폴더 보기",action:#selector(revealRefreshTrace),keyEquivalent:"")
+        folderItem.isEnabled=trace.lastDirectory != nil
+        debugMenuItems += [reportItem, folderItem]
+        reportItem.isHidden = !DebugFeatures.load()
+        folderItem.isHidden = !DebugFeatures.load()
+#endif
         menu.addItem(.separator())
+        menu.addItem(withTitle: L10n.text("진단 자료 내보내기…"), action: #selector(exportDiagnostics), keyEquivalent: "")
         menu.addItem(withTitle: L10n.text("Rearview 정보…"), action: #selector(showAbout), keyEquivalent: "")
         menu.addItem(withTitle: L10n.text("종료"), action: #selector(quit), keyEquivalent: "")
         menu.items.forEach { item in
@@ -311,18 +481,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func statusMenuForTesting() -> NSMenu { makeStatusMenu() }
 
-    private func installHotKey() {
-        let signature = OSType(0x4C535452) // LSTR
+    @objc func translateClipboard() {
+        guard !selector.isSelecting, !hotKeyRecording else { return }
+
+        let input: ClipboardInput
+        do {
+            input = try ClipboardInput.read(from: clipboard())
+        } catch {
+            if let clipboardTranslation {
+                clipboardTranslation.window.activate()
+                clipboardTranslation.window.showNotice(error.localizedDescription, warning: true)
+            } else {
+                ClipboardTranslationWindow.showInputError(error.localizedDescription)
+            }
+            return
+        }
+        if clipboardTranslation == nil {
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+                    ?? NSScreen.main else { return }
+            let translation = ClipboardTranslationCoordinator(screen: screen, defaults: defaults)
+            translation.onPreferencesChange = { [weak self] preferences in
+                guard let settings = self?.settingsWindow, settings.window?.isVisible == true else { return }
+                settings.clipboardSettings.refresh(preferences)
+            }
+            translation.onClose = { [weak self] in
+                guard let self else { return }
+                self.clipboardTranslation = nil
+                if !self.permissionsReady, self.permissionIntroductionWindow != nil ||
+                    self.permissionRecoveryWindow != nil || self.accessibilityPermissionWindow != nil {
+                    self.presentCurrentPermissionGate()
+                }
+            }
+            clipboardTranslation = translation
+        }
+        if !permissionsReady {
+            hidePermissionWindows()
+            accessibilityPermissionWindow?.window?.orderOut(nil)
+        }
+        clipboardTranslation?.present(input)
+    }
+
+    func installShortcutDelivery() {
+        guard eventHandler == nil else { return }
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: OSType(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
             guard let event, let userData else { return noErr }
             var hotKeyID = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                               MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+            guard hotKeyID.signature == OSType(0x4C535452) else { return OSStatus(eventNotHandledErr) }
             let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
             Task { @MainActor in
-                guard !delegate.selector.isSelecting else { return }
-                guard delegate.screenCapturePermissionGranted else {
+                guard !delegate.selector.isSelecting, !delegate.hotKeyRecording else { return }
+                if hotKeyID.id == 5, delegate.clipboardHotKey.isEnabled {
+                    delegate.translateClipboard()
+                    return
+                }
+                guard delegate.permissionsReady else {
                     delegate.presentCurrentPermissionGate()
                     return
                 }
@@ -338,13 +553,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return noErr
         }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
-        if selectionHotKey.isEnabled { _ = registerSelectionHotKey(selectionHotKey) }
-        if immediateTranslationHotKey.isEnabled { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
-        if mirrorActivationHotKey.isEnabled { _ = registerFixedHotKey(
+        registerClipboardHotKeyIfNeeded()
+        installLocalShortcutMonitor()
+    }
+
+    private func registerSessionHotKeys() {
+        guard !hotKeyRecording else { return }
+        if selectionHotKey.isEnabled, hotKeyRef == nil { _ = registerSelectionHotKey(selectionHotKey) }
+        if immediateTranslationHotKey.isEnabled, immediateTranslationHotKeyRef == nil { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
+        if mirrorActivationHotKey.isEnabled, mirrorActivationHotKeyRef == nil { _ = registerFixedHotKey(
             keyCode: mirrorActivationHotKey.keyCode, modifiers: mirrorActivationHotKey.modifiers, id: 4,
             reference: &mirrorActivationHotKeyRef
         ) }
-        let benchmarkHotKeyID = EventHotKeyID(signature: signature, id: 2)
+        let benchmarkHotKeyID = EventHotKeyID(signature: OSType(0x4C535452), id: 2)
         RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey), benchmarkHotKeyID,
                             GetApplicationEventTarget(), 0, &benchmarkHotKeyRef)
 
@@ -356,6 +577,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, NSApp.isActive, !self.hotKeyRecording, !self.selector.isSelecting
             else { return event }
             if self.handleFixedShortcut(event) { return nil }
+            if handleLocalSelectionShortcut(event, hotKey: self.clipboardHotKey,
+                isActive: NSApp.isActive, isRecording: self.hotKeyRecording,
+                isSelecting: self.selector.isSelecting, perform: { self.translateClipboard() }) { return nil }
             if handleLocalSelectionShortcut(event, hotKey: self.selectionHotKey,
                 isActive: NSApp.isActive, isRecording: self.hotKeyRecording,
                 isSelecting: self.selector.isSelecting, perform: {
@@ -369,21 +593,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Keeps the standard close command for the settings window independent of
-    /// the configurable translation-session commands.
-    private func handleFixedShortcut(_ event: NSEvent) -> Bool {
+    /// Closing a standalone window is independent of the live session's stop shortcut.
+    func handleFixedShortcut(_ event: NSEvent) -> Bool {
         let relevant: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
         guard event.modifierFlags.intersection(relevant) == [.command],
-              let character = event.charactersIgnoringModifiers?.lowercased()
+              event.keyCode == kVK_ANSI_W || event.charactersIgnoringModifiers?.lowercased() == "w",
+              let window = event.window ?? NSApp.keyWindow
         else { return false }
 
-        let keyWindow = NSApp.keyWindow
-        if keyWindow === settingsWindow?.window {
-            if character == "w" {
-                settingsWindow?.close()
-                return true
-            }
-            return false
+        if let clipboardTranslation, clipboardTranslation.window.owns(window) {
+            if !event.isARepeat { clipboardTranslation.close() }
+            return true
+        }
+        if window === settingsWindow?.window {
+            settingsWindow?.close()
+            return true
         }
         return false
     }
@@ -400,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window?.firstResponder is NSTextView
     }
 
-    private func handleToolbarShortcut(_ event: NSEvent) -> Bool {
+    func handleToolbarShortcut(_ event: NSEvent) -> Bool {
         guard let action = toolbarHotKeys.first(where: { entry in
             entry.value.isEnabled && matchesLocalShortcut(
                 eventKeyCode: event.keyCode,
@@ -409,7 +633,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 shortcutModifiers: entry.value.modifiers
             )
         })?.key else { return false }
-        guard screenCapturePermissionGranted else {
+        if let clipboardTranslation, clipboardTranslation.window.owns(event.window ?? NSApp.keyWindow) {
+            if action == .openSettings { showSettings(); return true }
+            return clipboardTranslation.window.performShortcut(action, isRepeat: event.isARepeat)
+        }
+        guard permissionsReady else {
+            presentCurrentPermissionGate()
+            return true
+        }
+        if action == .overlayOriginalView {
+            guard !event.isARepeat, coordinator.canToggleOverlayOriginalView,
+                  coordinator.isTranslationSessionKeyWindow(NSApp.keyWindow),
+                  !keyWindowHasTextViewResponder(NSApp.keyWindow) else { return false }
+            coordinator.toggleOverlayOriginalView()
+            return true
+        }
+        if coordinator.overlayOriginalView {
+            switch action {
+            case .sessionControlSingleKey, .selectAll, .copySelection, .copyAndClearSelection,
+                 .copyAll, .copyImage, .saveImage, .search, .selectionMode, .debugOverlay:
+                return false
+            default: break
+            }
+        }
+        if action == .extractionMode {
+            guard !event.isARepeat else { return true }
+            Task { await coordinator.setTextExtractionMode(coordinator.textExtractionMode == .ax ? .ocr : .ax) }
+            return true
+        }
+        guard permissionsReady else {
             presentCurrentPermissionGate()
             return true
         }
@@ -422,8 +674,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .applicationCapture:
             guard coordinator.isTranslationSessionKeyWindow(NSApp.keyWindow) else { return false }
             coordinator.showApplicationCapturePopup()
+        case .extractionMode, .overlayOriginalView: return true
         case .translationDirection:
             coordinator.setTranslationDirection(coordinator.currentTranslationDirection.toggled)
+        case .translateEnglish:
+            coordinator.setIncludesEnglish(!coordinator.includesEnglish)
         case .protectNonSourceText:
             coordinator.setProtectsNonSourceText(!coordinator.currentProtectsNonSourceText)
         case .displayMode:
@@ -516,6 +771,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    private func registerClipboardHotKeyIfNeeded() {
+        guard clipboardHotKey.isEnabled, clipboardHotKeyRef == nil else { return }
+        // A pre-existing user assignment wins over the new default.
+        guard shortcutRegistrationIsAvailable(keyCode: clipboardHotKey.keyCode,
+            modifiers: clipboardHotKey.modifiers, excluding: "clipboardTranslation") else {
+            _ = removeClipboardHotKey()
+            return
+        }
+        // Another process may own the combination temporarily. Keep the saved
+        // assignment and the in-app shortcut so a relaunch can retry registration.
+        if !registerFixedHotKey(keyCode: clipboardHotKey.keyCode, modifiers: clipboardHotKey.modifiers,
+                                id: 5, reference: &clipboardHotKeyRef) {
+            shortcutLogger.warning("Clipboard shortcut registration failed")
+        }
+    }
+
+    private func changeClipboardHotKey(_ value: SelectionHotKey) -> Bool {
+        guard value != clipboardHotKey else { return true }
+        guard shortcutRegistrationIsAvailable(keyCode: value.keyCode, modifiers: value.modifiers,
+                                              excluding: "clipboardTranslation"),
+              registerFixedHotKey(keyCode: value.keyCode, modifiers: value.modifiers,
+                                  id: 5, reference: &clipboardHotKeyRef) else { return false }
+        clipboardHotKey = value
+        ClipboardTranslationHotKey.save(value, to: defaults)
+        updateStatusMenuShortcuts()
+        return true
+    }
+
+    private func removeClipboardHotKey() -> Bool {
+        if let clipboardHotKeyRef { UnregisterEventHotKey(clipboardHotKeyRef) }
+        clipboardHotKeyRef = nil
+        clipboardHotKey = SelectionHotKey(keyCode: clipboardHotKey.keyCode, modifiers: clipboardHotKey.modifiers,
+                                          keyLabel: clipboardHotKey.keyLabel, isEnabled: false)
+        ClipboardTranslationHotKey.save(clipboardHotKey, to: defaults)
+        updateStatusMenuShortcuts()
+        return true
+    }
+
     private func registerImmediateTranslationHotKey(_ hotKey: ImmediateTranslationHotKey) -> Bool {
         var newReference: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: OSType(0x4C535452), id: 3)
@@ -555,6 +848,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusMenuShortcuts() {
         updateSelectionMenuShortcut()
+        if let clipboardMenuItem { applyMenuShortcut(clipboardHotKey, to: clipboardMenuItem) }
         if let settingsMenuItem {
             applyMenuShortcut(
                 toolbarHotKeys[.openSettings]
@@ -568,16 +862,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard hotKeyRecording != recording else { return }
         hotKeyRecording = recording
         if recording {
-            [hotKeyRef, immediateTranslationHotKeyRef, mirrorActivationHotKeyRef,
+            [hotKeyRef, immediateTranslationHotKeyRef, mirrorActivationHotKeyRef, clipboardHotKeyRef,
              benchmarkHotKeyRef].compactMap { $0 }.forEach {
                 UnregisterEventHotKey($0)
             }
-            hotKeyRef = nil; immediateTranslationHotKeyRef = nil
+            hotKeyRef = nil; immediateTranslationHotKeyRef = nil; clipboardHotKeyRef = nil
             mirrorActivationHotKeyRef = nil; benchmarkHotKeyRef = nil
         } else {
-            if selectionHotKey.isEnabled { _ = registerSelectionHotKey(selectionHotKey) }
-            if immediateTranslationHotKey.isEnabled { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
-            if mirrorActivationHotKey.isEnabled { _ = registerFixedHotKey(keyCode: mirrorActivationHotKey.keyCode, modifiers: mirrorActivationHotKey.modifiers, id: 4, reference: &mirrorActivationHotKeyRef) }
+            registerClipboardHotKeyIfNeeded()
+            if hasInstalledApplicationServices { registerSessionHotKeys() }
         }
     }
 
@@ -585,6 +878,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyCode: UInt32, modifiers: UInt32, excluding identifier: String
     ) -> Bool {
         let globalShortcuts = [
+            ConfiguredShortcut(identifier: "clipboardTranslation", keyCode: clipboardHotKey.keyCode,
+                               modifiers: clipboardHotKey.modifiers, isEnabled: clipboardHotKey.isEnabled),
             ConfiguredShortcut(identifier: "selection", keyCode: selectionHotKey.keyCode,
                                modifiers: selectionHotKey.modifiers, isEnabled: selectionHotKey.isEnabled),
             ConfiguredShortcut(identifier: "immediateTranslation", keyCode: immediateTranslationHotKey.keyCode,
@@ -615,6 +910,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey.save(action: action)
         updateStatusMenuShortcuts()
         coordinator.refreshShortcutToolTips()
+        clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
         return true
     }
 
@@ -629,6 +925,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         disabled.save(action: action)
         updateStatusMenuShortcuts()
         coordinator.refreshShortcutToolTips()
+        clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
         return true
     }
 
@@ -638,7 +935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ action: SelectionShortcutAction, _ hotKey: ToolbarHotKey
     ) -> Bool {
         if hotKey.keyCode == UInt32(kVK_Escape) { return false }
-        for other in SelectionShortcutAction.allCases where other != action {
+        for other in SelectionShortcutAction.availableActions where other != action {
             let existing = ToolbarHotKey.load(selectionAction: other)
             if existing.isEnabled && existing.keyCode == hotKey.keyCode { return false }
         }
@@ -708,7 +1005,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func beginSelection() {
-        guard screenCapturePermissionGranted else {
+        guard !selector.isSelecting else { return }
+        guard permissionsReady else {
             presentCurrentPermissionGate()
             return
         }
@@ -724,18 +1022,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the region border opacity setting.
         let presentationState: RegionBorderController.PresentationState =
             RefreshMode.load() == .manual ? .manual : .automatic
+        var suspensionToken: UUID?
         self.selector.select(
             displayMode: TranslationDisplayMode.load(),
             dockingShortcuts: dockingShortcuts,
             displayModeShortcut: displayModeShortcut,
             presentationState: presentationState,
-            regionBorderOpacity: RegionBorderOpacity.load()
+            regionBorderOpacity: RegionBorderOpacity.load(),
+            willBegin: { suspensionToken = self.coordinator.suspendForSelection() }
         ) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let selectionResult):
-                self.startSession(selectionResult)
+                self.coordinator.selectionDidFinish(token: suspensionToken, cancelled: false)
+                self.startSession(selectionResult, selectionToken: suspensionToken)
             case .failure(let error):
+                self.coordinator.resumeAfterSelection(token: suspensionToken) { [weak self] error in
+                    if self?.isScreenCapturePermissionError(error) == true { self?.show(error: error) }
+                }
                 if !(error is CancellationError) { self.show(error: error) }
             }
         }
@@ -743,30 +1047,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startSession(
         _ selectionResult: ScreenSelectionResult,
+        selectionToken: UUID? = nil,
         debugCaptureTranscript: DebugCaptureTextTranscript? = nil,
         onComplete: ((Error?) -> Void)? = nil
     ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.coordinator.stop()
-            // Start in the display mode the user settled on during selection
-            // (also persists it for the next session).
-            self.coordinator.setDisplayMode(
-                selectionResult.displayMode,
-                focusBehavior: .preserveKeyWindow
-            )
+            // The coordinator presents immediately and serializes capture retirement
+            // separately, so a slow stop cannot hold up the new surface.
             do {
+                guard self.permissionsReady else { self.presentCurrentPermissionGate(); return }
                 try await self.coordinator.start(
                     screen: selectionResult.screen,
                     selection: selectionResult.selection,
                     initialDockingState: selectionResult.initialDockingState,
+                    initialDisplayMode: selectionResult.displayMode,
                     mirrorUpdateStyle: self.mirrorUpdateStyle,
-                    debugCaptureTranscript: debugCaptureTranscript
+                    captureTarget: selectionResult.application.map(CaptureTarget.application) ?? .allContent,
+                    debugCaptureTranscript: debugCaptureTranscript, selectionToken: selectionToken
                 )
                 onComplete?(nil)
             } catch {
                 onComplete?(error)
-                if !(error is CancellationError) { self.show(error: error) }
+                if !(error is CancellationError), self.isScreenCapturePermissionError(error) { self.show(error: error) }
             }
         }
     }
@@ -884,7 +1187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let settingsWindow {
             controller = settingsWindow
         } else {
-            controller = SettingsWindowController()
+            controller = SettingsWindowController(clipboardDefaults: defaults)
+            controller.clipboardSettings.onChange = { [weak self] preferences in
+                self?.clipboardTranslation?.apply(preferences)
+            }
             controller.launchAtLoginStatusProvider = { SMAppService.mainApp.status }
             controller.onSettingsReset = { [weak self] in self?.applyResetSettings() }
 #if LST_EXCLUDE_DEBUG_FEATURES
@@ -899,6 +1205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 #endif
             controller.onDebugFeaturesChange = { [weak self] enabled in self?.setDebugFeaturesEnabled(enabled) }
+            controller.onFontCorrectionChange = { [weak self] in self?.coordinator.refreshFontCorrection() }
             controller.onMirrorBackgroundOpacityChange = { [weak self] opacity in self?.coordinator.setMirrorBackgroundOpacity(opacity) }
             controller.onDisplayModeChange = { [weak self] mode in
                 self?.coordinator.setDisplayMode(mode)
@@ -906,17 +1213,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onDisplayLanguageChange = { [weak self] language in
                 Task { @MainActor [weak self] in self?.applyDisplayLanguage(language) }
             }
+            controller.onExtractionModeChange = { [weak self] mode in
+                Task { await self?.coordinator.setTextExtractionMode(mode) }
+            }
+            coordinator.onExtractionModeChange = { [weak controller] _ in controller?.refresh() }
             controller.onTranslationDirectionChange = { [weak self] direction in
                 self?.coordinator.setTranslationDirection(direction)
             }
+            controller.onEnglishTranslationChange = { [weak self] in self?.coordinator.setIncludesEnglish($0) }
             controller.onNonSourceTextProtectionChange = { [weak self] enabled in
                 self?.coordinator.setProtectsNonSourceText(enabled)
             }
             controller.onOverlayOpacityChange = { [weak self] opacity in
                 self?.coordinator.setOverlayOpacity(opacity)
             }
-            controller.onActiveOverlayOpacityChange = { [weak self] opacity in
-                self?.coordinator.setActiveOverlayOpacity(opacity)
+            controller.onInactiveRegionBorderOpacityChange = { [weak self] opacity in
+                self?.coordinator.setInactiveRegionBorderOpacity(opacity)
             }
             controller.onOverlayControlBarOpacityChange = { [weak self] opacity in
                 self?.coordinator.setOverlayControlBarOpacity(opacity)
@@ -944,6 +1256,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onSelectionHotKeyChange = { [weak self] hotKey in
                 self?.changeSelectionHotKey(hotKey) ?? false
             }
+            controller.onClipboardTranslationHotKeyChange = { [weak self] hotKey in
+                self?.changeClipboardHotKey(hotKey) ?? false
+            }
+            controller.onClipboardTranslationHotKeyRemove = { [weak self] in self?.removeClipboardHotKey() ?? false }
             controller.onImmediateTranslationHotKeyChange = { [weak self] hotKey in
                 self?.changeImmediateTranslationHotKey(hotKey) ?? false
             }
@@ -968,8 +1284,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.onSelectionShortcutRemove = { [weak self] action in
                 self?.removeSelectionShortcut(action) ?? false
             }
-            controller.onCapturePolicyChange = { [weak self] policy in
-                Task { await self?.coordinator.setCapturePolicy(policy) }
+            controller.onAXCoordinateCorrectionChange = { [weak self] in
+                self?.coordinator.coordinateCorrectionChanged()
+            }
+            controller.onCapturePolicyChange = { [weak self] _ in
+                // Editing can end immediately before an engine switch. Read the
+                // current provider's saved policy when this queued task executes.
+                Task { await self?.coordinator.setCapturePolicy(CapturePolicy.load()) }
+            }
+            controller.onOCRProviderChange = { [weak self] _ in
+                self?.coordinator.ocrProviderChanged()
             }
             controller.onOCRSettingsChange = { [weak self] mode, settings in
                 self?.coordinator.setOCRSettings(settings, mode: mode)
@@ -979,6 +1303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             coordinator.onDisplayModeChange = { [weak controller] _ in controller?.refresh() }
             coordinator.onTranslationDirectionChange = { [weak controller] _ in controller?.refresh() }
+            coordinator.onEnglishTranslationChange = { [weak controller] _ in controller?.refresh() }
             coordinator.onNonSourceTextProtectionChange = { [weak controller] _ in controller?.refresh() }
             coordinator.onOverlayPresentationChange = { [weak controller] in
                 controller?.refresh()
@@ -993,17 +1318,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showAbout() {
-        let controller: AboutWindowController
-        if let aboutWindow {
-            controller = aboutWindow
-        } else {
-            controller = AboutWindowController()
-            aboutWindow = controller
-        }
-        controller.refreshLocalization()
+        let controller = aboutWindow ?? AboutWindowController()
+        aboutWindow = controller
+        refreshAboutWindow()
         controller.showWindow(nil)
         controller.window?.center()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func refreshAboutWindow() {
+        guard let aboutWindow else { return }
+        let language = AppDisplayLanguage.load(from: defaults)
+        aboutWindow.refreshLocalization(language: language)
+        if let announcement = WhatsNew.load(version: appVersion, language: language) {
+            aboutWindow.onShowWhatsNew = { [weak self] in self?.presentWhatsNew(announcement) }
+        } else {
+            aboutWindow.onShowWhatsNew = nil
+        }
     }
 
     private func setDebugMenuItemsVisible(_ visible: Bool) {
@@ -1018,10 +1349,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if persistSelection { language.save() }
         rebuildStatusMenu()
         coordinator.refreshLocalization()
+        clipboardTranslation?.window.refreshLocalization()
         summaryWindow?.refreshLocalization()
-        aboutWindow?.refreshLocalization()
+        refreshAboutWindow()
         permissionIntroductionWindow?.refreshLocalization()
         permissionRecoveryWindow?.refreshLocalization()
+        accessibilityPermissionWindow?.refreshLocalization()
 
         let shouldReopenSettings = settingsWindow?.window?.isVisible == true
         settingsWindow?.close()
@@ -1035,6 +1368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyResetSettings() {
+        setHotKeyRecording(true)
+        clipboardHotKey = ClipboardTranslationHotKey.load(from: defaults)
         selectionHotKey = SelectionHotKey.load()
         immediateTranslationHotKey = ImmediateTranslationHotKey.load()
         mirrorActivationHotKey = MirrorActivationHotKey.load()
@@ -1043,18 +1378,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ($0, ToolbarHotKey.load(action: $0))
             }
         )
-        if selectionHotKey.isEnabled { _ = registerSelectionHotKey(selectionHotKey) }
-        if immediateTranslationHotKey.isEnabled { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
-        if mirrorActivationHotKey.isEnabled { _ = registerFixedHotKey(keyCode: mirrorActivationHotKey.keyCode, modifiers: mirrorActivationHotKey.modifiers, id: 4, reference: &mirrorActivationHotKeyRef) }
+        setHotKeyRecording(false)
+        clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
+        clipboardTranslation?.apply(.load(from: defaults), reset: true)
         mirrorUpdateStyle = MirrorUpdateStyle.load()
         updateStatusMenuShortcuts()
         setDebugFeaturesEnabled(DebugFeatures.load())
         let mode = TranslationDisplayMode.load()
         coordinator.setDebugFeaturesEnabled(DebugFeatures.load())
         coordinator.setMirrorAlwaysOnTop(MirrorAlwaysOnTop.load())
-        coordinator.setMirrorBackgroundOpacity(MirrorBackgroundOpacity.load())
+        coordinator.reloadDisplaySettings()
         coordinator.setDisplayMode(mode)
+        Task { await coordinator.setTextExtractionMode(TextExtractionPreference.load()) }
         coordinator.setTranslationDirection(TranslationDirection.load())
+        coordinator.setIncludesEnglish(EnglishTranslationPreference.load())
         coordinator.setProtectsNonSourceText(TranslationTextProtection.load())
         coordinator.setMirrorFollowsSelectionSize(MirrorFollowsSelectionSize.load())
         coordinator.setTargetApplicationTracking(TargetApplicationTracking.load())
@@ -1064,6 +1401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
         Task { await coordinator.setMirrorUpdateStyle(mirrorUpdateStyle) }
         Task { await coordinator.setCapturePolicy(CapturePolicy.load()) }
+        coordinator.ocrProviderChanged()
         coordinator.setRefinementOCRPolicy(RefinementOCRPolicy.load())
         for mode in [OCRMode.realtime, .refinement] {
             coordinator.setOCRSettings(OCRSettings.load(mode: mode), mode: mode)
@@ -1228,8 +1566,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func presentCurrentPermissionGate() {
-        guard !screenCapturePermissionGranted else { return }
-        if permissionRecoveryWindow != nil {
+        guard !permissionsReady else { return }
+        if screenCapturePermissionGranted && !accessibilityTrusted() {
+            if hasInstalledApplicationServices { coordinator.setAccessibilityPermissionAvailable(false) }
+            continueAfterScreenCapturePermission()
+            return
+        }
+        if let accessibilityPermissionWindow {
+            presentPermissionWindow(accessibilityPermissionWindow)
+        } else if permissionRecoveryWindow != nil {
             showPermissionRecoveryWindow()
         } else if permissionIntroductionWindow != nil {
             showPermissionIntroductionWindow()
@@ -1328,8 +1673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let recoveryIsVisible = self.permissionRecoveryWindow?.window?.isVisible == true
                 let shouldShowConfirmation = recoveryIsVisible
                     || !ScreenCapturePermissionConfirmation.hasBeenShown(in: self.defaults)
-                self.screenCapturePermissionGranted = true
-                self.installApplicationServices()
+                self.awaitsScreenCaptureConfirmation = shouldShowConfirmation
                 if shouldShowConfirmation {
                     let controller = self.makePermissionRecoveryWindowIfNeeded()
                     let shortcutTitle = self.selectionHotKey.isEnabled
@@ -1343,6 +1687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 } else {
                     self.hidePermissionWindows()
+                    self.continueAfterScreenCapturePermission()
                 }
             } catch is CancellationError {
                 return
@@ -1361,8 +1706,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func confirmScreenCapturePermission() {
-        permissionRecoveryWindow?.window?.orderOut(nil)
+        guard awaitsScreenCaptureConfirmation else { return }
+        awaitsScreenCaptureConfirmation = false
+        hidePermissionWindows()
+        continueAfterScreenCapturePermission()
     }
+
+    private func continueAfterScreenCapturePermission() {
+        if accessibilityTrusted() {
+            installApplicationServices()
+            return
+        }
+
+        if let accessibilityPermissionWindow {
+            presentPermissionWindow(accessibilityPermissionWindow)
+            return
+        }
+        let controller = ScreenCapturePermissionWindowController(kind: .accessibility)
+        controller.onOpenSystemSettings = { [weak self] in
+            guard let self else { return }
+            if self.accessibilityTrusted() {
+                self.finishAccessibilityPermission()
+                return
+            }
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+            if !NSWorkspace.shared.open(url) { NSSound.beep() }
+        }
+        controller.onRetryPermission = { [weak self] in self?.recheckAccessibilityPermission() }
+        controller.onQuit = { [weak self] in self?.quit() }
+        accessibilityPermissionWindow = controller
+        presentPermissionWindow(controller)
+    }
+
+    private func recheckAccessibilityPermission() {
+        if accessibilityTrusted() {
+            coordinator.setAccessibilityPermissionAvailable(true)
+            if accessibilityPermissionWindow != nil { finishAccessibilityPermission() }
+        } else if hasInstalledApplicationServices {
+            coordinator.setAccessibilityPermissionAvailable(false)
+            if selector.isSelecting { selector.cancel() }
+            if accessibilityPermissionWindow == nil { continueAfterScreenCapturePermission() }
+        }
+    }
+
+    private func finishAccessibilityPermission() {
+        guard accessibilityTrusted() else { return }
+        coordinator.setAccessibilityPermissionAvailable(true)
+        let controller = accessibilityPermissionWindow
+        accessibilityPermissionWindow = nil
+        controller?.window?.orderOut(nil)
+        installApplicationServices()
+    }
+
+#if DEBUG
+    func beginAccessibilityGateForTesting() {
+        screenCapturePermissionGranted = true
+        continueAfterScreenCapturePermission()
+    }
+    func recheckAccessibilityForTesting() { recheckAccessibilityPermission() }
+    var accessibilityWindowForTesting: NSWindow? { accessibilityPermissionWindow?.window }
+    var isSelectingForTesting: Bool { selector.isSelecting }
+    func endAccessibilityGateForTesting() {
+        accessibilityMonitor?.invalidate()
+        accessibilityPermissionWindow?.window?.orderOut(nil)
+        accessibilityPermissionWindow = nil
+    }
+#endif
 
     private func openScreenCaptureSettings() {
         if !permissionClient.openSystemSettings() { NSSound.beep() }

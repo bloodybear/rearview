@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Developer-local Notion AX fixture manager."""
+import argparse
+import sys
+from pathlib import Path
+
+from fixture_tool.definitions import FixtureError, definitions
+from fixture_tool.manager import Manager, State
+from fixture_tool.ntn import Notion
+from fixture_tool.scenarios import add_parser, dispatch
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("ensure", "reset"):
+        command = commands.add_parser(name)
+        command.add_argument("fixture_name", nargs="?")
+        if name == "ensure":
+            command.add_argument("--parent", help="Dedicated test page URL or UUID (first run only)")
+            command.add_argument("--sandbox", action="store_true", help="Ensure only fixtures marked mutablePresentation")
+    commands.add_parser("list")
+    add_parser(commands)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent
+    try:
+        if args.command == "scenario":
+            return dispatch(root, args)
+        if getattr(args, "sandbox", False) and getattr(args, "fixture_name", None):
+            parser.error("choose either --sandbox or one fixture name")
+        if getattr(args, "sandbox", False):
+            fixtures = [item for item in definitions(root) if item.mutable_presentation]
+            if not fixtures:
+                raise FixtureError("No mutable-presentation sandbox fixtures are defined")
+        else:
+            fixtures = definitions(root, getattr(args, "fixture_name", None)) if args.command != "list" else []
+        with State(root) as state:
+            if args.command == "list":
+                management = state.data.get("root", {})
+                print("Management root:", management.get("url") or management.get("pageId", "(not initialized)"))
+                if state.data.get("createWarnings"):
+                    print("WARNING: unresolved parser warnings; see state.json and README")
+                if state.data.get("inFlightCreate"):
+                    print("WARNING: unresolved create; see state.json and README")
+                for name, entry in sorted(state.data["fixtures"].items()):
+                    print(f"{name}\t{entry.get('status', 'incomplete')}\tpage={entry.get('pageId', '-')}\t{entry.get('url', '')}")
+                    if entry.get("databaseId"):
+                        print(f"  database={entry['databaseId']} dataSource={entry.get('dataSourceId', '-')}")
+                        print(f"  rows={','.join(entry.get('rowIds', []))} views={','.join(entry.get('viewIds', []))}")
+                return 0
+            all_definitions = {d.name: d for d in definitions(root)}
+            ordered, visiting, visited = [], set(), set()
+            def visit(definition):
+                if definition.name in visiting:
+                    raise ValueError("Circular Fixture pageLinks")
+                if definition.name in visited:
+                    return
+                visiting.add(definition.name)
+                for link in definition.page_links:
+                    if link["fixtureId"] not in all_definitions:
+                        raise ValueError("Unknown linked Fixture: " + link["fixtureId"])
+                    visit(all_definitions[link["fixtureId"]])
+                visiting.remove(definition.name)
+                visited.add(definition.name)
+                ordered.append(definition)
+            requested = {d.name for d in fixtures}
+            for definition in fixtures:
+                visit(definition)
+            manager = Manager(Notion(), state)
+            manager.initialize(getattr(args, "parent", None))
+            for definition in ordered:
+                action, entry = manager.ensure(definition, force=args.command == "reset" and definition.name in requested)
+                print(f"{definition.name}\t{action}\t{entry.get('url') or entry['pageId']}")
+        return 0
+    except (FixtureError, OSError, KeyError, TypeError, ValueError) as exc:
+        print(f"fixture: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("fixture: interrupted; recorded progress is preserved", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
