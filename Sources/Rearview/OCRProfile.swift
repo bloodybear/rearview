@@ -66,7 +66,7 @@ struct OCRProfile: Sendable, Equatable {
         defaults.object(forKey: scrollEnabledKey) == nil || defaults.bool(forKey: scrollEnabledKey)
     }
 
-    private static let migrated = "ocr.independentProfiles.v1"
+    static let migrated = "ocr.independentProfiles.v1"
     static let oldPartial = "ocr.partialUpdates.enabled"
     static let oldScroll = "ocr.scrollUpdates.enabled"
     private static let copies: [(String, String)] = {

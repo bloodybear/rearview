@@ -67,8 +67,6 @@ private final class ClipboardTranslatorSpy: SessionTranslationProvider {
 
 @MainActor
 final class ClipboardTranslationTests: XCTestCase {
-    private let options = ClipboardTranslationOptions(direction: .japaneseToKorean, includesEnglish: false,
-                                                       protectsNonSourceText: false)
     private func screen() throws -> NSScreen {
         _ = NSApplication.shared
         return try XCTUnwrap(NSScreen.main)
@@ -183,8 +181,8 @@ final class ClipboardTranslationTests: XCTestCase {
         let spy = ClipboardTranslatorSpy()
         let ocr = ClipboardOCRSpy()
         let saved = (TranslationDirection.load(), EnglishTranslationPreference.load(), TranslationTextProtection.load())
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
-                                                         makeTranslator: { _ in spy })
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr,
+                                                         defaults: try preferences(), makeTranslator: { _ in spy })
         defer { controller.close() }
         let window = controller.window
         let source = "  設定を保存します。\n\nPlease save the settings.\n한국어"
@@ -227,7 +225,7 @@ final class ClipboardTranslationTests: XCTestCase {
     func testLateWorkNeverReplacesNewInputOrReopensClosedWindow() async throws {
         let spy = ClipboardTranslatorSpy()
         spy.held = "保留"
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options,
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), defaults: try preferences(),
                                                          makeTranslator: { _ in spy })
         controller.present(.text("保留"))
         try await eventually { spy.waiting != nil }
@@ -254,9 +252,10 @@ final class ClipboardTranslationTests: XCTestCase {
             let profile = OCRProfile(choice)
             defaults.set(0.61, forKey: profile.confidenceKey)
             RefinementOCRPolicy(manualStrategy: .refinementImmediately).save(to: defaults)
+            AppSettings.migrate(in: defaults)
             let spy = ClipboardTranslatorSpy()
             let ocr = ClipboardOCRSpy()
-            let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
+            let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr,
                                                              defaults: defaults, makeTranslator: { _ in spy })
             defer { controller.close() }
             let image = ClipboardInput.image(try png())
@@ -265,11 +264,11 @@ final class ClipboardTranslationTests: XCTestCase {
             let requests = await ocr.requests
             XCTAssertEqual(requests.count, 1)
             let first = try XCTUnwrap(requests.first)
-            XCTAssertEqual(first.context.choice, choice)
+            XCTAssertEqual(first.context.choice, choice == .hybrid ? .vision : choice)
             XCTAssertEqual(first.context.provider, choice == .yomi ? .yomi : .vision)
             XCTAssertEqual(first.context.minimumConfidence, 0.61, accuracy: 0.001)
             XCTAssertEqual(first.mode, choice == .vision ? .refinement : .realtime)
-            XCTAssertEqual(first.settings, OCRSettings.load(mode: first.mode, from: defaults))
+            XCTAssertEqual(first.settings, choice == .yomi ? nil : OCRSettings.load(mode: first.mode, from: defaults))
             XCTAssertEqual(spy.requests.count, 1)
             XCTAssertEqual(spy.requests.first?.1.context, "ocr")
             let window = controller.window
@@ -286,7 +285,7 @@ final class ClipboardTranslationTests: XCTestCase {
             XCTAssertEqual(changed.count, 2)
             XCTAssertEqual(changed.last?.direction, .koreanToJapanese)
             XCTAssertEqual(window.mirrorView.frameSnapshot?.ocrProvider, choice.provider)
-            XCTAssertEqual(window.mirrorView.frameSnapshot?.usesHybridProfile, choice == .hybrid)
+            XCTAssertEqual(window.mirrorView.frameSnapshot?.usesHybridProfile, false)
             controller.present(image)
             XCTAssertEqual(controller.state, .completed)
             let newImage = ClipboardInput.image(try png("変更", width: 1200))
@@ -304,7 +303,8 @@ final class ClipboardTranslationTests: XCTestCase {
         defaults.set(OCRProviderChoice.vision.rawValue, forKey: OCRProvider.defaultsKey)
         RefinementOCRPolicy(manualStrategy: .realtimeThenRefinement, alwaysRun: false,
                             confidenceThreshold: 0.7, delayMilliseconds: 0).save(to: defaults)
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
+        AppSettings.migrate(in: defaults)
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr,
                                                          defaults: defaults, makeTranslator: { _ in spy })
         defer { controller.close() }
         spy.fail = true
@@ -327,7 +327,7 @@ final class ClipboardTranslationTests: XCTestCase {
     func testEveryClipboardCommandRestoresNativeScaleAndWindowSize() async throws {
         let spy = ClipboardTranslatorSpy()
         let ocr = ClipboardOCRSpy(["保存"])
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr,
                                                          defaults: try preferences(), makeTranslator: { _ in spy })
         defer { controller.close() }
         let window = controller.window
@@ -372,6 +372,308 @@ final class ClipboardTranslationTests: XCTestCase {
         checkPage(660, 72)
     }
 
+    func testIndependentZoomAndWindowSizePoliciesAcrossInvocations() async throws {
+        let screen = try screen()
+        let image = try await ClipboardInput.decode(png(width: 400, height: 200))
+        let page = MirrorFrame(image: image, translatedItems: [], frameID: 1)
+        let adjusted = CGSize(width: 310, height: 154)
+        for zoom in ClipboardWindowPreferences.Zoom.allCases {
+            for size in ClipboardWindowPreferences.Size.allCases {
+                let defaults = try preferences()
+                let config = ClipboardWindowPreferences(zoom: zoom, percent: 125, size: size)
+                let label = "\(zoom) / \(size)"
+                let initial: CGFloat = zoom == .fixed ? 1.25 : 1
+                let window = ClipboardTranslationWindow(screen: screen, defaults: defaults)
+                window.activate()
+                window.beginInput(presentation: config)
+                window.display(original: page, result: page, textSize: CGSize(width: 400, height: 200))
+                XCTAssertEqual(window.scale, initial, label)
+                XCTAssertEqual(window.scrollView.contentSize, CGSize(width: 400 * initial, height: 200 * initial), label)
+
+                window.setContentSize(adjusted)
+                window.windowDidEndLiveResize(.init(name: NSWindow.didEndLiveResizeNotification, object: window))
+                XCTAssertTrue(window.performShortcut(.zoomActual))
+                XCTAssertTrue(window.performShortcut(.zoomIn))
+                window.display(original: page, result: page, textSize: CGSize(width: 400, height: 600))
+                XCTAssertEqual(window.scale, 1.1, accuracy: 0.001, label)
+                XCTAssertEqual(window.scrollView.contentSize, adjusted, label)
+                window.beginInput(reusingCurrent: true, presentation: config)
+                if size != .content { XCTAssertEqual(window.scrollView.contentSize, adjusted, label) }
+                if zoom == .session || zoom == .remember { XCTAssertEqual(window.scale, 1.1, accuracy: 0.001, label) }
+
+                func check(_ target: ClipboardTranslationWindow, reopened: Bool) {
+                    let keepSize = size == .remember || (size == .session && !reopened)
+                    let keepScale = zoom == .remember || (zoom == .session && !reopened)
+                    target.beginInput(presentation: config)
+                    target.display(original: page, result: page, textSize: CGSize(width: 500, height: 300))
+                    let expected = zoom == .fit && keepSize ? 154.0 / 300 : (keepScale ? 1.1 : initial)
+                    XCTAssertEqual(target.scale, expected, accuracy: 0.001, label)
+                    let content = CGSize(width: ceil(500 * expected), height: ceil(300 * expected))
+                    XCTAssertEqual(target.scrollView.contentSize, keepSize ? adjusted : content, label)
+                    XCTAssertEqual(target.scrollView.contentView.bounds.origin, .zero, label)
+                }
+                check(window, reopened: false)
+                window.close()
+                let reopened = ClipboardTranslationWindow(screen: screen, defaults: defaults)
+                reopened.activate()
+                check(reopened, reopened: true)
+                reopened.close()
+            }
+        }
+    }
+
+    func testFitHandlesOversizedAndTinyInputsAndDoesNotRememberAutomaticResizes() async throws {
+        let screen = try screen()
+        let defaults = try preferences()
+        let window = ClipboardTranslationWindow(screen: screen, defaults: defaults)
+        defer { window.close() }
+        window.activate()
+        let config = ClipboardWindowPreferences(zoom: .fit, size: .remember)
+        let page = MirrorFrame(image: try await ClipboardInput.decode(png()), translatedItems: [], frameID: 1)
+        window.beginInput(presentation: config)
+        window.display(original: page, result: page, textSize: CGSize(width: screen.visibleFrame.width * 2, height: 160))
+        XCTAssertEqual(window.scale, 0.5, accuracy: 0.001)
+        XCTAssertTrue(screen.visibleFrame.contains(window.frame))
+        window.beginInput(presentation: config)
+        window.display(original: page, result: page, textSize: CGSize(width: 80, height: 30))
+        XCTAssertEqual(window.scale, 1)
+        let manualSize = CGSize(width: 210, height: 90)
+        window.setContentSize(manualSize)
+        window.windowDidEndLiveResize(.init(name: NSWindow.didEndLiveResizeNotification, object: window))
+        XCTAssertEqual(window.scale, 210.0 / 80, accuracy: 0.001)
+        XCTAssertTrue(window.performShortcut(.search))
+        XCTAssertGreaterThan(window.scrollView.contentSize.width, manualSize.width)
+        window.beginInput(reusingCurrent: true, presentation: config)
+        XCTAssertEqual(window.scrollView.contentSize, manualSize)
+        window.showFailure(String(repeating: "Error ", count: 10))
+        window.beginInput(presentation: config)
+        window.display(original: page, result: page, textSize: CGSize(width: 500, height: 500))
+        XCTAssertEqual(window.scrollView.contentSize, manualSize)
+        XCTAssertEqual(window.scale, 90.0 / 500, accuracy: 0.001)
+        defaults.set([Double(screen.visibleFrame.width * 2), Double(screen.visibleFrame.height * 2)],
+                     forKey: ClipboardTranslationPreferences.sizeKey)
+        window.beginInput(reusingCurrent: true, presentation: config)
+        XCTAssertTrue(screen.visibleFrame.contains(window.frame))
+    }
+
+    func testManualResizeBeforeFirstResultWinsAndNewMemoryPolicyStartsRecording() async throws {
+        let defaults = try preferences()
+        let window = ClipboardTranslationWindow(screen: try screen(), defaults: defaults)
+        defer { window.close() }
+        window.activate()
+        let page = MirrorFrame(image: try await ClipboardInput.decode(png()), translatedItems: [], frameID: 1)
+        let natural = CGSize(width: 660, height: 72)
+        window.beginInput()
+        let userSize = CGSize(width: 485, height: 215)
+        window.setContentSize(userSize)
+        window.windowDidEndLiveResize(.init(name: NSWindow.didEndLiveResizeNotification, object: window))
+        window.display(original: page, result: page, textSize: natural)
+        XCTAssertEqual(window.scrollView.contentSize, userSize)
+        window.beginInput(reusingCurrent: true)
+        XCTAssertEqual(window.scrollView.contentSize, natural)
+        window.beginInput(reusingCurrent: true, presentation: .init(percent: 135))
+        XCTAssertEqual(window.scrollView.contentSize, CGSize(width: 891, height: 98))
+        XCTAssertEqual(window.mirrorView.frame.width, 891)
+        XCTAssertEqual(window.mirrorView.frame.height, 97.2, accuracy: 0.001)
+        window.beginInput(reusingCurrent: true)
+
+        var value = ClipboardTranslationPreferences()
+        value.window = .init(zoom: .remember, size: .remember)
+        window.apply(value)
+        XCTAssertEqual(window.scrollView.contentSize, natural)
+        window.setContentSize(userSize)
+        window.windowDidEndLiveResize(.init(name: NSWindow.didEndLiveResizeNotification, object: window))
+        XCTAssertTrue(window.performShortcut(.zoomIn))
+        window.beginInput(reusingCurrent: true, presentation: value.window)
+        XCTAssertEqual(window.scrollView.contentSize, userSize)
+        XCTAssertEqual(window.scale, 1.1)
+        AppSettings.reset(to: defaults)
+        window.apply(.load(from: defaults), reset: true)
+        window.beginInput(reusingCurrent: true, presentation: .init(zoom: .session, size: .session))
+        XCTAssertEqual(window.scrollView.contentSize, natural)
+        XCTAssertEqual(window.scale, 1)
+    }
+
+    func testSettingsMigrationAndResetDoNotKeepFollowingLiveTranslation() throws {
+        let fresh = try preferences()
+        AppSettings.migrate(in: fresh)
+        XCTAssertEqual(ClipboardTranslationPreferences.load(from: fresh), .init())
+        let defaults = try preferences()
+        TranslationDirection.koreanToJapanese.save(to: defaults)
+        EnglishTranslationPreference.save(true, to: defaults)
+        TranslationTextProtection.save(true, to: defaults)
+        MirrorUpdateStyle.atomic.save(to: defaults)
+        MirrorBackgroundOpacity.save(0.37, to: defaults)
+        OCRProviderChoice.hybrid.save(to: defaults)
+        OCRRecognitionLanguageChoice.koreanFirst.save(to: defaults)
+        defaults.set(89, forKey: OCRProfile.confirmation.fontKey)
+        defaults.set(114, forKey: OCRProfile.standalone(.vision).fontKey)
+        defaults.set(129, forKey: OCRProfile.standalone(.yomi).fontKey)
+        defaults.set(0.72, forKey: OCRProfile.confirmation.confidenceKey)
+        OCRSettings(imageScale: 2.1).save(mode: .realtime, to: defaults)
+        AppSettings.migrate(in: defaults)
+        let saved = ClipboardTranslationPreferences.load(from: defaults)
+        XCTAssertEqual(saved.options, .init(direction: .koreanToJapanese, includesEnglish: true, protectsNonSourceText: true))
+        XCTAssertEqual(saved.style, .atomic)
+        XCTAssertEqual(saved.opacity, 0.37)
+        XCTAssertEqual(saved.ocr.provider, .vision)
+        XCTAssertEqual(saved.ocr.strategy, .realtimeImmediately)
+        XCTAssertEqual(saved.ocr.language, .koreanFirst)
+        XCTAssertEqual(saved.ocr.active.fontPercent, 89)
+        XCTAssertEqual(saved.ocr.yomi.fontPercent, 129)
+        XCTAssertEqual(saved.ocr.active.confidence, 0.72)
+        XCTAssertEqual(saved.ocr.realtime.imageScale, 2.1)
+        TranslationDirection.japaneseToKorean.save(to: defaults)
+        OCRProviderChoice.yomi.save(to: defaults)
+        MirrorUpdateStyle.progressive.save(to: defaults)
+        AppSettings.migrate(in: defaults)
+        XCTAssertEqual(ClipboardTranslationPreferences.load(from: defaults), saved)
+        defaults.set(2.5, forKey: ClipboardTranslationPreferences.scaleKey)
+        defaults.set([800, 600], forKey: ClipboardTranslationPreferences.sizeKey)
+        AppSettings.reset(to: defaults)
+        XCTAssertNil(defaults.object(forKey: ClipboardTranslationPreferences.scaleKey))
+        XCTAssertNil(defaults.object(forKey: ClipboardTranslationPreferences.sizeKey))
+        OCRProviderChoice.yomi.save(to: defaults)
+        AppSettings.migrate(in: defaults)
+        XCTAssertEqual(ClipboardTranslationPreferences.load(from: defaults), .init())
+    }
+
+    func testSettingsAndToolbarSyncAndOnlyReprocessAffectedInput() async throws {
+        let defaults = try preferences()
+        let spy = ClipboardTranslatorSpy()
+        let ocr = ClipboardOCRSpy(["設定を保存します"])
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr,
+            defaults: defaults, makeTranslator: { _ in spy })
+        let settings = SettingsWindowController(clipboardDefaults: defaults)
+        defer { settings.close(); controller.close() }
+        let root = try XCTUnwrap(settings.window?.contentView)
+        try openPage("클립보드 번역", in: root)
+        let pane = settings.clipboardSettings
+        pane.onChange = { [weak controller] in controller?.apply($0) }
+        controller.onPreferencesChange = { [weak pane] in pane?.refresh($0) }
+        func set(_ id: String, _ index: Int) throws {
+            let popup = try control(NSPopUpButton.self, "clipboard." + id, in: root)
+            popup.selectItem(at: index)
+            try send(popup)
+            root.layoutSubtreeIfNeeded()
+        }
+        func number(_ id: String, _ value: Double) throws {
+            let field = try control(NSTextField.self, "clipboard." + id, in: root)
+            field.doubleValue = value
+            try send(field)
+        }
+        let image = ClipboardInput.image(try png())
+        controller.present(image)
+        try await eventually { controller.state == .completed }
+        let window = controller.window
+        let initial = window.scrollView.contentSize
+        XCTAssertTrue(window.performShortcut(.zoomIn))
+        let export = try XCTUnwrap(window.mirrorView.compositedImage()?.tiffRepresentation)
+        try number("font", 55)
+        XCTAssertEqual(window.mirrorView.fontCorrectionOverride, 55)
+        try await eventually { window.mirrorView.compositedImage()?.tiffRepresentation != export }
+        try number("percent", 150)
+        try set("size", 1)
+        XCTAssertEqual(window.scale, 1.1, accuracy: 0.001)
+        XCTAssertEqual(window.scrollView.contentSize, initial)
+        window.controlBar.onTranslationBackgroundOpacityChange?(0.47)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(try control(NSTextField.self, "clipboard.opacity", in: root).integerValue, 47)
+        try number("opacity", 81)
+        XCTAssertEqual(window.mirrorView.backgroundOpacity, 0.81, accuracy: 0.001)
+        let auto = try control(NSButton.self, "clipboard.opacity.auto", in: root)
+        auto.state = .on
+        try send(auto)
+        XCTAssertEqual(window.mirrorView.backgroundOpacity, MirrorBackgroundOpacity.defaultValue)
+        XCTAssertEqual(spy.requests.count, 1)
+        XCTAssertEqual(controller.state, .completed)
+        controller.present(image)
+        XCTAssertEqual(window.scale, 1.5)
+        XCTAssertEqual(spy.requests.count, 1)
+        XCTAssertTrue(window.performShortcut(.translateEnglish))
+        try await eventually { controller.state == .completed }
+        XCTAssertEqual(try control(NSSwitch.self, "clipboard.english", in: root).state, .on)
+        let protection = try control(NSSwitch.self, "clipboard.protection", in: root)
+        protection.state = .on
+        try send(protection)
+        try await eventually { controller.state == .completed }
+        XCTAssertEqual(spy.requests.count, 3)
+        XCTAssertTrue(try XCTUnwrap(spy.requests.last).1.protectsNonSourceText)
+        var calls = await ocr.requests
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.mode, .refinement)
+
+        let advanced = try control(NSButton.self, "clipboard.advanced", in: root)
+        advanced.state = .on
+        try send(advanced)
+        root.layoutSubtreeIfNeeded()
+        try number("refinement.scale", 2.3)
+        try await eventually { controller.state == .completed }
+        try set("provider", 1)
+        try await eventually { controller.state == .completed }
+        XCTAssertEqual(window.mirrorView.fontCorrectionOverride, OCRFontCorrection.defaultPercent(.yomi))
+        try number("font", 128)
+        try number("confidence", 0.34)
+        try await eventually { controller.state == .completed }
+        try set("provider", 0)
+        try await eventually { controller.state == .completed }
+        calls = await ocr.requests
+        XCTAssertEqual(calls.map { $0.context.provider }, [.vision, .vision, .yomi, .yomi, .vision])
+        XCTAssertEqual(calls[1].settings?.imageScale, 2.3)
+        XCTAssertEqual(calls[3].context.minimumConfidence, 0.34, accuracy: 0.001)
+        XCTAssertEqual(calls[4].context.minimumConfidence, 0.1, accuracy: 0.001)
+        XCTAssertEqual(try control(NSTextField.self, "clipboard.font", in: root).integerValue, 55)
+        XCTAssertEqual(window.scale, 1.5)
+        XCTAssertNil(defaults.object(forKey: OCRProvider.defaultsKey))
+        XCTAssertNil(defaults.object(forKey: MirrorBackgroundOpacity.defaultsKey))
+        XCTAssertFalse(TranslationTextProtection.load(from: defaults))
+        XCTAssertFalse(EnglishTranslationPreference.load(from: defaults))
+
+        controller.present(.text("整理"))
+        try await eventually { controller.state == .completed }
+        let translations = spy.requests.count
+        try set("provider", 1)
+        XCTAssertEqual(controller.state, .completed)
+        XCTAssertEqual(spy.requests.count, translations)
+        XCTAssertEqual(window.mirrorView.backgroundOpacity, 1)
+        XCTAssertEqual(window.mirrorView.fontCorrectionOverride, 100)
+        XCTAssertEqual(try control(NSTextField.self, "clipboard.font", in: root).integerValue, 128)
+        let saved = ClipboardTranslationPreferences.load(from: defaults)
+        XCTAssertEqual(saved, controller.preferences)
+        controller.close()
+        let reopened = ClipboardTranslationCoordinator(screen: try screen(), defaults: defaults)
+        defer { reopened.close() }
+        XCTAssertEqual(reopened.preferences, saved)
+        XCTAssertEqual(reopened.options, .init(direction: .japaneseToKorean, includesEnglish: true, protectsNonSourceText: true))
+    }
+
+    func testAtomicTwoPassTranslatesOnlyFinalRecognitionAndReusesUnchangedPass() async throws {
+        let defaults = try preferences()
+        var value = ClipboardTranslationPreferences()
+        value.style = .atomic
+        value.ocr.strategy = .realtimeThenRefinement
+        value.ocr.alwaysRefine = true
+        value.ocr.delay = 0
+        value.save(to: defaults)
+        let spy = ClipboardTranslatorSpy()
+        let ocr = ClipboardOCRSpy(["日本語"])
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr, defaults: defaults,
+            makeTranslator: { _ in spy })
+        defer { controller.close() }
+        controller.present(.image(try png()))
+        try await eventually { controller.state == .completed }
+        XCTAssertEqual(spy.requests.count, 1)
+        value.ocr.refinement.usesLanguageCorrection.toggle()
+        controller.apply(value)
+        try await eventually { controller.state == .completed }
+        let calls = await ocr.requests
+        XCTAssertEqual(calls.map(\.mode), [.realtime, .refinement, .refinement])
+        XCTAssertEqual(spy.requests.count, 2)
+        value.ocr.yomi.confidence = 0.9
+        controller.apply(value)
+        XCTAssertEqual(controller.state, .completed)
+    }
+
     func testTinyImageKeepsNativePixelsAndRetryControlsVisible() async throws {
         let window = ClipboardTranslationWindow(screen: try screen())
         defer { window.close() }
@@ -395,7 +697,7 @@ final class ClipboardTranslationTests: XCTestCase {
 
     func testOversizedImageScrollsAtNativeScaleAndReopeningReturnsToOrigin() async throws {
         let screen = try screen()
-        let controller = ClipboardTranslationCoordinator(screen: screen, options: options, ocr: ClipboardOCRSpy([]),
+        let controller = ClipboardTranslationCoordinator(screen: screen, ocr: ClipboardOCRSpy([]),
                                                          defaults: try preferences())
         defer { controller.close() }
         let window = controller.window
@@ -419,7 +721,7 @@ final class ClipboardTranslationTests: XCTestCase {
     func testLongDocumentScrollAndScopedToolbarActions() async throws {
         let spy = ClipboardTranslatorSpy()
         let screen = try screen()
-        let controller = ClipboardTranslationCoordinator(screen: screen, options: options, makeTranslator: { _ in spy })
+        let controller = ClipboardTranslationCoordinator(screen: screen, defaults: try preferences(), makeTranslator: { _ in spy })
         defer { controller.close() }
         let window = controller.window
         let expected: Set<OverlayControlBarItemID> = [
@@ -486,9 +788,9 @@ final class ClipboardTranslationTests: XCTestCase {
             throw XCTSkip("Opt in with installed Japanese, Korean and English language packs")
         }
         let defaults = try preferences()
-        defaults.set(OCRProviderChoice.hybrid.rawValue, forKey: OCRProvider.defaultsKey)
+        OCRProviderChoice.yomi.save(to: defaults)
         weak var lastWorker: TranslationBroker?
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, defaults: defaults,
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), defaults: defaults,
             makeTranslator: { options in
                 let broker = TranslationBroker(direction: options.direction, protectsNonSourceText: options.protectsNonSourceText)
                 lastWorker = broker
@@ -602,7 +904,7 @@ final class ClipboardTranslationTests: XCTestCase {
         app.translateClipboard()
         let second = try XCTUnwrap(app.clipboardTranslation)
         XCTAssertFalse(second === first)
-        XCTAssertEqual(second.options, options)
+        XCTAssertEqual(second.options, first.options)
         try await eventually { second.state == .noTarget }
         XCTAssertEqual(second.window.mirrorView.clipboardText(), "9000")
     }
@@ -649,12 +951,15 @@ final class ClipboardTranslationTests: XCTestCase {
         for style in MirrorUpdateStyle.allCases {
             for isImage in [false, true] {
                 let defaults = try preferences()
-                style.save(to: defaults)
+                var preferences = ClipboardTranslationPreferences()
+                preferences.style = style
+                preferences.save(to: defaults)
+                (style == .atomic ? MirrorUpdateStyle.progressive : .atomic).save(to: defaults)
                 let spy = ClipboardTranslatorSpy()
                 spy.held = "保留"
                 defer { spy.release() }
                 let ocr = ClipboardOCRSpy(["開始", "保留"])
-                let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
+                let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ocr,
                     defaults: defaults, makeTranslator: { _ in spy })
                 defer { controller.close() }
                 let input: ClipboardInput = isImage ? .image(try png()) : .text("開始\n保留")
@@ -685,7 +990,8 @@ final class ClipboardTranslationTests: XCTestCase {
         let spy = ClipboardTranslatorSpy()
         let defaults = try preferences()
         MirrorBackgroundOpacity.save(0.43, to: defaults)
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ClipboardOCRSpy([]),
+        AppSettings.migrate(in: defaults)
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), ocr: ClipboardOCRSpy([]),
             defaults: defaults, makeTranslator: { _ in spy })
         defer { controller.close() }
         controller.present(.image(try png()))
@@ -721,9 +1027,11 @@ final class ClipboardTranslationTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent(".build/debug/librearview_yomi.dylib")
         guard FileManager.default.fileExists(atPath: library.path) else { throw XCTSkip("Requires the local Yomi library") }
         let defaults = try preferences()
-        defaults.set(OCRProviderChoice.yomi.rawValue, forKey: OCRProvider.defaultsKey)
+        var preferences = ClipboardTranslationPreferences()
+        preferences.ocr.provider = .yomi
+        preferences.save(to: defaults)
         let spy = ClipboardTranslatorSpy()
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options,
+        let controller = ClipboardTranslationCoordinator(screen: try screen(),
             ocr: OCRService(yomi: YomiOCR(libraryURL: library)), defaults: defaults, makeTranslator: { _ in spy })
         defer { controller.close() }
         controller.present(.image(try png()))

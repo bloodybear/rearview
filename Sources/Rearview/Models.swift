@@ -221,6 +221,13 @@ enum ImageSaveSettings {
 }
 
 enum AppSettings {
+    static func migrate(in defaults: UserDefaults = .standard) {
+        let upgrading = defaults.bool(forKey: OCRProfile.migrated)
+            || defaults.object(forKey: OCRProvider.defaultsKey) != nil
+        OCRProfile.migrate(in: defaults)
+        ClipboardTranslationPreferences.migrate(in: defaults, upgrading: upgrading)
+    }
+
     static let defaultsKeys: [String] = [
         TextExtractionPreference.defaultsKey, RegionInteractionPreference.modeKey, RegionInteractionPreference.modifiersKey,
         SelectionHotKey.keyCodeDefaultsKey, SelectionHotKey.modifiersDefaultsKey, SelectionHotKey.keyLabelDefaultsKey,
@@ -267,7 +274,7 @@ enum AppSettings {
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
         OCRFontCorrection.key(.vision), OCRFontCorrection.key(.yomi), OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
         ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
-    ] + OCRProfile.resetKeys + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
+    ] + ClipboardTranslationPreferences.resetKeys + OCRProfile.resetKeys + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
         return [
             "\(key)engine", "\(key)level", "\(key)minimumTextHeight",
@@ -280,6 +287,7 @@ enum AppSettings {
         defaultsKeys.forEach { defaults.removeObject(forKey: $0) }
         // Subsequent edits after a reset must never become migration sources.
         OCRProfile.migrate(in: defaults)
+        ClipboardTranslationPreferences().save(to: defaults)
         if defaults === UserDefaults.standard {
             NotificationCenter.default.post(name: RegionInteractionPreference.changed, object: nil)
         }
@@ -1071,7 +1079,7 @@ extension CaptureTarget {
     }
 }
 
-enum MirrorUpdateStyle: String, CaseIterable, Sendable {
+enum MirrorUpdateStyle: String, CaseIterable, Codable, Sendable {
     case atomic
     case progressive
 
@@ -1513,7 +1521,7 @@ struct CapturePolicy: Equatable, Sendable {
     }
 }
 
-enum OCRExecutionStrategy: String, CaseIterable, Sendable {
+enum OCRExecutionStrategy: String, CaseIterable, Codable, Sendable {
     case realtimeThenRefinement
     case refinementImmediately
     case realtimeImmediately
@@ -1592,7 +1600,7 @@ struct RefinementOCRPolicy: Equatable, Sendable {
     }
 }
 
-enum OCRRecognitionLanguageChoice: String, CaseIterable, Sendable {
+enum OCRRecognitionLanguageChoice: String, CaseIterable, Codable, Sendable {
     case japaneseFirst
     case koreanFirst
     case unset
@@ -1641,7 +1649,7 @@ enum OCRProviderChoice: String, CaseIterable, Sendable {
     }
 }
 
-enum OCRProvider: String, CaseIterable, Sendable {
+enum OCRProvider: String, CaseIterable, Codable, Sendable {
     case vision, yomi
     static let defaultsKey = "ocr.provider"
     static func load(from defaults: UserDefaults = .standard) -> Self {
@@ -1868,7 +1876,7 @@ func makeMirrorItems(
 
 struct MirrorFrame: Sendable {
     var continuity: TranslationContinuity?
-    var usesHybridProfile = OCRProviderChoice.load() == .hybrid
+    var usesHybridProfile: Bool
     var ocrProvider: OCRProvider = .vision
     var diagnosticContext: DiagnosticFrameContext? = nil
     var axArtwork: AXRenderArtwork? = nil
@@ -1881,7 +1889,9 @@ struct MirrorFrame: Sendable {
     let ocrDebugItems: [OCRDebugItem]
     let frameID: UInt64
 
-    init(image: CGImage, translatedItems: [MirrorItem], ocrDebugItems: [OCRDebugItem] = [], frameID: UInt64, ocrProvider: OCRProvider = .vision) {
+    init(image: CGImage, translatedItems: [MirrorItem], ocrDebugItems: [OCRDebugItem] = [], frameID: UInt64,
+         ocrProvider: OCRProvider = .vision, usesHybridProfile: Bool = OCRProviderChoice.load() == .hybrid) {
+        self.usesHybridProfile = usesHybridProfile
         self.ocrProvider = ocrProvider
         self.image = image
         self.translatedItems = translatedItems

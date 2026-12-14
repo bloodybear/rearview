@@ -199,6 +199,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var selectionShortcutButtons: [SelectionShortcutAction: NSButton] = [:]
     private var selectionShortcutRemoveButtons: [SelectionShortcutAction: NSButton] = [:]
     private let performance = RefreshSettingsPane()
+    let clipboardSettings: ClipboardSettingsPane
     let previewFont = NSTextField()
     let previewFontStepper = NSStepper()
     let previewConfidence = NSTextField()
@@ -240,7 +241,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         (title: String, row: NSStackView, controlColumn: NSView, control: NSView)
     ] = []
 
-    init() {
+    init(clipboardDefaults: UserDefaults = .standard) {
+        clipboardSettings = ClipboardSettingsPane(defaults: clipboardDefaults)
         let window = SettingsWindow(
             contentRect: CGRect(
                 origin: .zero,
@@ -368,6 +370,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         imageSaveDirectoryField.stringValue = ImageSaveSettings.directoryURL().path
         imageSaveFilenameField.stringValue = ImageSaveSettings.filenameTemplate()
         performance.refresh()
+        clipboardSettings.refresh()
         ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRProfile.active().confidence())
         ocrFilterConfidenceStepper.doubleValue = Double(OCRProfile.active().confidence())
         let refinementPolicy = RefinementOCRPolicy.load()
@@ -410,6 +413,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         var definitions: [(String, String, String, [NSView])] = [
             ("general", L10n.text("일반"), "gearshape", generalSections()),
             ("recognition", L10n.text("번역 및 인식"), "text.viewfinder", recognitionSections()),
+            ("clipboard", L10n.text("클립보드 번역"), "doc.on.clipboard", clipboardSettings.sections(in: self)),
             ("display", L10n.text("화면 표시"), "rectangle.on.rectangle", displaySections()),
             ("region", L10n.text("영역 및 조작"), "selection.pin.in.out", regionSections()),
             ("performance", L10n.text("갱신 및 성능"), "speedometer", performance.sections(in: self)),
@@ -779,11 +783,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func ocrDebugControl(for mode: OCRMode) -> NSView {
+        makeOCRControl(height: ocrHeightFields[mode]!, scale: ocrScaleFields[mode]!,
+                       correction: ocrCorrectionSwitches[mode]!, autoLanguage: ocrAutoLanguageSwitches[mode]!)
+    }
+
+    func makeOCRControl(height: NSTextField, scale: NSTextField, correction: NSSwitch, autoLanguage: NSSwitch) -> NSStackView {
         let rows = [
-            makeOCRControlRow(title: L10n.text("최소 높이"), control: ocrHeightFields[mode]!),
-            makeOCRControlRow(title: L10n.text("배율"), control: ocrScaleFields[mode]!),
-            makeOCRControlRow(title: L10n.text("언어 보정"), control: ocrCorrectionSwitches[mode]!),
-            makeOCRControlRow(title: L10n.text("언어 자동 판별"), control: ocrAutoLanguageSwitches[mode]!),
+            makeOCRControlRow(title: L10n.text("최소 높이"), control: height),
+            makeOCRControlRow(title: L10n.text("배율"), control: scale),
+            makeOCRControlRow(title: L10n.text("언어 보정"), control: correction),
+            makeOCRControlRow(title: L10n.text("언어 자동 판별"), control: autoLanguage),
         ]
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical

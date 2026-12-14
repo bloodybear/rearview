@@ -28,28 +28,34 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     private var result: MirrorFrame?
     private var naturalSize = CGSize.zero
     private var fitsWindow = false
-    private var hasPresentedInput = false
+    private var hasPlacedWindow = false
     private var selecting = false
+    private let defaults: UserDefaults
+    private var presentation = ClipboardWindowPreferences()
+    private var displayedOptions: ClipboardTranslationOptions?
+    private var sessionScale: CGFloat?
+    private var sessionSize: CGSize?
+    private var requestedSize: CGSize?
+    private var autoSizesToContent = true
+    private var isText = false
     private var customOpacity: CGFloat?
+    private var fontPercent = 100
     private(set) var showsOriginal = false
     private(set) var scale: CGFloat = 1
     var onClose: (() -> Void)?
     var onRetry: (() -> Void)?
 
     init(screen: NSScreen, defaults: UserDefaults = .standard) {
-        if defaults.object(forKey: MirrorBackgroundOpacity.defaultsKey) != nil {
-            customOpacity = MirrorBackgroundOpacity.load(from: defaults)
-        }
+        self.defaults = defaults
         let initial = defaultMirrorContentFrame(selectionSize: CGSize(width: 660, height: 280),
                                                 visibleFrame: screen.visibleFrame)
-        let settings = OverlayPresentationSettings.load()
         controlBar = OverlayControlBarController(
             selection: initial, screen: screen, displayMode: .mirror,
-            overlayOpacity: settings.contentOpacity, translationBackgroundOpacity: customOpacity ?? MirrorBackgroundOpacity.defaultValue,
-            controlBarOpacity: settings.inactiveControlBarOpacity,
-            inactiveRegionBorderOpacity: settings.inactiveRegionBorderOpacity,
-            activeControlBarOpacity: settings.activeControlBarOpacity,
-            regionBorderOpacity: settings.regionBorderOpacity,
+            overlayOpacity: AppDefaults.inactiveOverlayOpacity, translationBackgroundOpacity: MirrorBackgroundOpacity.defaultValue,
+            controlBarOpacity: AppDefaults.inactiveControlBarOpacity,
+            inactiveRegionBorderOpacity: AppDefaults.inactiveRegionBorderOpacity,
+            activeControlBarOpacity: AppDefaults.activeControlBarOpacity,
+            regionBorderOpacity: AppDefaults.regionBorderOpacity,
             ignoresMouseEvents: false, hosting: .clipboardToolbar
         )
         super.init(contentRect: initial, styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -88,7 +94,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         scrollView.scrollerStyle = .overlay
         document.addSubview(mirrorView)
         scrollView.documentView = document
-        mirrorView.backgroundOpacity = customOpacity ?? MirrorBackgroundOpacity.defaultValue
+        mirrorView.backgroundOpacity = MirrorBackgroundOpacity.defaultValue
         mirrorView.setRenderingActive(true)
         retry.title = L10n.text("다시 시도")
         retry.target = self
@@ -134,10 +140,6 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         controlBar.onZoomIn = { [weak self] in self?.zoom(by: 1.1) }
         controlBar.onZoomActual = { [weak self] in self?.zoom(by: nil) }
         controlBar.onFitWindowToContent = { [weak self] in self?.fit() }
-        controlBar.onTranslationBackgroundOpacityChange = { [weak self] opacity in
-            self?.customOpacity = opacity
-            self?.mirrorView.backgroundOpacity = opacity
-        }
         mirrorView.onSelectionSessionBegin = { [weak self] in self?.setSelecting(true) }
         mirrorView.onSelectionSessionEnd = { [weak self] in self?.setSelecting(false) }
         mirrorView.onCopy = { [weak self] in self?.showNotice(L10n.text("복사됨")) }
@@ -165,7 +167,9 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         if isRepeat, action != .zoomIn, action != .zoomOut { return true }
         switch action {
         case .stopTranslation: close()
-        case .translationDirection: controlBar.onTranslationDirectionChange?(direction.toggled)
+        case .translationDirection:
+            let direction = displayedOptions?.direction ?? AppDefaults.translationDirection
+            controlBar.onTranslationDirectionChange?(direction.toggled)
         case .translateEnglish: controlBar.onEnglishTranslationToggle?()
         case .protectNonSourceText: controlBar.onNonSourceTextProtectionToggle?()
         case .overlayOriginalView:
@@ -190,13 +194,30 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         return true
     }
 
-    private var direction = TranslationDirection.load()
+    func apply(_ value: ClipboardTranslationPreferences, reset: Bool = false) {
+        if reset {
+            sessionScale = nil
+            sessionSize = nil
+        }
+        // Start remembering manual changes immediately, without resizing the
+        // current page. Only the next command applies the initial layout.
+        presentation = value.window
+        if displayedOptions != value.options {
+            displayedOptions = value.options
+            controlBar.setTranslationDirection(value.options.direction)
+            controlBar.setIncludesEnglish(value.options.includesEnglish)
+            controlBar.setProtectsNonSourceText(value.options.protectsNonSourceText)
+        }
+        customOpacity = value.opacity
+        fontPercent = value.ocr.active.fontPercent
+        applyAppearance()
+    }
 
-    func setOptions(_ options: ClipboardTranslationOptions) {
-        direction = options.direction
-        controlBar.setTranslationDirection(options.direction)
-        controlBar.setIncludesEnglish(options.includesEnglish)
-        controlBar.setProtectsNonSourceText(options.protectsNonSourceText)
+    private func applyAppearance() {
+        let opacity = customOpacity ?? (isText ? 1 : MirrorBackgroundOpacity.defaultValue)
+        mirrorView.backgroundOpacity = opacity
+        mirrorView.fontCorrectionOverride = isText ? 100 : fontPercent
+        controlBar.setTranslationBackgroundOpacity(opacity)
     }
 
     func activate() {
@@ -207,14 +228,33 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         makeKeyAndOrderFront(nil)
     }
 
-    /// Reset zoom once per command. OCR, translation progress and option changes
-    /// can all publish more pages without starting another clipboard command.
-    func beginInput(reusingCurrent: Bool = false) {
+    /// Sample the two independent policies only on an explicit command. A
+    /// result, a retry or an edit to the translation options is not a command.
+    func beginInput(reusingCurrent: Bool = false, presentation: ClipboardWindowPreferences = .init()) {
         dismissZoom?.cancel()
         zoomBadge.hide()
-        fitsWindow = false
-        scale = 1
         closeSearch()
+        self.presentation = presentation
+        fitsWindow = presentation.zoom == .fit
+        switch presentation.zoom {
+        case .fixed: scale = CGFloat(presentation.percent) / 100
+        case .fit: scale = 1
+        case .session: scale = sessionScale ?? 1
+        case .remember:
+            let saved = defaults.double(forKey: ClipboardTranslationPreferences.scaleKey)
+            scale = (0.05...16).contains(saved) ? saved : 1
+        }
+        switch presentation.size {
+        case .content: requestedSize = nil
+        case .session: requestedSize = sessionSize
+        case .remember:
+            requestedSize = nil
+            if let size = defaults.array(forKey: ClipboardTranslationPreferences.sizeKey) as? [Double],
+               size.count == 2, size.allSatisfy({ $0.isFinite && $0 > 0 }) {
+                requestedSize = CGSize(width: size[0], height: size[1])
+            }
+        }
+        autoSizesToContent = requestedSize == nil
         if reusingCurrent {
             if original != nil { sizeForInput() }
             return
@@ -240,17 +280,14 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         let previousSize = naturalSize
         naturalSize = textSize ?? mirrorNativeContentSize(imagePixelSize: pixels, backingScale: backingScaleFactor)
         if firstPage {
-            // A generated white page has no background details to reveal. Keep
-            // explicit opacity preferences and slider changes across both formats.
-            let opacity = customOpacity ?? (textSize != nil ? 1 : MirrorBackgroundOpacity.defaultValue)
-            mirrorView.backgroundOpacity = opacity
-            controlBar.setTranslationBackgroundOpacity(opacity)
+            isText = textSize != nil
+            applyAppearance()
             sizeForInput()
         } else if previousSize != naturalSize {
             // A longer translation can add rows without resetting the user's zoom or scroll.
             let viewport = scrollView.contentSize
-            let height = naturalSize.height * scale
-            if textSize != nil, height > viewport.height {
+            let height = scaledContent(at: fitsWindow ? 1 : scale).height
+            if isText, autoSizesToContent, !inLiveResize, height > viewport.height {
                 resize(to: CGSize(width: viewport.width, height: height))
             }
             updateDocument()
@@ -274,9 +311,23 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         displayCurrentPage()
     }
 
+    private func scaledContent(at scale: CGFloat) -> CGSize {
+        // A percentage such as 135% can put an integral edge one floating-point
+        // step above its target. Keep the window and scroll document in sync.
+        func scaled(_ length: CGFloat) -> CGFloat {
+            let value = length * scale
+            let rounded = value.rounded()
+            return abs(value - rounded) <= value.ulp ? rounded : value
+        }
+        return CGSize(width: scaled(naturalSize.width), height: scaled(naturalSize.height))
+    }
+
     private func sizeForInput() {
-        resize(to: naturalSize, centered: !hasPresentedInput)
-        hasPresentedInput = true
+        let content = scaledContent(at: fitsWindow ? 1 : scale)
+        if !inLiveResize {
+            resize(to: requestedSize ?? content, centered: !hasPlacedWindow)
+        }
+        hasPlacedWindow = true
         updateDocument(reset: true)
     }
 
@@ -301,8 +352,10 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         guard naturalSize.width > 0, viewport.width > 0, viewport.height > 0 else { return }
         if fitsWindow {
             scale = min(viewport.width / naturalSize.width, viewport.height / naturalSize.height)
+            // The minimum titlebar width should not enlarge a tiny input.
+            if autoSizesToContent && !inLiveResize { scale = min(1, scale) }
         }
-        let size = CGSize(width: naturalSize.width * scale, height: naturalSize.height * scale)
+        let size = scaledContent(at: scale)
         let bounds = CGSize(width: max(viewport.width, size.width), height: max(viewport.height, size.height))
         document.setFrameSize(bounds)
         // Center on a physical pixel even for odd-sized images on Retina displays.
@@ -320,7 +373,9 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         let center = CGPoint(x: clip.bounds.midX, y: clip.bounds.midY)
         let old = mirrorView.frame
         fitsWindow = false
+        autoSizesToContent = false
         scale = factor.map { min(16, max(0.05, scale * $0)) } ?? 1
+        recordZoom()
         updateDocument()
         let new = mirrorView.frame
         if old.width > 0, old.height > 0 {
@@ -339,9 +394,18 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     private func fit() {
         guard naturalSize.width > 0 else { return }
         fitsWindow = true
+        autoSizesToContent = false
         let size = mirrorContentFitSize(contentSize: naturalSize, viewportSize: scrollView.contentSize)
         resize(to: size)
         updateDocument(reset: true)
+        recordZoom()
+    }
+
+    private func recordZoom() {
+        sessionScale = min(16, max(0.05, scale))
+        if presentation.zoom == .remember {
+            defaults.set(sessionScale, forKey: ClipboardTranslationPreferences.scaleKey)
+        }
     }
 
     private func setSelecting(_ value: Bool) {
@@ -379,6 +443,38 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         accessory.updateWidth()
+        updateDocument()
+    }
+
+    // Only explicit resizes establish a remembered viewport. Search, notices,
+    // screen constraints and a growing text document can also resize the panel.
+    func windowDidEndLiveResize(_ notification: Notification) {
+        mirrorView.finishLiveResize()
+        recordWindowSize()
+    }
+
+    override func zoom(_ sender: Any?) {
+        super.zoom(sender)
+        recordWindowSize()
+    }
+
+    private func recordWindowSize() {
+        hasPlacedWindow = true
+        autoSizesToContent = false
+        let size = contentRect(forFrameRect: frame).size
+        // Decoding an image or laying out text can finish after this gesture.
+        requestedSize = size
+        sessionSize = size
+        if presentation.size == .remember {
+            defaults.set([Double(size.width), Double(size.height)], forKey: ClipboardTranslationPreferences.sizeKey)
+        }
+        updateDocument()
+    }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        guard !isText, let image = original?.image else { return }
+        naturalSize = mirrorNativeContentSize(imagePixelSize: CGSize(width: image.width, height: image.height),
+                                              backingScale: backingScaleFactor)
         updateDocument()
     }
 

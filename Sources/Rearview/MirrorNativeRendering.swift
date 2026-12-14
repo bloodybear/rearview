@@ -1031,6 +1031,12 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
         }
     }
 
+    var fontCorrectionOverride: Int? {
+        didSet {
+            if oldValue != fontCorrectionOverride { scheduleCompositeRender() }
+        }
+    }
+
     var backgroundOpacity = MirrorBackgroundOpacity.defaultValue {
         didSet {
             guard oldValue != backgroundOpacity else { return }
@@ -1367,7 +1373,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             itemCount: snapshot.translatedItems.count
         )
         let diagnosticRenderStart = DispatchTime.now().uptimeNanoseconds
-        renderer.render(frame: snapshot, backgroundOpacity: backgroundOpacity)
+        renderer.render(frame: snapshot, backgroundOpacity: backgroundOpacity, correctionOverride: fontCorrectionOverride)
         snapshot.diagnosticContext?.recordTiming("render.native_composition",started:diagnosticRenderStart,entered:diagnosticRenderStart,ended:DispatchTime.now().uptimeNanoseconds)
         if let context=snapshot.diagnosticContext,let recorder=context.recorder,recorder.enabled,recorder.matches(context.id) {
             recorder.mark(renderer.image == nil ? "render.failed":"render.composited",id:context.id,["backgroundOpacity":String(Double(backgroundOpacity))])

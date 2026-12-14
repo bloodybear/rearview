@@ -123,6 +123,12 @@ extension SettingsWindowController {
         onFontCorrectionChange?()
     }
 
+    func updateSectionSeparators() {
+        for item in conditionalSeparators {
+            item.separator.isHidden = item.row.isHidden || !item.preceding.contains { !$0.isHidden }
+        }
+    }
+
     func updateOCRProviderControls() {
         fontCorrectionField.integerValue = OCRProfile.active().font()
         fontCorrectionStepper.integerValue = fontCorrectionField.integerValue
@@ -136,9 +142,7 @@ extension SettingsWindowController {
         previewConfidence.stringValue = String(format: "%.2f", OCRProfile.preview.confidence())
         previewConfidenceStepper.doubleValue = Double(OCRProfile.preview.confidence())
         visionOnlyRows.forEach { $0.isHidden = !vision }
-        for item in conditionalSeparators {
-            item.separator.isHidden = item.row.isHidden || !item.preceding.contains { !$0.isHidden }
-        }
+        updateSectionSeparators()
         switch choice {
         case .hybrid: engineInfo?.stringValue = L10n.text("Yomi로 먼저 인식하고 Vision으로 확인합니다. 아래 글자 크기와 언어는 확인 및 수동 갱신용입니다. 선행 인식은 고급 OCR에서 조정하세요.")
         case .vision, .yomi:

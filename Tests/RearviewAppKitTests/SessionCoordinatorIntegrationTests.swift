@@ -3246,9 +3246,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         let mirror = try XCTUnwrap(NSApp.windows.compactMap { $0 as? TranslationMirrorWindow }
             .first { live.isTranslationSessionKeyWindow($0) })
         let translator = TestTranslationProvider(translations: ["日本語": "클립보드"])
-        let options = ClipboardTranslationOptions(direction: .japaneseToKorean, includesEnglish: false,
-                                                   protectsNonSourceText: false)
-        let clipboard = ClipboardTranslationCoordinator(screen: screen, options: options, makeTranslator: { _ in translator })
+        let name = "ClipboardSession." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let clipboard = ClipboardTranslationCoordinator(screen: screen, defaults: defaults, makeTranslator: { _ in translator })
         defer { clipboard.close() }
         clipboard.present(.text("日本語"))
         try await waitFor { clipboard.state == .completed }
@@ -3264,9 +3265,12 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(mirror.isVisible)
         XCTAssertTrue(live.isSessionActive)
         XCTAssertEqual(capture.stopCount, 0)
-        let reopened = ClipboardTranslationCoordinator(screen: screen, options: options, makeTranslator: { _ in translator })
+        let reopened = ClipboardTranslationCoordinator(screen: screen, defaults: defaults, makeTranslator: { _ in translator })
         defer { reopened.close() }
+        XCTAssertEqual(reopened.options.direction, .koreanToJapanese)
         reopened.present(.text("日本語"))
+        try await waitFor { reopened.state == .noTarget }
+        XCTAssertTrue(reopened.window.performShortcut(.translationDirection))
         try await waitFor { reopened.state == .completed }
         capture.emit(makeImage(width: 320, height: 200, gray: 190), frameID: 1)
         try await waitFor { !liveTranslator.calls.isEmpty }

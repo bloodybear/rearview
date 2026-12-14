@@ -103,12 +103,12 @@ struct ClipboardTextDocument: Sendable {
         source.fill(bounds)
         let originalArt = try Self.draw(blocks, in: source, translated: false, size: size, scale: scale)
         guard let image = source.makeImage() else { throw ClipboardInputError.unreadable }
-        var original = MirrorFrame(image: image, translatedItems: originalArt.items, frameID: frameID)
+        var original = MirrorFrame(image: image, translatedItems: originalArt.items, frameID: frameID, usesHybridProfile: false)
         original.axArtwork = originalArt
         guard !translations.isEmpty else { return Pages(original: original, result: original, size: size) }
         let glyphs = try canvas(size)
         let art = try Self.draw(blocks, in: glyphs, translated: true, size: size, scale: scale)
-        var result = MirrorFrame(image: image, translatedItems: art.items, frameID: frameID)
+        var result = MirrorFrame(image: image, translatedItems: art.items, frameID: frameID, usesHybridProfile: false)
         result.axArtwork = art
         return Pages(original: original, result: result, size: size)
     }

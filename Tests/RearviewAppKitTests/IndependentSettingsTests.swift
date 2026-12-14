@@ -14,7 +14,7 @@ import XCTest
     XCTAssertTrue(sender.sendAction(try XCTUnwrap(sender.action), to: sender.target))
 }
 
-@MainActor private func openPage(_ title: String, in root: NSView) throws {
+@MainActor func openPage(_ title: String, in root: NSView) throws {
     let button = try XCTUnwrap(descendants(root).compactMap { $0 as? NSButton }.first { $0.title == L10n.text(title) }, title)
     try send(button)
     root.layoutSubtreeIfNeeded()
@@ -258,6 +258,18 @@ final class IndependentSettingsTests: XCTestCase {
                     document.cacheDisplay(in: document.bounds, to: image)
                     try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path).appendingPathComponent("\(language.rawValue)-\(page).png"))
                 }
+            }
+            try openPage("클립보드 번역", in: root)
+            try check("clipboard")
+            let advanced = try control(NSButton.self, "clipboard.advanced", in: root)
+            advanced.state = .on
+            try send(advanced)
+            for provider in OCRProvider.allCases {
+                var prefs = ClipboardTranslationPreferences()
+                prefs.ocr.provider = provider
+                prefs.ocr.strategy = .realtimeThenRefinement
+                controller.clipboardSettings.refresh(prefs)
+                try check("clipboard-\(provider.rawValue)")
             }
             for page in ["일반", "화면 표시", "영역 및 조작", "단축키", "갱신 및 성능", "번역 및 인식"] {
                 try openPage(page, in: root)

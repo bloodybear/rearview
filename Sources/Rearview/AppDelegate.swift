@@ -507,11 +507,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if clipboardTranslation == nil {
             guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
                     ?? NSScreen.main else { return }
-            let translation = ClipboardTranslationCoordinator(screen: screen, options: .init(
-                direction: coordinator.currentTranslationDirection,
-                includesEnglish: coordinator.includesEnglish,
-                protectsNonSourceText: coordinator.currentProtectsNonSourceText
-            ))
+            let translation = ClipboardTranslationCoordinator(screen: screen, defaults: defaults)
+            translation.onPreferencesChange = { [weak self] preferences in
+                guard let settings = self?.settingsWindow, settings.window?.isVisible == true else { return }
+                settings.clipboardSettings.refresh(preferences)
+            }
             translation.onClose = { [weak self] in
                 guard let self else { return }
                 self.clipboardTranslation = nil
@@ -1195,7 +1195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if let settingsWindow {
             controller = settingsWindow
         } else {
-            controller = SettingsWindowController()
+            controller = SettingsWindowController(clipboardDefaults: defaults)
+            controller.clipboardSettings.onChange = { [weak self] preferences in
+                self?.clipboardTranslation?.apply(preferences)
+            }
             controller.launchAtLoginStatusProvider = { SMAppService.mainApp.status }
             controller.onSettingsReset = { [weak self] in self?.applyResetSettings() }
 #if LST_EXCLUDE_DEBUG_FEATURES
@@ -1379,6 +1382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         )
         setHotKeyRecording(false)
         clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
+        clipboardTranslation?.apply(.load(from: defaults), reset: true)
         mirrorUpdateStyle = MirrorUpdateStyle.load()
         updateStatusMenuShortcuts()
         setDebugFeaturesEnabled(DebugFeatures.load())

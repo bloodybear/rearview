@@ -1,23 +1,27 @@
 import AppKit
 
-struct ClipboardTranslationOptions: Equatable, Sendable {
-    var direction: TranslationDirection
-    var includesEnglish: Bool
-    var protectsNonSourceText: Bool
-}
-
+/// Contains only the settings that affect recognition for this input.
+/// Changes to presentation or an unused pass must not invalidate cached OCR.
 struct ClipboardOCRPlan: Equatable, Sendable {
     let context: OCRRequestContext
     let policy: RefinementOCRPolicy
-    let realtime: OCRSettings
-    let refinement: OCRSettings
+    let realtime: OCRSettings?
+    let refinement: OCRSettings?
 
-    init(scale: CGFloat, defaults: UserDefaults = .standard) {
-        let profile = OCRProfile.active(in: defaults)
-        context = OCRRequestContext(profile: profile, captureScale: scale, defaults: defaults)
-        policy = RefinementOCRPolicy.load(from: defaults).effective(for: profile.choice)
-        realtime = OCRSettings.load(mode: .realtime, from: defaults)
-        refinement = OCRSettings.load(mode: .refinement, from: defaults)
+    init(scale: CGFloat, preferences: ClipboardOCRPreferences) {
+        let vision = preferences.provider == .vision
+        context = OCRRequestContext(provider: preferences.provider, captureScale: scale,
+            minimumConfidence: preferences.active.confidence,
+            recognitionLanguageChoice: vision ? preferences.language : .unset)
+        let strategy = vision ? preferences.strategy : .realtimeImmediately
+        if strategy == .realtimeThenRefinement {
+            policy = RefinementOCRPolicy(manualStrategy: strategy, alwaysRun: preferences.alwaysRefine,
+                confidenceThreshold: preferences.threshold, delayMilliseconds: preferences.delay)
+        } else {
+            policy = RefinementOCRPolicy(manualStrategy: strategy)
+        }
+        realtime = vision && strategy != .refinementImmediately ? preferences.realtime.settings : nil
+        refinement = strategy != .realtimeImmediately ? preferences.refinement.settings : nil
     }
 
     var firstMode: OCRMode { policy.manualStrategy == .refinementImmediately ? .refinement : .realtime }
@@ -43,7 +47,9 @@ final class ClipboardTranslationCoordinator {
     let window: ClipboardTranslationWindow
     var onClose: (() -> Void)?
     private(set) var state: State = .idle
-    private(set) var options: ClipboardTranslationOptions
+    var onPreferencesChange: ((ClipboardTranslationPreferences) -> Void)?
+    private(set) var preferences: ClipboardTranslationPreferences
+    var options: ClipboardTranslationOptions { preferences.options }
     private let ocr: any SessionOCRProvider
     private let defaults: UserDefaults
     private let makeTranslator: (ClipboardTranslationOptions) -> any SessionTranslationProvider
@@ -56,25 +62,28 @@ final class ClipboardTranslationCoordinator {
     private var plan: ClipboardOCRPlan?
     private var recognition: [OCRMode: Recognition] = [:]
 
-    init(screen: NSScreen, options: ClipboardTranslationOptions,
+    init(screen: NSScreen,
          ocr: any SessionOCRProvider = OCRService(), defaults: UserDefaults = .standard,
          makeTranslator: @escaping (ClipboardTranslationOptions) -> any SessionTranslationProvider = {
              TranslationBroker(direction: $0.direction, protectsNonSourceText: $0.protectsNonSourceText)
          }) {
-        self.options = options
+        preferences = .load(from: defaults)
         self.ocr = ocr
         self.defaults = defaults
         self.makeTranslator = makeTranslator
         window = ClipboardTranslationWindow(screen: screen, defaults: defaults)
-        window.setOptions(options)
+        window.apply(preferences)
         window.controlBar.onTranslationDirectionChange = { [weak self] direction in
-            self?.changeOptions { $0.direction = direction }
+            self?.edit { $0.options.direction = direction }
         }
         window.controlBar.onEnglishTranslationToggle = { [weak self] in
-            self?.changeOptions { $0.includesEnglish.toggle() }
+            self?.edit { $0.options.includesEnglish.toggle() }
         }
         window.controlBar.onNonSourceTextProtectionToggle = { [weak self] in
-            self?.changeOptions { $0.protectsNonSourceText.toggle() }
+            self?.edit { $0.options.protectsNonSourceText.toggle() }
+        }
+        window.controlBar.onTranslationBackgroundOpacityChange = { [weak self] opacity in
+            self?.edit { $0.opacity = MirrorBackgroundOpacity.clamp(opacity) }
         }
         window.onRetry = { [weak self] in self?.retry() }
         window.onClose = { [weak self] in self?.finish() }
@@ -85,10 +94,10 @@ final class ClipboardTranslationCoordinator {
         window.activate()
         let nextPlan: ClipboardOCRPlan?
         if case .image = value {
-            nextPlan = ClipboardOCRPlan(scale: window.backingScaleFactor, defaults: defaults)
+            nextPlan = ClipboardOCRPlan(scale: window.backingScaleFactor, preferences: preferences.ocr)
         } else { nextPlan = nil }
         let reuse = value == input && plan == nextPlan
-        window.beginInput(reusingCurrent: reuse)
+        window.beginInput(reusingCurrent: reuse, presentation: preferences.window)
         if reuse {
             if state == .failed { retry() }
             return
@@ -100,19 +109,38 @@ final class ClipboardTranslationCoordinator {
         start()
     }
 
-    private func changeOptions(_ change: (inout ClipboardTranslationOptions) -> Void) {
+    private func edit(_ change: (inout ClipboardTranslationPreferences) -> Void) {
         guard state != .closed else { return }
-        let previous = options
-        change(&options)
-        guard previous != options else { return }
-        if previous.direction != options.direction {
+        var value = preferences
+        change(&value)
+        guard value != preferences else { return }
+        value.save(to: defaults)
+        apply(value)
+        onPreferencesChange?(value)
+    }
+
+    func apply(_ value: ClipboardTranslationPreferences, reset: Bool = false) {
+        guard state != .closed else { return }
+        let previous = preferences
+        preferences = value
+        window.apply(value, reset: reset)
+        var restart = previous.options != options
+        if previous.options.direction != options.direction {
             recognition.removeAll()
-            // setDirection also persists the global preference. A new private
-            // worker instead keeps this window's configuration entirely local.
+            // setDirection also persists the global preference.
             retireTranslator()
         }
-        window.setOptions(options)
-        start()
+        if let old = plan, previous.ocr != value.ocr {
+            let next = ClipboardOCRPlan(scale: old.context.captureScale, preferences: value.ocr)
+            if old != next {
+                if old.context != next.context { recognition.removeAll() }
+                if old.realtime != next.realtime { recognition[.realtime] = nil }
+                if old.refinement != next.refinement { recognition[.refinement] = nil }
+                plan = next
+                restart = true
+            }
+        }
+        if restart { start() }
     }
 
     func retry() {
@@ -221,7 +249,8 @@ final class ClipboardTranslationCoordinator {
         guard let image else { throw ClipboardInputError.unreadable }
         let provider = plan.context.provider
         if recognition[plan.firstMode] == nil {
-            let preview = MirrorFrame(image: image, translatedItems: [], frameID: id, ocrProvider: provider)
+            let preview = MirrorFrame(image: image, translatedItems: [], frameID: id,
+                                      ocrProvider: provider, usesHybridProfile: false)
             window.display(original: preview, result: preview)
         }
         var mode = plan.firstMode
@@ -243,24 +272,28 @@ final class ClipboardTranslationCoordinator {
             func page(_ output: [Int: String]) -> MirrorFrame {
                 let translations = output.map { MirrorTranslation(frameID: id, line: lines[$0.key], translatedText: $0.value) }
                 let items = makeMirrorItems(frameID: id, recognizedLines: lines, translations: translations)
-                var frame = MirrorFrame(image: image, translatedItems: items, frameID: id, ocrProvider: provider)
-                frame.usesHybridProfile = plan.context.choice == .hybrid
-                return frame
+                return MirrorFrame(image: image, translatedItems: items, frameID: id,
+                                   ocrProvider: provider, usesHybridProfile: false)
             }
             let original = page([:])
             if mode == plan.firstMode { window.display(original: original, result: original) }
-            let output = try await translate(units, context: "ocr", id: id) { [weak window] partial in
-                window?.display(original: original, result: page(partial))
-            }
-            try check(id)
-            if !output.isEmpty || mode != plan.firstMode {
-                window.display(original: original, result: page(output))
-            }
-            guard mode == .realtime, plan.policy.manualStrategy == .realtimeThenRefinement,
-                  decideRefinementOCR(observationCount: lines.count, japaneseLines: units.map { lines[$0.index] },
-                                      policy: plan.policy) != .skipHighConfidence else {
-                finishTranslation(requests: units.count, successes: output.count, hasText: !lines.isEmpty)
-                return
+            let refine = mode == .realtime && plan.policy.manualStrategy == .realtimeThenRefinement &&
+                decideRefinementOCR(observationCount: lines.count, japaneseLines: units.map { lines[$0.index] },
+                                    policy: plan.policy) != .skipHighConfidence
+            // An atomic presentation needs only the last pass's translation.
+            if !refine || preferences.style == .progressive {
+                let output = try await translate(units, context: "ocr", id: id) { [weak window] partial in
+                    window?.display(original: original, result: page(partial))
+                }
+                try check(id)
+                if (!refine || preferences.style == .progressive), !output.isEmpty || mode != plan.firstMode {
+                    window.display(original: original, result: page(output))
+                }
+
+                if !refine {
+                    finishTranslation(requests: units.count, successes: output.count, hasText: !lines.isEmpty)
+                    return
+                }
             }
             mode = .refinement
             if recognition[mode] == nil { try await Task.sleep(for: plan.policy.delay) }
@@ -293,7 +326,6 @@ final class ClipboardTranslationCoordinator {
             }
         }
         let protect = options.protectsNonSourceText
-        let progressive = MirrorUpdateStyle.load(from: defaults) == .progressive
         var lastProgress = ContinuousClock.now
         var output: [Int: String] = [:]
         // Coalesce results without making the next model request wait for
@@ -301,13 +333,13 @@ final class ClipboardTranslationCoordinator {
         var pending: Task<Void, Never>?
         defer { pending?.cancel() }
         func schedulePartial() {
-            guard progressive, pending == nil else { return }
+            guard preferences.style == .progressive, pending == nil else { return }
             pending = Task { @MainActor [weak self] in
                 do {
                     try await Task.sleep(for: .milliseconds(150))
                     guard let self, self.revision == id else { return }
                     let submitted = output.count
-                    if !self.window.showsOriginal, !self.window.mirrorView.hasActiveSelection {
+                    if self.preferences.style == .progressive, !self.window.showsOriginal, !self.window.mirrorView.hasActiveSelection {
                         try await publish(output)
                     }
                     try self.check(id)

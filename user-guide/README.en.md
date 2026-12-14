@@ -76,11 +76,11 @@ When you run a translation for the first time, you may see a notice that the Jap
 
 Copy an image or text, then press `⇧⌘2` or choose **Translate Clipboard** from the menu bar. This works without Screen Recording or Accessibility permission. Rearview reads the clipboard only when you run the command.
 
-- Images take priority when both formats are present. Images use the OCR settings for **Translate Now**, with Vision in hybrid mode.
+- Images take priority when both formats are present. Configure image recognition in **Settings → Translate Clipboard**.
 - Text is translated by paragraph without OCR. Copying preserves only the original line breaks.
-- Each time you run the command, the window resets to 100% zoom and resizes to fit the content. Scroll to see anything larger than the screen. Press `⌘W` to close just the clipboard window.
+- By default, each command restores 100% zoom and sizes the window to the content. Scroll to see larger content. Press `⌘W` to close just the clipboard window.
 - Press `⇧Space` in the window to switch between the original and translation. You can also search, select, copy, save an image, and zoom.
-- Run the command again to replace the contents of the same window. Changing the direction, English translation, or non-source text protection retranslates the retained original. These settings apply only to this window until you close it. Live translation continues independently.
+- Run the command again to replace the contents of the same window. Changing the direction, English translation, or non-source text protection retranslates the retained original. These options and background opacity are saved when you close the window. Live translation continues independently.
 
 ## 4. Using Mirror and Overlay
 
@@ -193,6 +193,17 @@ Set the translation direction, English translation and non-source text protectio
 - **Vision**, **Yomi** and **Hybrid** save their filters, font size corrections and refresh settings separately. Existing preferences are copied once on upgrade.
 - Hybrid reads with Yomi first and confirms with Vision. Manual refresh uses Vision. Font size and language apply to confirmation. Set the preview font size and confidence filter in **Advanced OCR**.
 - In standalone Vision, Advanced OCR includes automatic and manual strategies, refinement conditions, input scale and language correction.
+
+### Clipboard translation settings
+
+In **Settings → Translate Clipboard**, configure translation, presentation, window behavior and image OCR independently of live translation. Change the global shortcut in **Shortcuts**.
+
+- **Initial zoom** and **Window size** apply on the next command. The specified zoom can range from 5% to 1,600%. Translation progress preserves manual zoom and window adjustments.
+- To review multiple images in the same space, choose **Fit to window** and **Keep until window closes** for window size, then drag the window edge. To read at the original size, switch the initial zoom to **Start at specified zoom** and set it to 100%.
+- **Remember last zoom** and **Remember last window size** restore manual adjustments across app launches. Temporary changes for search or notices are ignored.
+- Translation updates are progressive by default. **Auto** background opacity uses 96% for images and 100% for text. A custom value applies to both.
+- Choose Vision or Yomi under **Image recognition**. Each engine retains its own font correction and confidence filter. **Advanced OCR** also includes Vision execution and input scaling.
+- New installations use Vision refinement immediately. On upgrade, the previous translation and OCR settings are copied once. Hybrid maps to the realtime Vision pass previously used for clipboard images. Resetting all settings also clears remembered zoom and size.
 
 ### Display
 

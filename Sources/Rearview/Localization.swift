@@ -101,6 +101,31 @@ enum L10n {
     private static let catalog = """
 클립보드 번역	Translate Clipboard	クリップボードを翻訳
 클립보드의 이미지나 텍스트를 별도 창에서 한 번 번역합니다.	Translates an image or text from the clipboard once in a separate window.	クリップボードの画像またはテキストを別のウインドウで一度だけ翻訳します。
+지정 배율로 시작	Start at specified zoom	指定した倍率で開始
+창에 맞추기	Fit to window	ウインドウに合わせる
+창을 닫을 때까지 유지	Keep until window closes	ウインドウを閉じるまで保持
+마지막 배율 기억	Remember last zoom	前回の倍率を記憶
+내용에 맞추기	Fit to content	内容に合わせる
+마지막 창 크기 기억	Remember last window size	前回のウインドウサイズを記憶
+클립보드 번역창에서 바꾼 설정도 여기에 저장됩니다.	Changes in the clipboard window are saved here as well.	クリップボード翻訳ウインドウでの変更もここに保存されます。
+영어 중심 문장을 현재 목표 언어로 번역합니다.	Translate English sentences into the current target language.	英語が中心の文を現在の翻訳先言語に翻訳します。
+원문 언어 이외의 텍스트와 숫자를 그대로 유지합니다.	Keep numbers and text in other languages unchanged.	数字と原文言語以外のテキストをそのまま残します。
+완료된 번역부터 표시하거나 모든 번역이 끝난 뒤 한 번에 표시합니다.	Show translations as they finish or wait for the full result.	翻訳が終わった部分から順に表示するか、すべて完了してからまとめて表示します。
+자동으로 설정하면 이미지에는 96%, 텍스트에는 100%를 적용합니다.	Auto uses 96% for images and 100% for text.	自動では画像に96%、テキストに100%を適用します。
+지정 배율	Zoom percentage	指定倍率
+원본 크기는 100%입니다. 5%에서 1,600%까지 설정할 수 있습니다.	100% is the original size. Choose a value from 5% to 1,600%.	100%が原寸です。5%から1,600%まで設定できます。
+창 표시	Window display	ウインドウ表示
+시작 배율	Initial zoom	開始時の倍率
+다음 실행부터 적용합니다. 창에 맞추면 내용 전체가 보이도록 배율이 바뀝니다.	Applies on the next run. Fit to window adjusts the zoom to show all content.	次回の実行時に適用します。「ウインドウに合わせる」では内容全体が見えるように倍率を調整します。
+창 크기	Window size	ウインドウサイズ
+직접 조절한 창 크기를 유지할 수 있습니다. 처음에는 내용에 맞춰 열립니다.	Keep the size you set by resizing the window. The first time, it fits the content.	手動で調整したサイズを保持できます。初回は内容に合わせて開きます。
+이미지 인식	Image recognition	画像認識
+복사한 이미지에만 사용합니다. 텍스트는 인식 과정 없이 바로 번역합니다.	Only copied images use OCR. Copied text is translated directly.	コピーした画像にのみ使います。テキストはそのまま翻訳します。
+인식 신뢰도가 이 값보다 낮은 줄을 제외합니다. 원문 언어가 포함된 줄은 유지합니다.	Exclude lines below this confidence level unless they contain the source language.	認識の信頼度がこの値より低い行を除外します。原文言語を含む行は残します。
+보정 기준	Refinement threshold	補正のしきい値
+번역할 줄의 인식 신뢰도가 이 값보다 낮으면 보정 인식을 실행합니다.	Refine the result if a line to translate falls below this confidence level.	翻訳する行の認識の信頼度がこの値より低い場合に補正します。
+인식 신뢰도와 관계없이 보정 인식을 실행합니다.	Run refinement regardless of recognition confidence.	認識の信頼度にかかわらず補正します。
+첫 인식 결과를 처리한 뒤 보정 인식을 시작하기까지 기다리는 시간입니다.	Wait this long after processing the first result before running refinement.	最初の認識結果を処理してから補正を開始するまでの待ち時間です。
 클립보드가 비어 있습니다.	The clipboard is empty.	クリップボードが空です。
 이미지나 텍스트를 복사한 후 다시 시도하세요.	Copy an image or text and try again.	画像またはテキストをコピーしてから、もう一度お試しください。
 내용이 너무 큽니다. 일부만 복사한 후 다시 시도하세요.	The content is too large. Copy a smaller portion and try again.	内容が大きすぎます。一部だけをコピーしてから、もう一度お試しください。

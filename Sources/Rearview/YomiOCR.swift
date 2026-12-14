@@ -8,6 +8,14 @@ struct OCRRequestContext: Sendable, Equatable {
     var minimumConfidence: Float
     var recognitionLanguageChoice: OCRRecognitionLanguageChoice
     var captureScale: Double
+    init(provider: OCRProvider, captureScale: Double, minimumConfidence: Float,
+         recognitionLanguageChoice: OCRRecognitionLanguageChoice) {
+        choice = OCRProfile.standalone(provider).choice
+        self.provider = provider
+        self.captureScale = captureScale
+        self.minimumConfidence = minimumConfidence
+        self.recognitionLanguageChoice = recognitionLanguageChoice
+    }
     init(provider: OCRProvider? = nil, captureScale: Double = 1) {
         self.init(profile: provider.map(OCRProfile.standalone) ?? .active(), captureScale: captureScale)
     }
