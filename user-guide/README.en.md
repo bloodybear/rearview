@@ -77,7 +77,8 @@ When you run a translation for the first time, you may see a notice that the Jap
 Copy an image or text, then press `⇧⌘2` or choose **Translate Clipboard** from the menu bar. This works without Screen Recording or Accessibility permission. Rearview reads the clipboard only when you run the command.
 
 - Images take priority when both formats are present. Images use the OCR settings for **Translate Now**, with Vision in hybrid mode.
-- Text is translated by paragraph without OCR. Scroll to read long documents. Copying preserves explicit line breaks and omits display wrapping.
+- Text is translated by paragraph without OCR. Copying preserves only the original line breaks.
+- Each time you run the command, the window resets to 100% zoom and resizes to fit the content. Scroll to see anything larger than the screen. Press `⌘W` to close just the clipboard window.
 - Press `⇧Space` in the window to switch between the original and translation. You can also search, select, copy, save an image, and zoom.
 - Run the command again to replace the contents of the same window. Changing the direction, English translation, or non-source text protection retranslates the retained original. These settings apply only to this window until you close it. Live translation continues independently.
 

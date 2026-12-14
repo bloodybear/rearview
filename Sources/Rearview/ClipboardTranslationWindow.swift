@@ -8,6 +8,9 @@ private final class ClipboardScrollDocument: NSView {
 /// any overlay panels, capture controls, tracking state, or docking preferences.
 @MainActor
 final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
+    // The titlebar can collapse to just the window buttons and overflow menu.
+    private static let minimumViewport = CGSize(width: 160, height: 60)
+    private static let searchViewport = CGSize(width: 460, height: 150)
     let controlBar: OverlayControlBarController
     let mirrorView = NativeTranslationMirrorView()
     let scrollView = NSScrollView()
@@ -16,6 +19,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     private let status = MirrorStatusCapsule()
     private let retry = NSButton()
     private let reveal = MirrorSaveRevealButton()
+    private lazy var statusRow = NSStackView(views: [status, retry, reveal])
     private let zoomBadge = MirrorZoomBadge()
     private lazy var accessory = MirrorControlBarAccessoryController(controlBar: controlBar, window: self)
     private var dismissNotice: Task<Void, Never>?
@@ -23,9 +27,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     private var original: MirrorFrame?
     private var result: MirrorFrame?
     private var naturalSize = CGSize.zero
-    private var explicitScale: CGFloat?
-    private var fitToWidth = false
-    private var positionNextInput = true
+    private var fitsWindow = false
     private var hasPresentedInput = false
     private var selecting = false
     private var customOpacity: CGFloat?
@@ -62,7 +64,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         level = RegionWindowLevel.cornerInteraction
         preservesContentDuringLiveResize = true
-        contentMinSize = CGSize(width: 460, height: 150)
+        contentMinSize = Self.minimumViewport
         let toolbar = NSToolbar(identifier: "ClipboardTranslationToolbar")
         toolbar.displayMode = .iconOnly
         self.toolbar = toolbar
@@ -92,7 +94,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         retry.target = self
         retry.action = #selector(retryTranslation)
         retry.isHidden = true
-        let row = NSStackView(views: [status, retry, reveal])
+        let row = statusRow
         row.spacing = 4
         row.alignment = .centerY
         for view in [scrollView, row, searchBar, zoomBadge] {
@@ -205,14 +207,24 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         makeKeyAndOrderFront(nil)
     }
 
-    func beginInput() {
-        positionNextInput = true
+    /// Reset zoom once per command. OCR, translation progress and option changes
+    /// can all publish more pages without starting another clipboard command.
+    func beginInput(reusingCurrent: Bool = false) {
+        dismissZoom?.cancel()
+        zoomBadge.hide()
+        fitsWindow = false
+        scale = 1
+        closeSearch()
+        if reusingCurrent {
+            if original != nil { sizeForInput() }
+            return
+        }
         original = nil
         result = nil
+        naturalSize = .zero
         showsOriginal = false
         controlBar.setOriginalView(false)
         setSelecting(false)
-        closeSearch()
         searchBar.field.stringValue = ""
         mirrorView.frameSnapshot = nil
         controlBar.setCopyAllEnabled(false)
@@ -221,28 +233,28 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     }
 
     func display(original: MirrorFrame, result: MirrorFrame, textSize: CGSize? = nil) {
+        let firstPage = self.original == nil
         self.original = original
         self.result = result
         let pixels = CGSize(width: original.image.width, height: original.image.height)
         let previousSize = naturalSize
         naturalSize = textSize ?? mirrorNativeContentSize(imagePixelSize: pixels, backingScale: backingScaleFactor)
-        let reset = positionNextInput
-        positionNextInput = false
-        if reset {
-            explicitScale = nil
-            fitToWidth = textSize != nil
+        if firstPage {
             // A generated white page has no background details to reveal. Keep
             // explicit opacity preferences and slider changes across both formats.
             let opacity = customOpacity ?? (textSize != nil ? 1 : MirrorBackgroundOpacity.defaultValue)
             mirrorView.backgroundOpacity = opacity
             controlBar.setTranslationBackgroundOpacity(opacity)
             sizeForInput()
-            hasPresentedInput = true
-        } else if previousSize != naturalSize, textSize != nil {
-            // A longer translation may create additional rows. Keep reading position.
-            growForTextIfNeeded()
+        } else if previousSize != naturalSize {
+            // A longer translation can add rows without resetting the user's zoom or scroll.
+            let viewport = scrollView.contentSize
+            let height = naturalSize.height * scale
+            if textSize != nil, height > viewport.height {
+                resize(to: CGSize(width: viewport.width, height: height))
+            }
+            updateDocument()
         }
-        updateDocument(reset: reset)
         displayCurrentPage()
     }
 
@@ -263,19 +275,9 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     }
 
     private func sizeForInput() {
-        guard let visible = screen?.visibleFrame else { return }
-        let limits = contentRect(forFrameRect: visible).size
-        let width = hasPresentedInput ? scrollView.contentSize.width : min(naturalSize.width, limits.width * 0.9)
-        let height = hasPresentedInput && fitToWidth ? scrollView.contentSize.height
-            : min(naturalSize.height * min(1, width / naturalSize.width), limits.height * 0.85)
-        resize(to: CGSize(width: width, height: height), centered: !hasPresentedInput)
-    }
-
-    private func growForTextIfNeeded() {
-        guard let visible = screen?.visibleFrame else { return }
-        let viewport = scrollView.contentSize
-        let height = min(naturalSize.height * scale, visible.height * 0.85)
-        if height > viewport.height { resize(to: CGSize(width: viewport.width, height: height)) }
+        resize(to: naturalSize, centered: !hasPresentedInput)
+        hasPresentedInput = true
+        updateDocument(reset: true)
     }
 
     private func resize(to size: CGSize, centered: Bool = false) {
@@ -283,36 +285,42 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         let size = CGSize(width: max(size.width, contentMinSize.width), height: max(size.height, contentMinSize.height))
         var target = frameRect(forContentRect: CGRect(origin: .zero, size: size))
         let visible = screen.visibleFrame
-        target.size.width = min(target.width, visible.width)
-        target.size.height = min(target.height, visible.height)
+        target.size.width = min(ceil(target.width), visible.width)
+        target.size.height = min(ceil(target.height), visible.height)
         target.origin = centered
-            ? CGPoint(x: visible.midX - target.width / 2, y: visible.midY - target.height / 2)
+            ? CGPoint(x: (visible.midX - target.width / 2).rounded(), y: (visible.midY - target.height / 2).rounded())
             : CGPoint(x: frame.minX, y: frame.maxY - target.height)
         target.origin.x = max(visible.minX, min(target.minX, visible.maxX - target.width))
         target.origin.y = max(visible.minY, min(target.minY, visible.maxY - target.height))
-        setFrame(target.integral, display: true)
+        setFrame(target, display: true)
         contentView?.layoutSubtreeIfNeeded()
     }
 
     private func updateDocument(reset: Bool = false) {
         let viewport = scrollView.contentSize
         guard naturalSize.width > 0, viewport.width > 0, viewport.height > 0 else { return }
-        let widthScale = viewport.width / naturalSize.width
-        scale = explicitScale ?? (fitToWidth ? widthScale : min(widthScale, viewport.height / naturalSize.height))
+        if fitsWindow {
+            scale = min(viewport.width / naturalSize.width, viewport.height / naturalSize.height)
+        }
         let size = CGSize(width: naturalSize.width * scale, height: naturalSize.height * scale)
         let bounds = CGSize(width: max(viewport.width, size.width), height: max(viewport.height, size.height))
         document.setFrameSize(bounds)
-        mirrorView.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+        // Center on a physical pixel even for odd-sized images on Retina displays.
+        let backing = backingScaleFactor
+        mirrorView.frame = CGRect(x: floor((bounds.width - size.width) * backing / 2) / backing,
+                                  y: floor((bounds.height - size.height) * backing / 2) / backing,
                                   width: size.width, height: size.height)
         if reset { scrollView.contentView.scroll(to: .zero) }
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     private func zoom(by factor: CGFloat?) {
+        guard original != nil else { return }
         let clip = scrollView.contentView
         let center = CGPoint(x: clip.bounds.midX, y: clip.bounds.midY)
         let old = mirrorView.frame
-        explicitScale = factor.map { min(16, max(0.05, scale * $0)) } ?? 1
+        fitsWindow = false
+        scale = factor.map { min(16, max(0.05, scale * $0)) } ?? 1
         updateDocument()
         let new = mirrorView.frame
         if old.width > 0, old.height > 0 {
@@ -330,8 +338,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
 
     private func fit() {
         guard naturalSize.width > 0 else { return }
-        explicitScale = nil
-        fitToWidth = false
+        fitsWindow = true
         let size = mirrorContentFitSize(contentSize: naturalSize, viewportSize: scrollView.contentSize)
         resize(to: size)
         updateDocument(reset: true)
@@ -344,6 +351,11 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
     }
 
     private func showSearch() {
+        contentMinSize = Self.searchViewport
+        let viewport = scrollView.contentSize
+        if viewport.width < contentMinSize.width || viewport.height < contentMinSize.height {
+            resize(to: viewport)
+        }
         searchBar.isHidden = false
         makeFirstResponder(searchBar.field)
         searchBar.field.currentEditor()?.selectAll(nil)
@@ -358,6 +370,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
 
     @objc private func closeSearch() {
         searchBar.isHidden = true
+        contentMinSize = Self.minimumViewport
         mirrorView.clearSearch()
         makeFirstResponder(mirrorView)
     }
@@ -415,6 +428,16 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         retryMessage = message
         status.show(title: message, symbol: "exclamationmark.circle.fill", warning: true)
         retry.isHidden = false
+        makeRoomForStatusIfClipped()
+    }
+
+    private func makeRoomForStatusIfClipped() {
+        guard let contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        guard !contentView.bounds.contains(statusRow.frame) else { return }
+        let size = statusRow.fittingSize
+        resize(to: CGSize(width: max(contentView.bounds.width, size.width + 24),
+                          height: max(contentView.bounds.height, size.height + 24)))
     }
 
     func showNotice(_ text: String, warning: Bool = false, saved: URL? = nil) {
@@ -423,6 +446,7 @@ final class ClipboardTranslationWindow: NSPanel, NSWindowDelegate {
         reveal.isHidden = saved == nil
         reveal.onReveal = { if let saved { NSWorkspace.shared.activateFileViewerSelecting([saved]) } }
         status.show(title: text, symbol: warning ? "exclamationmark.circle.fill" : "checkmark.circle.fill", warning: warning)
+        makeRoomForStatusIfClipped()
         dismissNotice = Task { [weak self] in
             try? await Task.sleep(for: .seconds(warning || saved != nil ? 4 : 1.2))
             guard let self, !Task.isCancelled else { return }

@@ -87,7 +87,9 @@ final class ClipboardTranslationCoordinator {
         if case .image = value {
             nextPlan = ClipboardOCRPlan(scale: window.backingScaleFactor, defaults: defaults)
         } else { nextPlan = nil }
-        if value == input, plan == nextPlan {
+        let reuse = value == input && plan == nextPlan
+        window.beginInput(reusingCurrent: reuse)
+        if reuse {
             if state == .failed { retry() }
             return
         }
@@ -95,7 +97,6 @@ final class ClipboardTranslationCoordinator {
         image = nil
         recognition.removeAll()
         input = value
-        window.beginInput()
         start()
     }
 

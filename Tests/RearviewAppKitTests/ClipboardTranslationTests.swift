@@ -324,19 +324,115 @@ final class ClipboardTranslationTests: XCTestCase {
         XCTAssertEqual(controller.window.mirrorView.clipboardText(), "12345")
     }
 
+    func testEveryClipboardCommandRestoresNativeScaleAndWindowSize() async throws {
+        let spy = ClipboardTranslatorSpy()
+        let ocr = ClipboardOCRSpy(["保存"])
+        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
+                                                         defaults: try preferences(), makeTranslator: { _ in spy })
+        defer { controller.close() }
+        let window = controller.window
+        let backing = window.backingScaleFactor
+        func checkPage(_ width: CGFloat, _ height: CGFloat, line: UInt = #line) {
+            XCTAssertEqual(window.scale, 1, line: line)
+            XCTAssertEqual(window.mirrorView.frame.size, CGSize(width: width, height: height), line: line)
+            XCTAssertEqual(window.scrollView.contentSize, CGSize(width: ceil(width), height: ceil(height)), line: line)
+            XCTAssertEqual(window.scrollView.contentView.bounds.origin, .zero, line: line)
+        }
+
+        let image = ClipboardInput.image(try png(width: 721, height: 201))
+        controller.present(image)
+        try await eventually { controller.state == .completed }
+        checkPage(721 / backing, 201 / backing)
+
+        window.setContentSize(CGSize(width: 550, height: 300))
+        XCTAssertTrue(window.performShortcut(.zoomIn))
+        XCTAssertGreaterThan(window.scale, 1)
+        controller.present(image)
+        checkPage(721 / backing, 201 / backing)
+        let calls = await ocr.requests
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(spy.requests.count, 1)
+
+        XCTAssertTrue(window.performShortcut(.zoomOut))
+        controller.present(.image(try png("変更", width: 400, height: 140)))
+        try await eventually { controller.state == .completed }
+        checkPage(400 / backing, 140 / backing)
+        XCTAssertTrue(window.performShortcut(.search))
+        XCTAssertTrue(try XCTUnwrap(window.contentView).bounds.contains(window.searchBar.frame))
+
+        let text = ClipboardInput.text("一行")
+        controller.present(text)
+        try await eventually { controller.state == .completed }
+        XCTAssertTrue(window.searchBar.isHidden)
+        checkPage(660, 72)
+        window.setContentSize(CGSize(width: 500, height: 210))
+        XCTAssertTrue(window.performShortcut(.fitWindowToContent))
+        XCTAssertLessThan(window.scale, 1)
+        controller.present(text)
+        checkPage(660, 72)
+    }
+
+    func testTinyImageKeepsNativePixelsAndRetryControlsVisible() async throws {
+        let window = ClipboardTranslationWindow(screen: try screen())
+        defer { window.close() }
+        window.activate()
+        window.beginInput()
+        let image = try await ClipboardInput.decode(png(width: 119, height: 33))
+        let page = MirrorFrame(image: image, translatedItems: [], frameID: 1)
+        window.display(original: page, result: page)
+        let frame = window.mirrorView.convertToBacking(window.mirrorView.bounds)
+        XCTAssertEqual(frame.size, CGSize(width: 119, height: 33))
+        XCTAssertEqual(frame, frame.integral)
+        XCTAssertEqual(window.scrollView.contentSize, window.contentMinSize)
+        XCTAssertFalse(window.controlBar.overflowItemsForTesting.isEmpty)
+
+        window.showFailure(L10n.format("번역 %d건 실패", 1))
+        let content = try XCTUnwrap(window.contentView)
+        let row = try XCTUnwrap(content.subviews.compactMap { $0 as? NSStackView }.first)
+        XCTAssertTrue(content.bounds.contains(row.frame))
+        XCTAssertEqual(window.scale, 1)
+    }
+
+    func testOversizedImageScrollsAtNativeScaleAndReopeningReturnsToOrigin() async throws {
+        let screen = try screen()
+        let controller = ClipboardTranslationCoordinator(screen: screen, options: options, ocr: ClipboardOCRSpy([]),
+                                                         defaults: try preferences())
+        defer { controller.close() }
+        let window = controller.window
+        let width = screen.visibleFrame.width + 200
+        let backing = window.backingScaleFactor
+        let image = ClipboardInput.image(try png(width: Int(width * backing), height: Int(170 * backing)))
+        controller.present(image)
+        try await eventually { controller.state == .noText }
+        XCTAssertEqual(window.scale, 1)
+        XCTAssertEqual(window.mirrorView.frame.size, CGSize(width: width, height: 170))
+        XCTAssertEqual(window.scrollView.contentSize, CGSize(width: screen.visibleFrame.width, height: 170))
+        XCTAssertTrue(screen.visibleFrame.contains(window.frame))
+        let clip = window.scrollView.contentView
+        clip.scroll(to: CGPoint(x: 100, y: 0))
+        XCTAssertGreaterThan(clip.bounds.minX, 0)
+        controller.present(image)
+        XCTAssertEqual(clip.bounds.origin, .zero)
+        XCTAssertEqual(window.scale, 1)
+    }
+
     func testLongDocumentScrollAndScopedToolbarActions() async throws {
         let spy = ClipboardTranslatorSpy()
-        let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, makeTranslator: { _ in spy })
+        let screen = try screen()
+        let controller = ClipboardTranslationCoordinator(screen: screen, options: options, makeTranslator: { _ in spy })
         defer { controller.close() }
         let window = controller.window
         let expected: Set<OverlayControlBarItemID> = [
             .translationDirection, .translateEnglish, .protectNonSourceText, .originalView, .copyAll, .copyImage,
             .saveImage, .search, .selection, .zoomOut, .zoomActual, .zoomIn, .fitWindowToContent, .opacity
         ]
-        let source = String(repeating: "日本語のテキストです。テストを実行します。\n", count: 72) + "最終行"
+        let rows = Int(screen.visibleFrame.height / 24) + 10
+        let source = String(repeating: "日本語のテキストです。テストを実行します。\n", count: rows) + "最終行"
         controller.present(.text(source))
         try await eventually { controller.state == .completed }
         let clip = window.scrollView.contentView
+        XCTAssertEqual(window.scale, 1)
+        XCTAssertTrue(screen.visibleFrame.contains(window.frame))
         XCTAssertGreaterThan(window.mirrorView.frame.height, clip.bounds.height)
         XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
         for width in [480, 900] {
@@ -489,7 +585,19 @@ final class ClipboardTranslationTests: XCTestCase {
         try await eventually { first.state == .noTarget }
         XCTAssertEqual(first.options.direction, options.direction.toggled)
         XCTAssertEqual(window.mirrorView.clipboardText(), "5678")
-        window.close()
+        XCTAssertTrue(window.performShortcut(.search))
+        func closeKey(_ modifiers: NSEvent.ModifierFlags, in target: NSWindow) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: target.windowNumber, context: nil, characters: "w",
+                charactersIgnoringModifiers: "w", isARepeat: false, keyCode: UInt16(kVK_ANSI_W)))
+        }
+        let other = NSPanel()
+        XCTAssertFalse(app.handleFixedShortcut(try closeKey(.command, in: other)))
+        XCTAssertFalse(app.handleFixedShortcut(try closeKey([.command, .shift], in: window)))
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(app.handleFixedShortcut(try closeKey(.command, in: window)))
+        XCTAssertEqual(first.state, .closed)
+        XCTAssertFalse(window.isVisible)
         XCTAssertNil(app.clipboardTranslation)
         app.translateClipboard()
         let second = try XCTUnwrap(app.clipboardTranslation)
@@ -549,8 +657,13 @@ final class ClipboardTranslationTests: XCTestCase {
                 let controller = ClipboardTranslationCoordinator(screen: try screen(), options: options, ocr: ocr,
                     defaults: defaults, makeTranslator: { _ in spy })
                 defer { controller.close() }
-                controller.present(isImage ? .image(try png()) : .text("開始\n保留"))
+                let input: ClipboardInput = isImage ? .image(try png()) : .text("開始\n保留")
+                controller.present(input)
                 try await eventually { spy.waiting != nil && spy.requests.count == 2 }
+                XCTAssertTrue(controller.window.performShortcut(.zoomOut))
+                controller.present(input)
+                XCTAssertEqual(controller.window.scale, 1)
+                XCTAssertTrue(controller.window.performShortcut(.zoomIn))
                 let view = controller.window.mirrorView
                 if style == .progressive {
                     try await eventually { view.clipboardText().contains("번역 開始") }
@@ -561,6 +674,8 @@ final class ClipboardTranslationTests: XCTestCase {
                 XCTAssertEqual(controller.state, .processing)
                 spy.release()
                 try await eventually { controller.state == .completed }
+                XCTAssertEqual(spy.requests.count, 2)
+                XCTAssertEqual(controller.window.scale, 1.1, accuracy: 0.001)
                 XCTAssertEqual(view.clipboardText(), "번역 開始\n번역 保留")
             }
         }

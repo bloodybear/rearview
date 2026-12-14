@@ -601,21 +601,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Keeps the standard close command for the settings window independent of
-    /// the configurable translation-session commands.
-    private func handleFixedShortcut(_ event: NSEvent) -> Bool {
+    /// Closing a standalone window is independent of the live session's stop shortcut.
+    func handleFixedShortcut(_ event: NSEvent) -> Bool {
         let relevant: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
         guard event.modifierFlags.intersection(relevant) == [.command],
-              let character = event.charactersIgnoringModifiers?.lowercased()
+              event.keyCode == kVK_ANSI_W || event.charactersIgnoringModifiers?.lowercased() == "w",
+              let window = event.window ?? NSApp.keyWindow
         else { return false }
 
-        let keyWindow = NSApp.keyWindow
-        if keyWindow === settingsWindow?.window {
-            if character == "w" {
-                settingsWindow?.close()
-                return true
-            }
-            return false
+        if let clipboardTranslation, clipboardTranslation.window.owns(window) {
+            if !event.isARepeat { clipboardTranslation.close() }
+            return true
+        }
+        if window === settingsWindow?.window {
+            settingsWindow?.close()
+            return true
         }
         return false
     }
