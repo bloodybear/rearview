@@ -203,6 +203,11 @@ timing depends on the configured intervals and whether changes continue.
 A Yomi failure in Hybrid leaves Vision available. Standalone Yomi reports
 its own errors. The AX text path is independent of the OCR engine choice.
 
+AX uses native coordinates on the first refresh of a new, moved or resized
+selection and on the final refresh after motion settles. When AX coordinate
+correction is on, subsequent screen changes and manual refreshes of the
+same selection use Yomi to align the AX text with the capture.
+
 Each choice saves its own intervals, confidence filters and font size
 corrections. Hybrid has separate settings for Yomi previews and Vision
 confirmation. The [balanced preset](tools/partial-ocr/SETTINGS_PROFILES.md)

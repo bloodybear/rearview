@@ -442,7 +442,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         try await verifyAXPartialSettle(correction: false)
     }
 
-    func testAXYomiRunsForOrdinaryAndManualRefreshButNotStableRefresh() async throws {
+    func testAXYomiRunsForChangesAndManualRefreshButNotInitialOrSettledFrames() async throws {
         try await verifyAXPartialSettle(correction: true)
     }
 
@@ -497,13 +497,11 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertFalse(requests[1].changedRegions.isEmpty)
         XCTAssertTrue(requests[1].changedRegions.allSatisfy { requests[1].selectionRegion.contains($0) })
         XCTAssertNil(requests[2].partialReference,"Stable refresh must not reuse native reads")
-        XCTAssertEqual(requests[0].trackGeometryObservations, correction)
+        XCTAssertFalse(requests[0].trackGeometryObservations, "The first capture has no motion reference")
         XCTAssertEqual(requests[1].trackGeometryObservations, correction)
         XCTAssertFalse(requests[2].trackGeometryObservations, "Stable refresh must not request Yomi timing observations")
-        if correction {
-            XCTAssertEqual(coordinator.diagnosticSnapshot().events.filter { $0.name == "ax.yomi_alignment" }.count, 2,
-                           "Only ordinary refreshes should prepare and complete Yomi correction")
-        }
+        let aligned = coordinator.diagnosticSnapshot().events.filter { $0.name == "ax.yomi_alignment" }
+        XCTAssertEqual(aligned.compactMap { $0.fields["processingFrameID"] }, correction ? ["2"] : [])
         XCTAssertTrue(ocr.regions.isEmpty)
         let deadline=ContinuousClock.now + .seconds(1)
         while await ax.commits.count < 3, ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(10)) }
@@ -524,12 +522,12 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertNil(last?.partialReference,"Manual refresh must collect the whole tree")
         XCTAssertEqual(last?.trackGeometryObservations, correction)
         if correction {
-            XCTAssertEqual(coordinator.diagnosticSnapshot().events.filter { $0.name == "ax.yomi_alignment" }.count, 3)
+            XCTAssertEqual(coordinator.diagnosticSnapshot().events.filter { $0.name == "ax.yomi_alignment" }.count, 2)
         }
     }
 
     func testAXScrollReuseFollowsCommittedFramesAndSettlesWithFullCollection() async throws {
-        try await verifyAXScrollReuse(enabled:true)
+        try await verifyAXScrollReuse(enabled:true, correction:true)
     }
     func testAXScrollReuseDisabledDoesNotProjectCachedResults() async throws {
         try await verifyAXScrollReuse(enabled:false)
@@ -538,13 +536,13 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         try await verifyAXScrollReuse(enabled: true, status: .partial)
     }
 
-    private func verifyAXScrollReuse(enabled:Bool, status: AXCollectionStatus = .complete) async throws {
+    private func verifyAXScrollReuse(enabled:Bool, correction: Bool = false, status: AXCollectionStatus = .complete) async throws {
         let defaults=UserDefaults.standard
         let keys=[AXPartialPreference.key,AXScrollPreference.key,AXCoordinateCorrection.enabledKey,"axScrollPreviewEnabled"]
         let saved=keys.map { defaults.object(forKey:$0) }
         defer { for (key,value) in zip(keys,saved) { defaults.set(value,forKey:key) } }
         defaults.set(true,forKey:AXPartialPreference.key);defaults.set(enabled,forKey:AXScrollPreference.key)
-        defaults.set(false,forKey:AXCoordinateCorrection.enabledKey);defaults.set(false,forKey:"axScrollPreviewEnabled")
+        defaults.set(correction,forKey:AXCoordinateCorrection.enabledKey);defaults.set(false,forKey:"axScrollPreviewEnabled")
         func image(_ shift:Int) throws -> CGImage {
             let context=try XCTUnwrap(CGContext(data:nil,width:320,height:480,bitsPerComponent:8,bytesPerRow:320,
                 space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0))
@@ -577,6 +575,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         }
         let requests=await ax.requests
         XCTAssertEqual(requests.count,3)
+        XCTAssertEqual(requests.map(\.trackGeometryObservations), [false, correction, correction])
         XCTAssertNil(requests[0].partialReference)
         for index in 1...2 {
             if enabled {
@@ -593,6 +592,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await fulfillment(of:[settled],timeout:3)
         let last=await ax.lastRequest
         XCTAssertNil(last?.partialReference);XCTAssertNil(last?.scrollReuse)
+        XCTAssertEqual(last?.trackGeometryObservations, false)
         XCTAssertTrue(ocr.regions.isEmpty)
     }
 
@@ -1128,7 +1128,7 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         defer { defaults.set(saved, forKey: key) }
         defaults.set(true, forKey: key)
         let gate = TestGate()
-        let ax = TestAXProvider(gate: gate, snapshot: try translatedAXFixture(), gatedCall: 1)
+        let ax = TestAXProvider(gate: gate, snapshot: try translatedAXFixture(), gatedCall: 2)
         let capture = TestCaptureProvider()
         let coordinator = SessionCoordinator(broker: TestTranslationProvider(translations: [:]), capture: capture,
             targetResolver: TestTargetResolver(), ocr: TestOCRProvider(batch: makeBatch(lines: [])),
@@ -1142,6 +1142,8 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await coordinator.setCapturePolicy(CapturePolicy(axRefreshIntervalMilliseconds: 100, axSettleMilliseconds: 2000))
         coordinator.setRefreshMode(.automatic)
         coordinator.setPaused(false)
+        capture.emit(makeImage(width: 32, height: 24, gray: 210), frameID: 9)
+        try await waitFor { coordinator.latestAXTranslation?.frame.frameID == 9 && coordinator.automaticOCRSettled }
         var presented: [UInt64] = []
         let updated = expectation(description: "new preference pending result")
         coordinator.onAXTranslation = { value in
@@ -1157,11 +1159,15 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await fulfillment(of: [updated], timeout: 3)
         XCTAssertEqual(presented, [11])
         let requests = await ax.requests
-        XCTAssertTrue(try XCTUnwrap(requests.first).trackGeometryObservations)
-        XCTAssertFalse(try XCTUnwrap(requests.last).trackGeometryObservations)
+        XCTAssertEqual(requests.map(\.trackGeometryObservations), [false, true, false])
     }
 
     func testNewestPendingFrameRunsAfterInFlightAXFinishes() async throws {
+        let defaults = UserDefaults.standard
+        let key = AXCoordinateCorrection.enabledKey
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        defaults.set(true, forKey: key)
         let gate = TestGate(), ax = TestAXProvider(gate:gate)
         let capture = TestCaptureProvider(), output = TestOutputSink()
         let coordinator = SessionCoordinator(broker:TestTranslationProvider(translations:[:]),capture:capture,
@@ -1171,7 +1177,8 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         await coordinator.setTextExtractionMode(.ax)
         try await coordinator.start(screen:screen,selection:selection,captureTarget:.application(
             CaptureApplication(processID:123,bundleIdentifier:"notion.id",name:"Notion",anchorWindowID:42,anchorWindowFrame:screen.frame)))
-        await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 100))
+        await coordinator.setCapturePolicy(CapturePolicy(targetFPS: 30, axRefreshIntervalMilliseconds: 100,
+                                                         axSettleMilliseconds: 2000))
         coordinator.setRefreshMode(.automatic); coordinator.setPaused(false)
         let first = expectation(description:"first AX"), latest = expectation(description:"newest AX")
         coordinator.onAXExtraction = { _, _, id in
@@ -1185,11 +1192,20 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         capture.emit(firstImage,frameID:10)
         await gate.waitUntilStarted()
         capture.emit(newestImage,frameID:11)
+        try await waitFor { coordinator.diagnostics.events.contains {
+            $0.name == "change.analyzed" && $0.fields["frameID"] == "11"
+        } }
         capture.emit(newestImage,frameID:12)
+        try await waitFor { coordinator.diagnostics.events.contains {
+            $0.name == "capture.skipped" && $0.fields["frameID"] == "12" && $0.fields["reason"] == "unchanged"
+        } }
         await gate.release()
         await fulfillment(of:[first],timeout:2)
         await fulfillment(of:[latest],timeout:2)
         XCTAssertEqual(output.frames.last?.frameID,12)
+        let requests = await ax.requests
+        XCTAssertEqual(requests.map(\.trackGeometryObservations), [false, true],
+                       "A matching capture must inherit the pending change's correction policy")
     }
 
     func testStoppedSessionDiscardsLateAX() async throws {
@@ -3264,9 +3280,10 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
 
     func testSelectionDragFreezesBothPresentationsUntilFinalCaptureForEveryEngine() async throws {
         let defaults = UserDefaults.standard
-        let keys = [OCRProvider.defaultsKey, RefreshMode.defaultsKey]
+        let keys = [OCRProvider.defaultsKey, RefreshMode.defaultsKey, AXCoordinateCorrection.enabledKey]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(true, forKey: AXCoordinateCorrection.enabledKey)
         let (screen, selection) = try makeScreenAndSelection()
         let source = PreviewTestPage.image()
         let target = CaptureTarget.application(CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier,
@@ -3323,14 +3340,52 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
                 capture.emit(source, frameID: 5)
                 try await waitFor { output.frames.last?.frameID == 5 && coordinator.automaticOCRSettled }
                 if isAX {
-                    let finalCalls = await ax.calls
-                    XCTAssertEqual(finalCalls, collections + 1)
+                    let requests = await ax.requests
+                    XCTAssertEqual(requests.count, collections + 1)
+                    XCTAssertEqual(requests.map(\.trackGeometryObservations), [false, false])
+                    XCTAssertFalse(coordinator.diagnosticSnapshot().events.contains { $0.name == "ax.yomi_alignment" })
                 } else {
                     XCTAssertGreaterThan(ocr.contexts.count, recognitions)
                 }
                 await coordinator.stop()
             }
         }
+    }
+
+    func testAXManualRefreshUsesNativeGeometryForEachNewSelection() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [AXCoordinateCorrection.enabledKey, RefreshMode.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(true, forKey: AXCoordinateCorrection.enabledKey)
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider(), ax = TestAXProvider(snapshot: try renderableAXFixture())
+        let coordinator = SessionCoordinator(broker: TestTranslationProvider(translations: ["日本語": "번역"]),
+            capture: capture, targetResolver: TestTargetResolver(), ax: ax, createsOutputWindow: false,
+            initialTextExtractionMode: .ax)
+        coordinatorsUnderTest.append(coordinator)
+        try await coordinator.start(screen: screen, selection: selection, captureTarget: .application(
+            CaptureApplication(processID: ProcessInfo.processInfo.processIdentifier, bundleIdentifier: "notion.id",
+                               name: "Notion", anchorWindowID: 42, anchorWindowFrame: screen.frame)))
+        coordinator.setRefreshMode(.manual)
+        for id in [1, 2, 3] as [UInt64] {
+            if id == 3 {
+                let moved = selection.offsetBy(dx: 12, dy: 0)
+                coordinator.handleInteractiveSelectionChange(rect: moved, screen: screen,
+                    change: .move(delta: CGPoint(x: 12, y: 0)), finished: true, synchronizeBorder: true)
+                try await waitFor {
+                    capture.regionUpdates == [moved] && coordinator.diagnosticSnapshot().state["acceptingFrames"] == "true"
+                }
+            }
+            capture.emit(PreviewTestPage.image(), frameID: id)
+            try await waitFor { coordinator.diagnostics.events.contains {
+                $0.name == "capture.received" && $0.fields["frameID"] == String(id)
+            } }
+            XCTAssertTrue(coordinator.translateImmediately())
+            try await waitFor { coordinator.latestAXTranslation?.frame.frameID == id && coordinator.automaticOCRSettled }
+        }
+        let requests = await ax.requests
+        XCTAssertEqual(requests.map(\.trackGeometryObservations), [false, true, false])
     }
 
     func testSelectionDragDiscardsLateTranslationAndRespectsManualAndPausedModes() async throws {

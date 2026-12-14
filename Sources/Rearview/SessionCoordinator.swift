@@ -160,6 +160,7 @@ final class SessionCoordinator {
         let id: UInt64
         let receivedAt: UInt64
         let captureScale: Double
+        var hasChangeReference = false
         var damage: CaptureDamage? = nil
         var samples: ChangeSamples? = nil
         var comparison: FrameComparisonImage? = nil
@@ -935,6 +936,9 @@ final class SessionCoordinator {
         ocrTaskSequence &+= 1
         let sequence = ocrTaskSequence
         let collectionEpoch = stabilityEpoch
+        // An explicit refresh resets the detector even when the current
+        // selection already has an AX result. A region change clears both.
+        let hasReference = frame.hasChangeReference || (origin == .userAction && latestAXFrame != nil)
         let fullEpoch = axFullCollectionEpoch
         let partialKey = comparisonKey(frame)
         let diagnosticID = beginDiagnosticFrame(frame, task:sequence, origin:origin, settled:settled)
@@ -947,9 +951,9 @@ final class SessionCoordinator {
 #if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.taskStarted(diagnosticID)
 #endif
-            // Stable full collection uses native AX geometry; do not run Yomi OCR
-            // or apply motion correction after the screen has settled.
-            let correction = !settled && AXCoordinateCorrection.load()
+            // Initial and settled frames use native AX geometry. With no
+            // reference, repeated text can look like a large scroll to Yomi.
+            let correction = hasReference && !settled && AXCoordinateCorrection.load()
             let correctionRevision = self.coordinateCorrectionRevision
             defer {
                 yomiPreparation?.cancel()
@@ -3409,6 +3413,7 @@ final class SessionCoordinator {
             if !change.damage.isEmpty { frame.damage = CaptureDamage(referenceID: previous, boxes: change.damage) }
         }
         if change.changedRatio > 0 {
+            frame.hasChangeReference = change.motion.kind != .initial
             detectorReferenceID = frame.id
             admittedFrame = frame
             if usesTranslationContinuity {
@@ -3417,8 +3422,9 @@ final class SessionCoordinator {
                                                    current: frame.samples), id: id, at: frame.receivedAt)
             } else { continuity = nil }
         } else if change.confirmsReference {
-            // A matching stream sample can confirm stability. The comparison
-            // baseline remains the last approved frame until the next change.
+            // A matching capture may replace a pending frame during cooldown.
+            // It must preserve whether that refresh had a comparison baseline.
+            frame.hasChangeReference = admittedFrame?.hasChangeReference ?? false
             admittedFrame = frame
         }
         fields["shiftX"] = String(change.motion.shift.x)
@@ -3507,7 +3513,7 @@ final class SessionCoordinator {
         if usesAXPreview, !newScene {
             preview(for: frame, project: true)
         }
-        let needsAXSettle = usesAXExtraction && change.motion.kind != .initial
+        let needsAXSettle = usesAXExtraction && frame.hasChangeReference
         if needsAXSettle {
             clearAXSettle()
             axSettleEpoch = stabilityEpoch
