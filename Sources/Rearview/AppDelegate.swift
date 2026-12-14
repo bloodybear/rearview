@@ -52,6 +52,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let appUpdater: AppUpdater
 #endif
     private var statusItem: NSStatusItem!
+    private(set) var clipboardTranslation: ClipboardTranslationCoordinator?
+    private var clipboardMenuItem: NSMenuItem?
+    private var clipboardHotKeyRef: EventHotKeyRef?
+    private var clipboardHotKey: SelectionHotKey
+    private let clipboard: () -> NSPasteboard
     private var selectionMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
     private var debugMenuItems: [NSMenuItem] = []
@@ -105,12 +110,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     init(
         permissionClient: ScreenCapturePermissionClient = .live,
+        clipboard: @escaping () -> NSPasteboard = { .general },
         defaults: UserDefaults = .standard,
         appVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
         accessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
         applicationServicesInstaller: (() -> Void)? = nil
     ) {
         self.permissionClient = permissionClient
+        self.clipboard = clipboard
+        self.clipboardHotKey = ClipboardTranslationHotKey.load(from: defaults)
         self.defaults = defaults
         self.appVersion = appVersion
         self.accessibilityTrusted = accessibilityTrusted
@@ -142,6 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         accessibilityMonitor = timer
         RunLoop.main.add(timer, forMode: .common)
         DiagnosticBundleWriter.cleanupOrphans()
+        // Clipboard translation does not access the screen or the accessibility API.
+        installShortcutDelivery()
         installStatusItem()
         _ = synchronizeLaunchAtLogin()
         if permissionClient.preflight() {
@@ -197,10 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         hasInstalledApplicationServices = true
         screenCapturePermissionGranted = true
         if let applicationServicesInstaller { applicationServicesInstaller(); return }
-        installTranslationHost()
+        translationHost = Self.makeTranslationHost(broker)
         installStatusItem()
-        installHotKey()
-        installLocalShortcutMonitor()
+        registerSessionHotKeys()
         outputPrewarmTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -296,6 +305,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         accessibilityMonitor?.invalidate()
         accessibilityMonitor = nil
         outputPrewarmTask?.cancel()
+        clipboardTranslation?.onClose = nil
+        clipboardTranslation?.close()
+        clipboardTranslation = nil
+        if let clipboardHotKeyRef { UnregisterEventHotKey(clipboardHotKeyRef) }
         coordinator.disposeOutputWindows()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let immediateTranslationHotKeyRef { UnregisterEventHotKey(immediateTranslationHotKeyRef) }
@@ -311,19 +324,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 #endif
     }
 
-    private func installTranslationHost() {
+    static func makeTranslationHost(_ broker: TranslationBroker) -> NSPanel {
         let panel = NSPanel(
             contentRect: CGRect(x: -10_000, y: -10_000, width: 1, height: 1),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.isReleasedWhenClosed = false
         panel.contentView = NSHostingView(rootView: TranslationBridgeView(broker: broker))
         panel.alphaValue = 0.01
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary]
         panel.orderBack(nil)
-        translationHost = panel
+        return panel
     }
 
     private func installStatusItem() {
@@ -426,6 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             action: #selector(beginSelection), keyEquivalent: ""
         )
         selectionMenuItem = selectionItem
+        clipboardMenuItem = menu.addItem(
+            withTitle: L10n.text("클립보드 번역"),
+            action: #selector(translateClipboard), keyEquivalent: ""
+        )
         settingsMenuItem = menu.addItem(
             withTitle: L10n.text("설정…"), action: #selector(showSettings),
             keyEquivalent: ""
@@ -471,17 +489,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func statusMenuForTesting() -> NSMenu { makeStatusMenu() }
 
-    private func installHotKey() {
-        let signature = OSType(0x4C535452) // LSTR
+    @objc func translateClipboard() {
+        guard !selector.isSelecting, !hotKeyRecording else { return }
+
+        let input: ClipboardInput
+        do {
+            input = try ClipboardInput.read(from: clipboard())
+        } catch {
+            if let clipboardTranslation {
+                clipboardTranslation.window.activate()
+                clipboardTranslation.window.showNotice(error.localizedDescription, warning: true)
+            } else {
+                ClipboardTranslationWindow.showInputError(error.localizedDescription)
+            }
+            return
+        }
+        if clipboardTranslation == nil {
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+                    ?? NSScreen.main else { return }
+            let translation = ClipboardTranslationCoordinator(screen: screen, options: .init(
+                direction: coordinator.currentTranslationDirection,
+                includesEnglish: coordinator.includesEnglish,
+                protectsNonSourceText: coordinator.currentProtectsNonSourceText
+            ))
+            translation.onClose = { [weak self] in
+                guard let self else { return }
+                self.clipboardTranslation = nil
+                if !self.permissionsReady, self.permissionIntroductionWindow != nil ||
+                    self.permissionRecoveryWindow != nil || self.accessibilityPermissionWindow != nil {
+                    self.presentCurrentPermissionGate()
+                }
+            }
+            clipboardTranslation = translation
+        }
+        if !permissionsReady {
+            hidePermissionWindows()
+            accessibilityPermissionWindow?.window?.orderOut(nil)
+        }
+        clipboardTranslation?.present(input)
+    }
+
+    func installShortcutDelivery() {
+        guard eventHandler == nil else { return }
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: OSType(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
             guard let event, let userData else { return noErr }
             var hotKeyID = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                               MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+            guard hotKeyID.signature == OSType(0x4C535452) else { return OSStatus(eventNotHandledErr) }
             let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
             Task { @MainActor in
-                guard !delegate.selector.isSelecting else { return }
+                guard !delegate.selector.isSelecting, !delegate.hotKeyRecording else { return }
+                if hotKeyID.id == 5, delegate.clipboardHotKey.isEnabled {
+                    delegate.translateClipboard()
+                    return
+                }
                 guard delegate.permissionsReady else {
                     delegate.presentCurrentPermissionGate()
                     return
@@ -498,13 +561,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             return noErr
         }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
-        if selectionHotKey.isEnabled { _ = registerSelectionHotKey(selectionHotKey) }
-        if immediateTranslationHotKey.isEnabled { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
-        if mirrorActivationHotKey.isEnabled { _ = registerFixedHotKey(
+        registerClipboardHotKeyIfNeeded()
+        installLocalShortcutMonitor()
+    }
+
+    private func registerSessionHotKeys() {
+        guard !hotKeyRecording else { return }
+        if selectionHotKey.isEnabled, hotKeyRef == nil { _ = registerSelectionHotKey(selectionHotKey) }
+        if immediateTranslationHotKey.isEnabled, immediateTranslationHotKeyRef == nil { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
+        if mirrorActivationHotKey.isEnabled, mirrorActivationHotKeyRef == nil { _ = registerFixedHotKey(
             keyCode: mirrorActivationHotKey.keyCode, modifiers: mirrorActivationHotKey.modifiers, id: 4,
             reference: &mirrorActivationHotKeyRef
         ) }
-        let benchmarkHotKeyID = EventHotKeyID(signature: signature, id: 2)
+        let benchmarkHotKeyID = EventHotKeyID(signature: OSType(0x4C535452), id: 2)
         RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(controlKey | optionKey), benchmarkHotKeyID,
                             GetApplicationEventTarget(), 0, &benchmarkHotKeyRef)
 
@@ -516,6 +585,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let self, NSApp.isActive, !self.hotKeyRecording, !self.selector.isSelecting
             else { return event }
             if self.handleFixedShortcut(event) { return nil }
+            if handleLocalSelectionShortcut(event, hotKey: self.clipboardHotKey,
+                isActive: NSApp.isActive, isRecording: self.hotKeyRecording,
+                isSelecting: self.selector.isSelecting, perform: { self.translateClipboard() }) { return nil }
             if handleLocalSelectionShortcut(event, hotKey: self.selectionHotKey,
                 isActive: NSApp.isActive, isRecording: self.hotKeyRecording,
                 isSelecting: self.selector.isSelecting, perform: {
@@ -560,7 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window?.firstResponder is NSTextView
     }
 
-    private func handleToolbarShortcut(_ event: NSEvent) -> Bool {
+    func handleToolbarShortcut(_ event: NSEvent) -> Bool {
         guard let action = toolbarHotKeys.first(where: { entry in
             entry.value.isEnabled && matchesLocalShortcut(
                 eventKeyCode: event.keyCode,
@@ -569,6 +641,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 shortcutModifiers: entry.value.modifiers
             )
         })?.key else { return false }
+        if let clipboardTranslation, clipboardTranslation.window.owns(event.window ?? NSApp.keyWindow) {
+            if action == .openSettings { showSettings(); return true }
+            return clipboardTranslation.window.performShortcut(action, isRepeat: event.isARepeat)
+        }
         guard permissionsReady else {
             presentCurrentPermissionGate()
             return true
@@ -703,6 +779,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 
+    private func registerClipboardHotKeyIfNeeded() {
+        guard clipboardHotKey.isEnabled, clipboardHotKeyRef == nil else { return }
+        // A pre-existing user assignment wins over the new default.
+        guard shortcutRegistrationIsAvailable(keyCode: clipboardHotKey.keyCode,
+            modifiers: clipboardHotKey.modifiers, excluding: "clipboardTranslation") else {
+            _ = removeClipboardHotKey()
+            return
+        }
+        // Another process may own the combination temporarily. Keep the saved
+        // assignment and the in-app shortcut so a relaunch can retry registration.
+        if !registerFixedHotKey(keyCode: clipboardHotKey.keyCode, modifiers: clipboardHotKey.modifiers,
+                                id: 5, reference: &clipboardHotKeyRef) {
+            shortcutLogger.warning("Clipboard shortcut registration failed")
+        }
+    }
+
+    private func changeClipboardHotKey(_ value: SelectionHotKey) -> Bool {
+        guard value != clipboardHotKey else { return true }
+        guard shortcutRegistrationIsAvailable(keyCode: value.keyCode, modifiers: value.modifiers,
+                                              excluding: "clipboardTranslation"),
+              registerFixedHotKey(keyCode: value.keyCode, modifiers: value.modifiers,
+                                  id: 5, reference: &clipboardHotKeyRef) else { return false }
+        clipboardHotKey = value
+        ClipboardTranslationHotKey.save(value, to: defaults)
+        updateStatusMenuShortcuts()
+        return true
+    }
+
+    private func removeClipboardHotKey() -> Bool {
+        if let clipboardHotKeyRef { UnregisterEventHotKey(clipboardHotKeyRef) }
+        clipboardHotKeyRef = nil
+        clipboardHotKey = SelectionHotKey(keyCode: clipboardHotKey.keyCode, modifiers: clipboardHotKey.modifiers,
+                                          keyLabel: clipboardHotKey.keyLabel, isEnabled: false)
+        ClipboardTranslationHotKey.save(clipboardHotKey, to: defaults)
+        updateStatusMenuShortcuts()
+        return true
+    }
+
     private func registerImmediateTranslationHotKey(_ hotKey: ImmediateTranslationHotKey) -> Bool {
         var newReference: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: OSType(0x4C535452), id: 3)
@@ -742,6 +856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func updateStatusMenuShortcuts() {
         updateSelectionMenuShortcut()
+        if let clipboardMenuItem { applyMenuShortcut(clipboardHotKey, to: clipboardMenuItem) }
         if let settingsMenuItem {
             applyMenuShortcut(
                 toolbarHotKeys[.openSettings]
@@ -755,16 +870,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard hotKeyRecording != recording else { return }
         hotKeyRecording = recording
         if recording {
-            [hotKeyRef, immediateTranslationHotKeyRef, mirrorActivationHotKeyRef,
+            [hotKeyRef, immediateTranslationHotKeyRef, mirrorActivationHotKeyRef, clipboardHotKeyRef,
              benchmarkHotKeyRef].compactMap { $0 }.forEach {
                 UnregisterEventHotKey($0)
             }
-            hotKeyRef = nil; immediateTranslationHotKeyRef = nil
+            hotKeyRef = nil; immediateTranslationHotKeyRef = nil; clipboardHotKeyRef = nil
             mirrorActivationHotKeyRef = nil; benchmarkHotKeyRef = nil
         } else {
-            if selectionHotKey.isEnabled { _ = registerSelectionHotKey(selectionHotKey) }
-            if immediateTranslationHotKey.isEnabled { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
-            if mirrorActivationHotKey.isEnabled { _ = registerFixedHotKey(keyCode: mirrorActivationHotKey.keyCode, modifiers: mirrorActivationHotKey.modifiers, id: 4, reference: &mirrorActivationHotKeyRef) }
+            registerClipboardHotKeyIfNeeded()
+            if hasInstalledApplicationServices { registerSessionHotKeys() }
         }
     }
 
@@ -772,6 +886,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         keyCode: UInt32, modifiers: UInt32, excluding identifier: String
     ) -> Bool {
         let globalShortcuts = [
+            ConfiguredShortcut(identifier: "clipboardTranslation", keyCode: clipboardHotKey.keyCode,
+                               modifiers: clipboardHotKey.modifiers, isEnabled: clipboardHotKey.isEnabled),
             ConfiguredShortcut(identifier: "selection", keyCode: selectionHotKey.keyCode,
                                modifiers: selectionHotKey.modifiers, isEnabled: selectionHotKey.isEnabled),
             ConfiguredShortcut(identifier: "immediateTranslation", keyCode: immediateTranslationHotKey.keyCode,
@@ -802,6 +918,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         hotKey.save(action: action)
         updateStatusMenuShortcuts()
         coordinator.refreshShortcutToolTips()
+        clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
         return true
     }
 
@@ -816,6 +933,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         disabled.save(action: action)
         updateStatusMenuShortcuts()
         coordinator.refreshShortcutToolTips()
+        clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
         return true
     }
 
@@ -1143,6 +1261,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.onSelectionHotKeyChange = { [weak self] hotKey in
                 self?.changeSelectionHotKey(hotKey) ?? false
             }
+            controller.onClipboardTranslationHotKeyChange = { [weak self] hotKey in
+                self?.changeClipboardHotKey(hotKey) ?? false
+            }
+            controller.onClipboardTranslationHotKeyRemove = { [weak self] in self?.removeClipboardHotKey() ?? false }
             controller.onImmediateTranslationHotKeyChange = { [weak self] hotKey in
                 self?.changeImmediateTranslationHotKey(hotKey) ?? false
             }
@@ -1226,6 +1348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if persistSelection { language.save() }
         rebuildStatusMenu()
         coordinator.refreshLocalization()
+        clipboardTranslation?.window.refreshLocalization()
         summaryWindow?.refreshLocalization()
         aboutWindow?.refreshLocalization()
         permissionIntroductionWindow?.refreshLocalization()
@@ -1244,6 +1367,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func applyResetSettings() {
+        setHotKeyRecording(true)
+        clipboardHotKey = ClipboardTranslationHotKey.load(from: defaults)
         selectionHotKey = SelectionHotKey.load()
         immediateTranslationHotKey = ImmediateTranslationHotKey.load()
         mirrorActivationHotKey = MirrorActivationHotKey.load()
@@ -1252,9 +1377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 ($0, ToolbarHotKey.load(action: $0))
             }
         )
-        if selectionHotKey.isEnabled { _ = registerSelectionHotKey(selectionHotKey) }
-        if immediateTranslationHotKey.isEnabled { _ = registerImmediateTranslationHotKey(immediateTranslationHotKey) }
-        if mirrorActivationHotKey.isEnabled { _ = registerFixedHotKey(keyCode: mirrorActivationHotKey.keyCode, modifiers: mirrorActivationHotKey.modifiers, id: 4, reference: &mirrorActivationHotKeyRef) }
+        setHotKeyRecording(false)
+        clipboardTranslation?.window.controlBar.refreshShortcutToolTips()
         mirrorUpdateStyle = MirrorUpdateStyle.load()
         updateStatusMenuShortcuts()
         setDebugFeaturesEnabled(DebugFeatures.load())

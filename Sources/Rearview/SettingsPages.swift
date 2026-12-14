@@ -100,6 +100,11 @@ extension SettingsWindowController {
                 control: makeHotKeyControl(immediateTranslationHotKeyButton, remove: immediateTranslationHotKeyRemoveButton)
             ),
             makePreferenceRow(
+                title: L10n.text("클립보드 번역"),
+                description: L10n.text("클립보드의 이미지나 텍스트를 별도 창에서 한 번 번역합니다."),
+                control: makeHotKeyControl(clipboardTranslationHotKeyButton, remove: clipboardTranslationHotKeyRemoveButton)
+            ),
+            makePreferenceRow(
                 title: L10n.text("번역 표시 활성화"),
                 description: L10n.text("현재 번역 표시를 활성화하고 조작 대상으로 만듭니다."),
                 control: makeHotKeyControl(mirrorActivationHotKeyButton, remove: mirrorActivationHotKeyRemoveButton)

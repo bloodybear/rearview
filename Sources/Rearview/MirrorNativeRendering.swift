@@ -1638,6 +1638,7 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if enclosingScrollView != nil { autoscroll(with: event) }
         let point = convert(event.locationInWindow, from: nil)
         if !selectionDragActivated,
            let start = selectionDragStart,
@@ -1700,7 +1701,18 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             text += pair.element.text
         }
     }
-    @objc private func copyAll(_ sender: Any?) {
+    @objc private func copyAll(_ sender: Any?) { copyAllText() }
+
+    func copyImage(to pasteboard: NSPasteboard = .general) -> Bool {
+        guard let image = compositedImage(), let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+        pasteboard.clearContents()
+        let wrotePNG = pasteboard.setData(png, forType: .png)
+        return pasteboard.setData(tiff, forType: .tiff) || wrotePNG
+    }
+
+    func copyAllText() {
         let text = clipboardText()
         guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -1818,14 +1830,29 @@ final class NativeTranslationMirrorView: NSView, NSMenuItemValidation, NSPopover
             searchHighlights.removeAll()
             onSearchCountChange?(0, error.localizedDescription)
         case .success(let matches):
-            searchHighlights = matches.flatMap { match in
-                ranges.compactMap { entry in
-                    guard NSIntersectionRange(match.range, entry.range).length > 0 else { return nil }
-                    return entry.fragment.rect
+            // Both sequences are in UTF-16 order. Scan once even when every
+            // character of a long clipboard document matches the query.
+            searchHighlights.removeAll(keepingCapacity: true)
+            var first = 0
+            for match in matches where match.range.length > 0 {
+                while first < ranges.count, NSMaxRange(ranges[first].range) <= match.range.location {
+                    first += 1
+                }
+                var index = first
+                while index < ranges.count, ranges[index].range.location < NSMaxRange(match.range) {
+                    let entry = ranges[index]
+                    if entry.range.length > 0 { searchHighlights.append(entry.fragment.rect) }
+                    index += 1
                 }
             }
             onSearchCountChange?(matches.count, nil)
         }
+    }
+
+    func scrollToFirstSearchMatch() {
+        guard let first = searchHighlights.first, let scroll = enclosingScrollView else { return }
+        let padding = min(80, scroll.contentSize.height / 3)
+        scrollToVisible(first.insetBy(dx: -10, dy: -padding))
     }
 
     private func drawSearchHighlight() {

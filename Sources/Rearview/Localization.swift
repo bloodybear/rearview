@@ -99,6 +99,17 @@ enum L10n {
     // Korean source strings remain the stable lookup keys. Tabs separate
     // Korean, English, and Japanese so all three catalogs stay in lockstep.
     private static let catalog = """
+클립보드 번역	Translate Clipboard	クリップボードを翻訳
+클립보드의 이미지나 텍스트를 별도 창에서 한 번 번역합니다.	Translates an image or text from the clipboard once in a separate window.	クリップボードの画像またはテキストを別のウインドウで一度だけ翻訳します。
+클립보드가 비어 있습니다.	The clipboard is empty.	クリップボードが空です。
+이미지나 텍스트를 복사한 후 다시 시도하세요.	Copy an image or text and try again.	画像またはテキストをコピーしてから、もう一度お試しください。
+내용이 너무 큽니다. 일부만 복사한 후 다시 시도하세요.	The content is too large. Copy a smaller portion and try again.	内容が大きすぎます。一部だけをコピーしてから、もう一度お試しください。
+클립보드 내용을 읽을 수 없습니다.	Could not read the clipboard.	クリップボードの内容を読み取れません。
+번역을 완료하지 못했습니다.	Could not complete the translation.	翻訳を完了できませんでした。
+현재 번역 방향에 해당하는 텍스트가 없습니다.	No text matches the current translation direction.	現在の翻訳方向に該当するテキストがありません。
+인식된 텍스트가 없습니다.	No text was recognized.	テキストが認識されませんでした。
+다시 시도	Retry	再試行
+번역문 보기	Show Translation	翻訳を表示
 번역 글자 크기 보정	Translation font size correction	翻訳文字サイズの補正
 선택한 OCR 엔진의 번역 글자 크기를 조절합니다. 100%는 보정 없음입니다.	Adjust translation font size for the selected OCR engine. 100% means no correction.	選択したOCRエンジンの翻訳文字サイズを調整します。100%は補正なしです。
 선택한 엔진의 자동 OCR 시작 간격입니다. AX 갱신과 수동 실행에는 적용되지 않습니다. 범위는 100–2000ms입니다.	Minimum interval for automatic OCR with this engine. Does not apply to AX refresh or manual runs. Range: 100–2000 ms.	選択したエンジンの自動OCR開始間隔です。AX更新と手動実行には適用しません。範囲は100～2000msです。
@@ -475,8 +486,8 @@ AX 추출 미완료	AX Extraction Incomplete	AX抽出未完了
 일시정지	Paused	一時停止
 원본 보기	Show Original	原文を表示
 오버레이 재개	Resume Overlay	オーバーレイを再開
-원본 보기 / 오버레이 재개	Show Original / Resume Overlay	原文を表示／オーバーレイを再開
-오버레이에서 원본 화면 보기와 번역 표시를 전환합니다.	Switches between the original screen and the translation overlay.	元の画面と翻訳オーバーレイの表示を切り替えます。
+원본 보기 / 번역문 보기	Show Original / Show Translation	原文を表示／翻訳を表示
+오버레이와 클립보드 번역창에서 원본과 번역문을 전환합니다.	Switches between the original and translation in the overlay or clipboard window.	オーバーレイとクリップボード翻訳ウインドウで原文と翻訳を切り替えます。
 자동 갱신 일시정지	Pause Automatic Refresh	自動更新を一時停止
 대소문자	Case	大小文字
 미러 텍스트 검색	Search Mirror Text	ミラーテキストを検索

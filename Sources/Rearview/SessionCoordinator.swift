@@ -440,7 +440,7 @@ final class SessionCoordinator {
     private var targetApplicationTracking = TargetApplicationTracking.load()
     private var capturePolicy = CapturePolicy.load()
     private var refinementOCRPolicy: RefinementOCRPolicy {
-        OCRProviderChoice.load() == .vision ? visionRefinementOCRPolicy : RefinementOCRPolicy(automaticStrategy: .realtimeImmediately, manualStrategy: .realtimeImmediately)
+        visionRefinementOCRPolicy.effective(for: .load())
     }
     private var visionRefinementOCRPolicy = RefinementOCRPolicy.load()
     private var ocrSettings: [OCRMode: OCRSettings] = [

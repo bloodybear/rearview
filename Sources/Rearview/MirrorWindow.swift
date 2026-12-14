@@ -454,7 +454,7 @@ enum MirrorStatusOrigin: Equatable, Sendable {
 }
 
 @MainActor
-private final class MirrorStatusCapsule: NSVisualEffectView {
+final class MirrorStatusCapsule: NSVisualEffectView {
     private let spinner = NSProgressIndicator()
     private let resultIcon = NSImageView()
     private let label = NSTextField(wrappingLabelWithString: "")
@@ -586,7 +586,7 @@ private final class MirrorStatusCapsule: NSVisualEffectView {
 }
 
 @MainActor
-private final class MirrorSaveRevealButton: NSButton {
+final class MirrorSaveRevealButton: NSButton {
     var onReveal: (() -> Void)?
     private var trackingAreaReference: NSTrackingArea?
     private var isPointerInside = false
@@ -742,7 +742,7 @@ private final class MirrorResultBadge: NSVisualEffectView {
 }
 
 @MainActor
-private final class MirrorZoomBadge: NSVisualEffectView {
+final class MirrorZoomBadge: NSVisualEffectView {
     private let label = NSTextField(labelWithString: "")
 
     override init(frame frameRect: NSRect) {
@@ -782,13 +782,13 @@ private final class MirrorZoomBadge: NSVisualEffectView {
 }
 
 @MainActor
-private final class MirrorSearchField: NSSearchField {
+final class MirrorSearchField: NSSearchField {
     var onEscape: (() -> Void)?
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
 @MainActor
-private final class MirrorSearchBar: NSVisualEffectView {
+final class MirrorSearchBar: NSVisualEffectView {
     let field = MirrorSearchField()
     let caseSensitiveButton = NSButton(
         checkboxWithTitle: L10n.text("대소문자"), target: nil, action: nil
@@ -2559,23 +2559,11 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     }
 
     func copyAllText() {
-        let text = activeTranslationView.clipboardText()
-        guard !text.isEmpty else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        showCopyConfirmation()
+        activeTranslationView.copyAllText()
     }
 
     func copyImage() {
-        guard let image = activeTranslationView.compositedImage(),
-              let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let png = bitmap.representation(using: .png, properties: [:]) else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
-        pasteboard.setData(tiff, forType: .tiff)
+        guard activeTranslationView.copyImage() else { return }
         showCopyConfirmation(title: L10n.text("이미지 복사됨"))
     }
 
@@ -3314,7 +3302,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
 }
 
 @MainActor
-private final class MirrorControlBarAccessoryController: NSTitlebarAccessoryViewController {
+final class MirrorControlBarAccessoryController: NSTitlebarAccessoryViewController {
     private weak var controlBar: OverlayControlBarController?
     private weak var mirrorWindow: NSWindow?
     private weak var hostedView: NSView?

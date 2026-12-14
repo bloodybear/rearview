@@ -27,6 +27,9 @@ enum AppDefaults {
     static let selectionHotKey = SelectionHotKey(
         keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | shiftKey), keyLabel: "1"
     )
+    static let clipboardTranslationHotKey = SelectionHotKey(
+        keyCode: UInt32(kVK_ANSI_2), modifiers: UInt32(cmdKey | shiftKey), keyLabel: "2"
+    )
     static let immediateTranslationHotKey = ImmediateTranslationHotKey(
         keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | optionKey), keyLabel: "1"
     )
@@ -222,6 +225,8 @@ enum AppSettings {
         TextExtractionPreference.defaultsKey, RegionInteractionPreference.modeKey, RegionInteractionPreference.modifiersKey,
         SelectionHotKey.keyCodeDefaultsKey, SelectionHotKey.modifiersDefaultsKey, SelectionHotKey.keyLabelDefaultsKey,
         "selectionHotKeyEnabled",
+        ClipboardTranslationHotKey.code, ClipboardTranslationHotKey.modifiers,
+        ClipboardTranslationHotKey.label, ClipboardTranslationHotKey.enabled,
         ImmediateTranslationHotKey.keyCodeDefaultsKey, ImmediateTranslationHotKey.modifiersDefaultsKey, ImmediateTranslationHotKey.keyLabelDefaultsKey,
         "immediateTranslationHotKeyEnabled",
         "mirrorActivationHotKeyKeyCode", "mirrorActivationHotKeyModifiers", "mirrorActivationHotKeyLabel", "mirrorActivationHotKeyEnabled",
@@ -418,6 +423,30 @@ enum HotKeyKeyLabel {
     }
 }
 
+/// Uses the same event validation and display format as region selection, with independent storage.
+enum ClipboardTranslationHotKey {
+    static let code = "clipboardTranslationHotKeyKeyCode"
+    static let modifiers = "clipboardTranslationHotKeyModifiers"
+    static let label = "clipboardTranslationHotKeyLabel"
+    static let enabled = "clipboardTranslationHotKeyEnabled"
+
+    static func load(from defaults: UserDefaults = .standard) -> SelectionHotKey {
+        let fallback = AppDefaults.clipboardTranslationHotKey
+        guard let key = defaults.object(forKey: code) as? NSNumber,
+              let flags = defaults.object(forKey: modifiers) as? NSNumber,
+              let title = defaults.string(forKey: label), !title.isEmpty else { return fallback }
+        return SelectionHotKey(keyCode: key.uint32Value, modifiers: flags.uint32Value, keyLabel: title,
+                               isEnabled: defaults.object(forKey: enabled) as? Bool ?? fallback.isEnabled)
+    }
+
+    static func save(_ value: SelectionHotKey, to defaults: UserDefaults = .standard) {
+        defaults.set(Int(value.keyCode), forKey: code)
+        defaults.set(Int(value.modifiers), forKey: modifiers)
+        defaults.set(value.keyLabel, forKey: label)
+        defaults.set(value.isEnabled, forKey: enabled)
+    }
+}
+
 struct ImmediateTranslationHotKey: Equatable, Sendable {
     static let keyCodeDefaultsKey = "immediateTranslationHotKeyKeyCode"
     static let modifiersDefaultsKey = "immediateTranslationHotKeyModifiers"
@@ -548,7 +577,7 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
         case .protectNonSourceText: L10n.text("원문 외 텍스트 보호 전환")
         case .displayMode: L10n.text("미러/오버레이 모드 전환")
         case .refreshMode: L10n.text("자동/수동 갱신 전환")
-        case .overlayOriginalView: L10n.text("원본 보기 / 오버레이 재개")
+        case .overlayOriginalView: L10n.text("원본 보기 / 번역문 보기")
         case .sessionControlSingleKey: L10n.text("일시정지/재생/즉시 번역")
         case .modeSpecificDisplayControl: L10n.text("모드별 화면 동작 전환")
         case .selectAll: L10n.text("전체 선택")
@@ -593,7 +622,7 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
         case .refreshMode:
             L10n.text("화면 변화를 감지해 자동으로 갱신하거나, 사용자가 직접 번역을 실행하는 방식으로 전환합니다.")
         case .overlayOriginalView:
-            L10n.text("오버레이에서 원본 화면 보기와 번역 표시를 전환합니다.")
+            L10n.text("오버레이와 클립보드 번역창에서 원본과 번역문을 전환합니다.")
         case .sessionControlSingleKey:
             L10n.text("자동 갱신 모드에서는 번역을 일시정지하거나 재생하고, 수동 갱신 모드에서는 현재 영역을 즉시 번역합니다. 보조 키 없이 단일 키로 동작합니다.")
         case .modeSpecificDisplayControl:
@@ -714,10 +743,12 @@ struct ToolbarHotKey: Equatable, Sendable {
                 let selection = SelectionHotKey.load(from: defaults)
                 let immediate = ImmediateTranslationHotKey.load(from: defaults)
                 let activation = MirrorActivationHotKey.load(from: defaults)
+                let clipboard = ClipboardTranslationHotKey.load(from: defaults)
                 let globals = [
                     (selection.keyCode, selection.modifiers, selection.isEnabled),
                     (immediate.keyCode, immediate.modifiers, immediate.isEnabled),
-                    (activation.keyCode, activation.modifiers, activation.isEnabled)
+                    (activation.keyCode, activation.modifiers, activation.isEnabled),
+                    (clipboard.keyCode, clipboard.modifiers, clipboard.isEnabled)
                 ]
                 if existing.contains(where: {
                     $0.isEnabled && $0.keyCode == shortcut.keyCode && $0.modifiers == shortcut.modifiers
@@ -1530,6 +1561,10 @@ struct RefinementOCRPolicy: Equatable, Sendable {
     }
 
     var delay: Duration { .milliseconds(Int64(delayMilliseconds)) }
+
+    func effective(for choice: OCRProviderChoice) -> Self {
+        choice == .vision ? self : Self(automaticStrategy: .realtimeImmediately, manualStrategy: .realtimeImmediately)
+    }
 
     static func load(from defaults: UserDefaults = .standard) -> RefinementOCRPolicy {
         RefinementOCRPolicy(

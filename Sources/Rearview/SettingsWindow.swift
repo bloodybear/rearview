@@ -98,10 +98,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onMirrorUpdateStyleChange: ((MirrorUpdateStyle) -> Void)?
     var onSelectionHotKeyChange: ((SelectionHotKey) -> Bool)?
     var onImmediateTranslationHotKeyChange: ((ImmediateTranslationHotKey) -> Bool)?
+    var onClipboardTranslationHotKeyChange: ((SelectionHotKey) -> Bool)?
     var onMirrorActivationHotKeyChange: ((MirrorActivationHotKey) -> Bool)?
     var onHotKeyRecordingChange: ((Bool) -> Void)?
     var onSelectionHotKeyRemove: (() -> Bool)?
     var onImmediateTranslationHotKeyRemove: (() -> Bool)?
+    var onClipboardTranslationHotKeyRemove: (() -> Bool)?
     var onMirrorActivationHotKeyRemove: (() -> Bool)?
     var onToolbarHotKeyChange: ((ToolbarShortcutAction, ToolbarHotKey) -> Bool)?
     var onToolbarHotKeyRemove: ((ToolbarShortcutAction) -> Bool)?
@@ -185,9 +187,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     let mirrorUpdateStylePopup = NSPopUpButton()
     let selectionHotKeyButton = NSButton()
     let immediateTranslationHotKeyButton = NSButton()
+    let clipboardTranslationHotKeyButton = NSButton()
     let mirrorActivationHotKeyButton = NSButton()
     let selectionHotKeyRemoveButton = NSButton()
     let immediateTranslationHotKeyRemoveButton = NSButton()
+    let clipboardTranslationHotKeyRemoveButton = NSButton()
     let mirrorActivationHotKeyRemoveButton = NSButton()
     private var hotKeyMonitor: Any?
     private var toolbarHotKeyButtons: [ToolbarShortcutAction: NSButton] = [:]
@@ -347,9 +351,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         )
         selectionHotKeyButton.title = SelectionHotKey.load().title
         immediateTranslationHotKeyButton.title = ImmediateTranslationHotKey.load().title
+        clipboardTranslationHotKeyButton.title = ClipboardTranslationHotKey.load().title
         mirrorActivationHotKeyButton.title = MirrorActivationHotKey.load().title
         selectionHotKeyRemoveButton.isEnabled = SelectionHotKey.load().isEnabled
         immediateTranslationHotKeyRemoveButton.isEnabled = ImmediateTranslationHotKey.load().isEnabled
+        clipboardTranslationHotKeyRemoveButton.isEnabled = ClipboardTranslationHotKey.load().isEnabled
         mirrorActivationHotKeyRemoveButton.isEnabled = MirrorActivationHotKey.load().isEnabled
         for action in ToolbarShortcutAction.configurableActions {
             toolbarHotKeyButtons[action]?.title = ToolbarHotKey.load(action: action).settingsTitle
@@ -556,17 +562,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         selectionHotKeyButton.action = #selector(recordSelectionHotKey)
         selectionHotKeyButton.toolTip = L10n.text("누른 뒤 새 키 조합을 입력합니다. Esc를 누르면 취소합니다.")
         immediateTranslationHotKeyButton.bezelStyle = .rounded
+        clipboardTranslationHotKeyButton.bezelStyle = .rounded
         immediateTranslationHotKeyButton.target = self
+        clipboardTranslationHotKeyButton.target = self
         immediateTranslationHotKeyButton.action = #selector(recordImmediateTranslationHotKey)
+        clipboardTranslationHotKeyButton.action = #selector(recordClipboardTranslationHotKey)
         immediateTranslationHotKeyButton.toolTip = selectionHotKeyButton.toolTip
+        clipboardTranslationHotKeyButton.toolTip = selectionHotKeyButton.toolTip
         mirrorActivationHotKeyButton.bezelStyle = .rounded
         mirrorActivationHotKeyButton.target = self
         mirrorActivationHotKeyButton.action = #selector(recordMirrorActivationHotKey)
         configureHotKeyRemoveButton(selectionHotKeyRemoveButton)
         configureHotKeyRemoveButton(immediateTranslationHotKeyRemoveButton)
+        configureHotKeyRemoveButton(clipboardTranslationHotKeyRemoveButton)
         configureHotKeyRemoveButton(mirrorActivationHotKeyRemoveButton)
         selectionHotKeyRemoveButton.target = self; selectionHotKeyRemoveButton.action = #selector(removeSelectionHotKey)
         immediateTranslationHotKeyRemoveButton.target = self; immediateTranslationHotKeyRemoveButton.action = #selector(removeImmediateTranslationHotKey)
+        clipboardTranslationHotKeyRemoveButton.target = self; clipboardTranslationHotKeyRemoveButton.action = #selector(removeClipboardTranslationHotKey)
         mirrorActivationHotKeyRemoveButton.target = self; mirrorActivationHotKeyRemoveButton.action = #selector(removeMirrorActivationHotKey)
         resetButton.title = L10n.text("기본값으로 초기화…")
         resetButton.bezelStyle = .rounded
@@ -1204,26 +1216,35 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func recordSelectionHotKey() {
+        recordGlobalShortcut(selectionHotKeyButton, change: onSelectionHotKeyChange, remove: onSelectionHotKeyRemove)
+    }
+
+    @objc private func recordClipboardTranslationHotKey() {
+        recordGlobalShortcut(clipboardTranslationHotKeyButton, change: onClipboardTranslationHotKeyChange,
+                             remove: onClipboardTranslationHotKeyRemove)
+    }
+
+    private func recordGlobalShortcut(_ button: NSButton, change: ((SelectionHotKey) -> Bool)?, remove: (() -> Bool)?) {
         stopRecordingHotKey()
         onHotKeyRecordingChange?(true)
-        selectionHotKeyButton.title = L10n.text("새 단축키 입력…")
+        button.title = L10n.text("새 단축키 입력…")
         hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if event.keyCode == UInt16(kVK_Delete) || event.keyCode == UInt16(kVK_ForwardDelete) {
-                _ = self.onSelectionHotKeyRemove?(); self.stopRecordingHotKey(); self.refresh(); return nil
+                _ = remove?(); self.stopRecordingHotKey(); self.refresh(); return nil
             }
             if event.keyCode == UInt16(kVK_Escape) {
                 self.stopRecordingHotKey()
-                self.selectionHotKeyButton.title = SelectionHotKey.load().title
+                self.refresh()
                 return nil
             }
             guard let hotKey = SelectionHotKey.make(from: event) else {
                 NSSound.beep()
                 return nil
             }
-            guard self.onSelectionHotKeyChange?(hotKey) == true else {
+            guard change?(hotKey) == true else {
                 NSSound.beep()
-                self.selectionHotKeyButton.title = L10n.text("사용 중 — 다시 입력")
+                button.title = L10n.text("사용 중 — 다시 입력")
                 return nil
             }
             self.stopRecordingHotKey()
@@ -1366,6 +1387,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func removeSelectionHotKey() { if onSelectionHotKeyRemove?() == true { refresh() } }
+    @objc private func removeClipboardTranslationHotKey() { if onClipboardTranslationHotKeyRemove?() == true { refresh() } }
     @objc private func removeImmediateTranslationHotKey() { if onImmediateTranslationHotKeyRemove?() == true { refresh() } }
     @objc private func removeMirrorActivationHotKey() { if onMirrorActivationHotKeyRemove?() == true { refresh() } }
 

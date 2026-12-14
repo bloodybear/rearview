@@ -3218,6 +3218,50 @@ final class SessionCoordinatorIntegrationTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
+    func testClipboardAndLiveMirrorHaveIndependentWindowsAndLifetimes() async throws {
+        let (screen, selection) = try makeScreenAndSelection()
+        let capture = TestCaptureProvider()
+        let liveTranslator = TestTranslationProvider(translations: ["日本語": "실시간"])
+        let live = SessionCoordinator(broker: liveTranslator, capture: capture,
+            targetResolver: TestTargetResolver(), ocr: TestOCRProvider(batch: makeBatch(lines: [makeLine(sourceText: "日本語")])))
+        coordinatorsUnderTest.append(live)
+        try await live.start(screen: screen, selection: selection, initialDockingState: .undocked,
+                             initialDisplayMode: .mirror, mirrorUpdateStyle: .atomic, captureTarget: .allContent)
+        let mirror = try XCTUnwrap(NSApp.windows.compactMap { $0 as? TranslationMirrorWindow }
+            .first { live.isTranslationSessionKeyWindow($0) })
+        let translator = TestTranslationProvider(translations: ["日本語": "클립보드"])
+        let options = ClipboardTranslationOptions(direction: .japaneseToKorean, includesEnglish: false,
+                                                   protectsNonSourceText: false)
+        let clipboard = ClipboardTranslationCoordinator(screen: screen, options: options, makeTranslator: { _ in translator })
+        defer { clipboard.close() }
+        clipboard.present(.text("日本語"))
+        try await waitFor { clipboard.state == .completed }
+        XCTAssertTrue(mirror.isVisible)
+        XCTAssertTrue(clipboard.window.isVisible)
+        XCTAssertFalse(live.isTranslationSessionKeyWindow(clipboard.window))
+        XCTAssertFalse(clipboard.window.owns(mirror))
+        XCTAssertTrue(clipboard.window.performShortcut(.translationDirection))
+        try await waitFor { clipboard.state == .noTarget }
+        XCTAssertEqual(live.currentTranslationDirection, .japaneseToKorean)
+        XCTAssertEqual(clipboard.options.direction, .koreanToJapanese)
+        clipboard.close()
+        XCTAssertTrue(mirror.isVisible)
+        XCTAssertTrue(live.isSessionActive)
+        XCTAssertEqual(capture.stopCount, 0)
+        let reopened = ClipboardTranslationCoordinator(screen: screen, options: options, makeTranslator: { _ in translator })
+        defer { reopened.close() }
+        reopened.present(.text("日本語"))
+        try await waitFor { reopened.state == .completed }
+        capture.emit(makeImage(width: 320, height: 200, gray: 190), frameID: 1)
+        try await waitFor { !liveTranslator.calls.isEmpty }
+        XCTAssertEqual(liveTranslator.calls.first, "日本語")
+        await live.stop()
+        XCTAssertFalse(live.isSessionActive)
+        XCTAssertFalse(mirror.isVisible)
+        XCTAssertTrue(reopened.window.isVisible)
+        XCTAssertEqual(reopened.window.mirrorView.clipboardText(), "클립보드")
+    }
+
     func testSelectionDragFreezesBothPresentationsUntilFinalCaptureForEveryEngine() async throws {
         let defaults = UserDefaults.standard
         let keys = [OCRProvider.defaultsKey, RefreshMode.defaultsKey]

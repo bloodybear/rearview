@@ -302,6 +302,15 @@ enum OverlayControlBarCatalog {
         .init(id: .refreshTrace, group: .trailing, width: OverlayControlBarMetrics.iconControlWidth, overflowPresentation: .refreshTraceAction, requiresDebugFeatures: true)
     ]
 
+    static let clipboardItems: [OverlayControlBarItemDefinition] = {
+        let allowed: Set<OverlayControlBarItemID> = [
+            .translationDirection, .translateEnglish, .protectNonSourceText, .originalView,
+            .copyAll, .copyImage, .saveImage, .search, .selection,
+            .zoomOut, .zoomActual, .zoomIn, .fitWindowToContent, .opacity
+        ]
+        return items.filter { allowed.contains($0.id) }
+    }()
+
     static func availableItems(
         displayMode: TranslationDisplayMode = .overlay,
         debugFeaturesEnabled: Bool
@@ -837,6 +846,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     enum Hosting {
         case overlayPanel
         case mirrorToolbar
+        case clipboardToolbar
     }
 
     private let hosting: Hosting
@@ -1570,6 +1580,11 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    private var hintLevel: NSWindow.Level {
+        if hosting == .clipboardToolbar { return RegionWindowLevel.settings }
+        return panel?.level ?? RegionWindowLevel.controlBar
+    }
+
     private func scheduleHoverToolTip(for view: NSView) {
         dismissHoverToolTip()
         guard let text = tooltipText(for: view), !text.isEmpty else { return }
@@ -1584,7 +1599,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                   view.window?.isVisible == true,
                   let text = self.tooltipText(for: view), !text.isEmpty else { return }
             let panel = OverlayControlBarHintPanel(text: text, alignment: .left)
-            panel.level = self.panel?.level ?? RegionWindowLevel.controlBar
+            panel.level = self.hintLevel
             self.hoverToolTipPanel = panel
             self.visibleHoverToolTipView = view
             self.positionShortcutHint(panel, relativeTo: view)
@@ -1638,7 +1653,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                   let title = shortcutTitle(for: source),
                   let host = controlHosts[definition.id], !host.isHidden else { continue }
             let hint = OverlayControlBarHintPanel(text: title)
-            hint.level = panel?.level ?? RegionWindowLevel.controlBar
+            hint.level = hintLevel
             shortcutHintPanels.append(hint)
             positionShortcutHint(hint, relativeTo: host)
             hint.orderFrontRegardless()
@@ -1647,7 +1662,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
            let title = shortcutTitle(for: .toolbar(.stopTranslation)) {
             let hint = OverlayControlBarHintPanel(text: title)
             shortcutHintPanels.append(hint)
-            hint.level = panel?.level ?? RegionWindowLevel.controlBar
+            hint.level = hintLevel
             positionShortcutHint(hint, relativeTo: closeControlHost)
             hint.orderFrontRegardless()
         }
@@ -1754,7 +1769,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     func takeContentViewForMirrorToolbar(width: CGFloat) -> NSView {
-        precondition(hosting == .mirrorToolbar)
+        precondition(hosting != .overlayPanel)
         embeddedInMirrorToolbar = true
         updateFlexibleSpacerMinimumWidth()
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -1778,7 +1793,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     func releaseContentViewFromMirrorToolbar() {
-        precondition(hosting == .mirrorToolbar)
+        precondition(hosting != .overlayPanel)
         embeddedInMirrorToolbar = false
         updateFlexibleSpacerMinimumWidth()
         container.removeFromSuperview()
@@ -2222,11 +2237,15 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         refreshShortcutToolTips()
     }
 
+#if DEBUG
+    var visibleItemsForTesting: [OverlayControlBarItemID] { responsiveLayout.visibleItemIDs }
+    var overflowItemsForTesting: [OverlayControlBarItemID] { responsiveLayout.overflowItemIDs }
+#endif
+
     private func updateResponsivePresentation(for width: CGFloat) {
-        let availableItems = OverlayControlBarCatalog.availableItems(
-            displayMode: displayMode,
-            debugFeaturesEnabled: debugFeaturesEnabled
-        )
+        let availableItems = hosting == .clipboardToolbar
+            ? OverlayControlBarCatalog.clipboardItems
+            : OverlayControlBarCatalog.availableItems(displayMode: displayMode, debugFeaturesEnabled: debugFeaturesEnabled)
         let presentation = overlayControlBarResponsivePresentation(
             width: width,
             items: availableItems,
@@ -2479,12 +2498,14 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     private var originalViewLabel: String {
-        originalView ? L10n.text("오버레이 재개") : L10n.text("원본 보기")
+        guard originalView else { return L10n.text("원본 보기") }
+        return hosting == .clipboardToolbar ? L10n.text("번역문 보기") : L10n.text("오버레이 재개")
     }
 
     func setOriginalView(_ enabled: Bool) {
         originalView = enabled
         updateOriginalViewPresentation()
+        guard hosting != .clipboardToolbar else { return }
         updateRefreshPresentation()
         for button in [translateButton, searchButton, selectionButton, debugButton] {
             button.isEnabled = !enabled
@@ -2561,7 +2582,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 $0.id == id
             }) else { continue }
             let item = overflowMenuItem(for: definition)
-            if originalView, [.pause, .translate, .copyAll, .copyImage, .saveImage, .search, .selection, .debug].contains(id) {
+            if hosting != .clipboardToolbar, originalView, [.pause, .translate, .copyAll, .copyImage, .saveImage, .search, .selection, .debug].contains(id) {
                 item.isEnabled = false
             }
             item.representedObject = id.rawValue
@@ -2853,17 +2874,20 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             )
             translationBackgroundOpacitySlider = backgroundRow.slider
             translationBackgroundOpacityLabel = backgroundRow.valueLabel
-            let borderRow = makeOpacityRow(
-                title: L10n.text("활성 테두리"), value: regionBorderOpacity,
-                minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
-            )
-            regionBorderOpacitySlider = borderRow.slider
-            regionBorderOpacityLabel = borderRow.valueLabel
-            let inactiveBorderRow = makeOpacityRow(title: L10n.text("비활성 테두리"), value: inactiveRegionBorderOpacity,
-                minimum: 0, action: #selector(inactiveRegionBorderOpacityChanged(_:)))
-            inactiveRegionBorderOpacitySlider = inactiveBorderRow.slider
-            inactiveRegionBorderOpacityLabel = inactiveBorderRow.valueLabel
-            rows.append(contentsOf: [backgroundRow.view, borderRow.view, inactiveBorderRow.view])
+            rows.append(backgroundRow.view)
+            if hosting != .clipboardToolbar {
+                let borderRow = makeOpacityRow(
+                    title: L10n.text("활성 테두리"), value: regionBorderOpacity,
+                    minimum: 0, action: #selector(regionBorderOpacityChanged(_:))
+                )
+                regionBorderOpacitySlider = borderRow.slider
+                regionBorderOpacityLabel = borderRow.valueLabel
+                let inactiveBorderRow = makeOpacityRow(title: L10n.text("비활성 테두리"), value: inactiveRegionBorderOpacity,
+                    minimum: 0, action: #selector(inactiveRegionBorderOpacityChanged(_:)))
+                inactiveRegionBorderOpacitySlider = inactiveBorderRow.slider
+                inactiveRegionBorderOpacityLabel = inactiveBorderRow.valueLabel
+                rows.append(contentsOf: [borderRow.view, inactiveBorderRow.view])
+            }
         } else {
             let overlayRow = makeOpacityRow(
                 title: L10n.text("번역 표시 영역"), value: overlayOpacity,

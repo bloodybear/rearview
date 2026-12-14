@@ -7,6 +7,7 @@ See the [user guide](user-guide/README.md) for detailed instructions in Korean, 
 ## Features
 
 - Japanese and Korean screen text, with optional English sentence translation (off by default)
+- One-time translation of clipboard images or text in a separate window (`⇧⌘2`)
 - Mirror and overlay display modes
 - Automatic or manual refresh
 - Optional protection for non-source text (off by default)
@@ -27,7 +28,7 @@ and remain in the text submitted for translation.
 
 - macOS 15 or later
 - Apple Silicon Mac
-- Screen Recording and Accessibility permissions
+- Screen Recording and Accessibility permissions for live screen translation. Clipboard translation works without these permissions.
 - Japanese and Korean translation language packs; English translation also requires the English pack
 
 ## Download and launch
