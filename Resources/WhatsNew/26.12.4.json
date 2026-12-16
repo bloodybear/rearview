@@ -1,0 +1,206 @@
+{
+  "ko": [
+    {
+      "title": "Notion에서 AX 모드로 번역",
+      "body": "번역 대상 앱으로 Notion을 선택하면 문서에서 직접 원문 텍스트를 읽어 번역할 수 있습니다.",
+      "symbol": "text.bubble",
+      "mediaAsset": "ax-mode.mp4"
+    },
+    {
+      "title": "OCR 엔진 선택",
+      "body": "설정 → 번역 및 인식에서 Vision OCR, 경량 OCR인 Yomi, 하이브리드 OCR을 선택할 수 있습니다. 하이브리드는 Yomi로 빠르게 읽고 Vision OCR로 인식 결과를 확인합니다.",
+      "symbol": "text.viewfinder",
+      "mediaAsset": "ocr-engine.mp4"
+    },
+    {
+      "title": "화면 변화에 더 빠르게 반응",
+      "body": "부분 갱신은 화면에서 바뀐 부분을 중심으로 처리합니다. 점진 표시는 바뀌지 않은 부분의 번역을 유지하면서 새 번역을 준비되는 대로 보여 줍니다.",
+      "symbol": "arrow.clockwise",
+      "mediaAsset": "sensitive.mp4"
+    },
+    {
+      "title": "복사한 이미지나 텍스트 바로 번역",
+      "body": "이미지나 텍스트를 복사하고 ⇧⌘2를 누르면 별도 창에서 번역을 볼 수 있습니다.",
+      "symbol": "clipboard",
+      "mediaAsset": "clipboard-trans.mp4"
+    },
+    {
+      "title": "영어 문장도 번역",
+      "body": "설정이나 툴바의 EN 버튼으로 켜면, 영어가 중심인 문장도 현재 번역 방향의 목표 언어로 번역합니다.",
+      "symbol": "character.textbox",
+      "mediaAsset": "english-trans.mp4"
+    },
+    {
+      "title": "창 선택으로 번역 영역 지정",
+      "body": "영역 선택 화면에서 드래그 대신 창을 클릭해 번역 영역을 지정할 수 있습니다. 단축키로 드래그 선택과 창 선택을 전환할 수 있습니다.",
+      "symbol": "macwindow.on.rectangle",
+      "mediaAsset": "window-select-mode.mp4"
+    },
+    {
+      "title": "오버레이에서 원본 보기",
+      "body": "도구 막대의 눈 아이콘을 누르면 번역 세션을 끝내지 않고 원본 화면을 볼 수 있습니다. 한 번 더 누르면 번역 오버레이로 돌아갑니다.",
+      "symbol": "eye",
+      "mediaAsset": "overlay-original.mp4"
+    },
+    {
+      "title": "창 크기에 맞춰 번역 영역 조절",
+      "body": "‘타겟 앱 창 추적’을 켜면 대상 창의 크기를 바꿀 때도 번역 영역이 창의 각 가장자리에서 처음 설정한 간격을 유지하도록 자동으로 조절됩니다.",
+      "symbol": "macwindow",
+      "mediaAsset": "size-tracing.mp4"
+    },
+    {
+      "title": "영역 조작 기능키",
+      "body": "설정 → 영역 및 조작에서 지정한 기능키를 누를 때 테두리와 이동 탭을 조작하도록 설정할 수 있습니다. 같은 키로 아래 앱에 전달되는 마우스 입력을 일시적으로 오버레이에 돌려 번역문을 선택할 수 있습니다.",
+      "symbol": "command",
+      "mediaAsset": "function-key.mp4"
+    },
+    {
+      "title": "번역 영역을 더 쉽게 조절",
+      "body": "선택 영역의 모서리를 더 쉽게 잡고 드래그해 번역 영역의 크기를 조절할 수 있습니다.",
+      "symbol": "viewfinder",
+      "mediaAsset": "corner-dragging.png"
+    },
+    {
+      "title": "진단 자료 내보내기",
+      "body": "메뉴바에서 현재 화면만, 또는 최근 로그와 보관된 프레임을 포함한 진단 자료를 내보낼 수 있습니다. 문제 분석과 지원 요청에 활용하세요.",
+      "symbol": "doc.zipper",
+      "mediaAsset": "diagnostics.png"
+    }
+  ],
+  "en": [
+    {
+      "title": "Translate Notion with AX mode",
+      "body": "Select Notion as the app to translate. Rearview reads the original text directly from the document and translates it.",
+      "symbol": "text.bubble",
+      "mediaAsset": "ax-mode.mp4"
+    },
+    {
+      "title": "Choose an OCR engine",
+      "body": "In Settings → Translation & Recognition, choose Vision OCR, the lightweight Yomi OCR engine, or Hybrid OCR. Hybrid reads text quickly with Yomi and confirms the results with Vision OCR.",
+      "symbol": "text.viewfinder",
+      "mediaAsset": "ocr-engine.mp4"
+    },
+    {
+      "title": "Faster response to screen changes",
+      "body": "Partial updates focus on the parts of the screen that changed. With Progressive updates, existing translations stay visible where the screen is unchanged, and new translations appear as they become ready.",
+      "symbol": "arrow.clockwise",
+      "mediaAsset": "sensitive.mp4"
+    },
+    {
+      "title": "Quickly translate copied images or text",
+      "body": "Copy an image or text and press ⇧⌘2 to see the translation in a separate window.",
+      "symbol": "clipboard",
+      "mediaAsset": "clipboard-trans.mp4"
+    },
+    {
+      "title": "Translate English sentences too",
+      "body": "Enable this in Settings or with the EN toolbar button to translate predominantly English sentences into the current target language.",
+      "symbol": "character.textbox",
+      "mediaAsset": "english-trans.mp4"
+    },
+    {
+      "title": "Select a window for the translation area",
+      "body": "On the area selection screen, click a window instead of dragging to set the translation area. Switch between drag selection and window selection with a shortcut.",
+      "symbol": "macwindow.on.rectangle",
+      "mediaAsset": "window-select-mode.mp4"
+    },
+    {
+      "title": "See the original screen in Overlay",
+      "body": "Click the eye button in the toolbar to see the original screen without ending the translation session. Click it again to return to the translated overlay.",
+      "symbol": "eye",
+      "mediaAsset": "overlay-original.mp4"
+    },
+    {
+      "title": "Keep the translation area aligned as the window resizes",
+      "body": "With Track Target App Window enabled, the translation area adjusts automatically when you resize the target window, keeping its original distance from each edge.",
+      "symbol": "macwindow",
+      "mediaAsset": "size-tracing.mp4"
+    },
+    {
+      "title": "Modifier keys for area interaction",
+      "body": "In Settings → Region & Input, you can require modifier keys to drag the border or move tab. Hold the same keys to temporarily direct mouse input to the overlay and select translated text.",
+      "symbol": "command",
+      "mediaAsset": "function-key.mp4"
+    },
+    {
+      "title": "Resize the translation area more easily",
+      "body": "The selection corners are easier to grab and drag when resizing the translation area.",
+      "symbol": "viewfinder",
+      "mediaAsset": "corner-dragging.png"
+    },
+    {
+      "title": "Export diagnostics",
+      "body": "From the menu bar, export diagnostics for the current screen only, or include recent logs and retained frames. Use them when investigating issues or requesting support.",
+      "symbol": "doc.zipper",
+      "mediaAsset": "diagnostics.png"
+    }
+  ],
+  "ja": [
+    {
+      "title": "NotionをAXモードで翻訳",
+      "body": "翻訳対象のアプリにNotionを選ぶと、文書から原文を直接読み取って翻訳できます。",
+      "symbol": "text.bubble",
+      "mediaAsset": "ax-mode.mp4"
+    },
+    {
+      "title": "OCRエンジンを選択",
+      "body": "設定 → 翻訳と認識で、Vision OCR、軽量OCRエンジンのYomi、ハイブリッドOCRを選べます。ハイブリッドではYomiですばやく読み取り、Vision OCRで認識結果を確認します。",
+      "symbol": "text.viewfinder",
+      "mediaAsset": "ocr-engine.mp4"
+    },
+    {
+      "title": "画面の変化によりすばやく反応",
+      "body": "部分更新では、画面の変化した部分を中心に処理します。順次表示では、変化していない部分の訳文を残しながら、新しい訳文を準備できたものから表示します。",
+      "symbol": "arrow.clockwise",
+      "mediaAsset": "sensitive.mp4"
+    },
+    {
+      "title": "コピーした画像やテキストをすぐに翻訳",
+      "body": "画像やテキストをコピーして ⇧⌘2 を押すと、別のウインドウに翻訳が表示されます。",
+      "symbol": "clipboard",
+      "mediaAsset": "clipboard-trans.mp4"
+    },
+    {
+      "title": "英語の文も翻訳",
+      "body": "設定またはツールバーのENボタンで有効にすると、英語が中心の文も現在の翻訳先言語に翻訳できます。",
+      "symbol": "character.textbox",
+      "mediaAsset": "english-trans.mp4"
+    },
+    {
+      "title": "ウインドウ選択で翻訳範囲を指定",
+      "body": "範囲選択画面でドラッグの代わりにウインドウをクリックして翻訳範囲を指定できます。ショートカットでドラッグ選択とウインドウ選択を切り替えられます。",
+      "symbol": "macwindow.on.rectangle",
+      "mediaAsset": "window-select-mode.mp4"
+    },
+    {
+      "title": "オーバーレイで元の画面を表示",
+      "body": "ツールバーの目のボタンを押すと、翻訳セッションを終了せずに元の画面を確認できます。もう一度押すと翻訳オーバーレイに戻ります。",
+      "symbol": "eye",
+      "mediaAsset": "overlay-original.mp4"
+    },
+    {
+      "title": "ウィンドウのサイズに合わせて翻訳範囲を調整",
+      "body": "「対象アプリのウィンドウを追跡」を有効にすると、対象ウィンドウのサイズを変えたときに、各辺からの間隔を保つよう翻訳範囲が自動で調整されます。",
+      "symbol": "macwindow",
+      "mediaAsset": "size-tracing.mp4"
+    },
+    {
+      "title": "範囲操作の修飾キー",
+      "body": "設定 → 範囲と操作で、指定した修飾キーを押している間に枠や移動タブを操作するよう設定できます。同じキーを押すと、マウス入力を一時的にオーバーレイに切り替え、訳文を選択できます。",
+      "symbol": "command",
+      "mediaAsset": "function-key.mp4"
+    },
+    {
+      "title": "翻訳範囲のサイズ調整が簡単に",
+      "body": "選択範囲の四隅をつかんでドラッグしやすくなり、翻訳範囲のサイズを調整しやすくなりました。",
+      "symbol": "viewfinder",
+      "mediaAsset": "corner-dragging.png"
+    },
+    {
+      "title": "診断データの書き出し",
+      "body": "メニューバーから、現在の画面のみ、または最近のログと保持フレームを含む診断データを書き出せます。問題の調査やサポート依頼に利用できます。",
+      "symbol": "doc.zipper",
+      "mediaAsset": "diagnostics.png"
+    }
+  ]
+}

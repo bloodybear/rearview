@@ -3,6 +3,16 @@
     <channel>
         <title>Rearview</title>
         <item>
+            <title>26.12.4</title>
+            <pubDate>Wed, 16 Dec 2026 19:03:27 +0900</pubDate>
+            <link>https://github.com/bloodybear/rearview</link>
+            <sparkle:version>261216.51</sparkle:version>
+            <sparkle:shortVersionString>26.12.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/bloodybear/rearview/releases/download/v26.12.4/Rearview-26.12.4.zip" length="10806956" type="application/octet-stream" sparkle:edSignature="nZmriRWMNAmBs0MVw6qC2IJjj0DssYOSwVEj78Qouh6qGlLLPCdI0Qo7ZtiiVG6qSZgV9pCm8qjh8lqquDwSCA=="/>
+        </item>
+        <item>
             <title>26.10.3</title>
             <pubDate>Sat, 24 Oct 2026 01:55:24 +0900</pubDate>
             <link>https://github.com/bloodybear/rearview</link>
@@ -21,16 +31,6 @@
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/bloodybear/rearview/releases/download/v26.9.2/Rearview-26.9.2.zip" length="3829017" type="application/octet-stream" sparkle:edSignature="YOtRGuG4rNSGe++RqAgB/PhFt9SLWBQtvk1WJZrw9ZJkK5zVX6Yui7BcOEIOqINiM3+TIS70SwtMSuXwVYGuDw=="/>
-        </item>
-        <item>
-            <title>26.9.1</title>
-            <pubDate>Fri, 04 Sep 2026 02:12:37 +0900</pubDate>
-            <link>https://github.com/bloodybear/rearview</link>
-            <sparkle:version>260904.20</sparkle:version>
-            <sparkle:shortVersionString>26.9.1</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/bloodybear/rearview/releases/download/v26.9.1/Rearview-26.9.1.zip" length="3811919" type="application/octet-stream" sparkle:edSignature="bD6T22d/+9JvbFmCTUMG/3NHDY7MkwKgTVzJ4PvUJwVzS8uDWFpAIZJlwYytkP71mRQ868i37C74xOszCm4WDw=="/>
         </item>
     </channel>
 </rss>
