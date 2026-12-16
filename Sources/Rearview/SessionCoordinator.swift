@@ -2126,7 +2126,7 @@ final class SessionCoordinator {
     func setMirrorAlwaysOnTop(_ enabled: Bool) { mirror?.setAlwaysOnTop(enabled) }
     func setDebugFeaturesEnabled(_ enabled: Bool) {
         if !enabled { RefreshTrace.shared.stop(reason: "debug_disabled") }
-        mirror?.setDebugFeaturesEnabled(enabled)
+        reusableMirror?.setDebugFeaturesEnabled(enabled)
     }
     func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool, warning: Bool = false) {
         mirror?.setRefreshTracePresentation(title: title, url: url, recording: recording, finishing: finishing, warning: warning)
