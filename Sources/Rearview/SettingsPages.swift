@@ -146,7 +146,7 @@ extension SettingsWindowController {
         ]
         if ToolbarShortcutAction.configurableActions.contains(.debugOverlay) {
             shortcutSections.append(makeSection(title: L10n.text("개발자 도구"), rows:
-                makeToolbarShortcutRows(for: [.debugOverlay])
+                makeToolbarShortcutRows(for: [.debugOverlay, .refreshTrace])
             ))
         }
         return shortcutSections

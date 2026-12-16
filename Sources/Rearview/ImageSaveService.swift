@@ -57,8 +57,12 @@ struct ImageSaveService {
     }
 
     private static func renderedFilename(template: String, date: Date, counter: Int) -> String {
+        let name = template.replacingOccurrences(of: ".png", with: "", options: .caseInsensitive)
+        return renderedBasename(template: name, date: date, counter: counter)
+    }
+
+    static func renderedBasename(template: String, date: Date, counter: Int) -> String {
         let raw = template.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ".png", with: "", options: .caseInsensitive)
         let calendar = Calendar(identifier: .gregorian)
         let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let dateStamp = String(format: "%04d-%02d-%02d_%02d-%02d-%02d",

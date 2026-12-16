@@ -24,6 +24,12 @@ characters take priority; AX code block protection stays unchanged. URLs, emails
 mentions, numbers, and punctuation are ignored only for eligibility calculations
 and remain in the text submitted for translation.
 
+In **Settings → Developer → Diagnostics**, turn on **Debug Features** to show
+the OCR Debug Overlay and Refresh Trace buttons in the toolbar. A trace saves
+to its own folder in `~/Documents/Rearview` by default. Choose a different
+folder or name format in the same settings section. Stopping the trace from
+the toolbar opens the saved report.
+
 ## Requirements
 
 - macOS 15 or later

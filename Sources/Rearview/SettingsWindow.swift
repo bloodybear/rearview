@@ -208,6 +208,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let imageSaveDirectoryField = NSTextField(labelWithString: "")
     private let imageSaveDirectoryButton = NSButton()
     let imageSaveFilenameField = NSTextField()
+    private let traceDirectoryField = NSTextField(labelWithString: "")
+    private let traceDirectoryButton = NSButton()
+    private let traceFilenameField = NSTextField()
     var visionOnlyRows: [NSView] = []
     var strategyRows: [NSView] = []
     var engineInfo: NSTextField?
@@ -369,6 +372,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         imageSaveDirectoryField.stringValue = ImageSaveSettings.directoryURL().path
         imageSaveFilenameField.stringValue = ImageSaveSettings.filenameTemplate()
+        traceDirectoryField.stringValue = RefreshTraceSettings.directoryURL().path
+        traceFilenameField.stringValue = RefreshTraceSettings.filenameTemplate()
         performance.refresh()
         clipboardSettings.refresh()
         ocrFilterConfidenceField.stringValue = String(format: "%.2f", OCRProfile.active().confidence())
@@ -419,18 +424,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             ("performance", L10n.text("갱신 및 성능"), "speedometer", performance.sections(in: self)),
             ("shortcuts", L10n.text("단축키"), "keyboard", shortcutSections()),
         ]
-#if !LST_EXCLUDE_DEBUG_FEATURES
         definitions.append((
             "developer", L10n.text("개발자"), "hammer",
             [makeSection(title: L10n.text("진단 기능"), rows: [
                 makePreferenceRow(
                     title: L10n.text("디버그 기능"),
-                    description: L10n.text("프로파일링·벤치마크 메뉴와 OCR Debug Overlay 버튼을 표시합니다."),
+                    description: L10n.text("툴바에 OCR 디버그 오버레이와 갱신 추적 버튼을 표시합니다."),
                     control: debugFeatures
+                ),
+                makePreferenceRow(
+                    title: L10n.text("갱신 추적 저장 폴더"),
+                    description: L10n.text("갱신 추적을 저장할 폴더를 선택합니다."),
+                    control: makeSaveDirectoryControl(field: traceDirectoryField, button: traceDirectoryButton)
+                ),
+                makePreferenceRow(
+                    title: L10n.text("추적 폴더명 규칙"),
+                    description: L10n.text("{yyyy}, {MM}, {dd}, {HH}, {mm}, {ss}, {counter} 토큰을 사용할 수 있습니다."),
+                    control: traceFilenameField
                 ),
             ])]
         ))
-#endif
         settingsPages = definitions.map { definition in
             makeSettingsPage(
                 identifier: definition.0, title: definition.1,
@@ -595,23 +608,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         automaticDownloads.action = #selector(automaticDownloadsChanged)
 #endif
 
-        imageSaveDirectoryField.font = .systemFont(ofSize: 12)
-        imageSaveDirectoryField.lineBreakMode = .byTruncatingMiddle
-        imageSaveDirectoryField.isEditable = false
-        imageSaveDirectoryField.isSelectable = true
-        imageSaveDirectoryButton.title = L10n.text("선택…")
-        imageSaveDirectoryButton.bezelStyle = .rounded
-        imageSaveDirectoryButton.target = self
-        imageSaveDirectoryButton.action = #selector(selectImageSaveDirectory)
-        imageSaveFilenameField.delegate = self
-        imageSaveFilenameField.placeholderString = AppDefaults.imageSaveFilenameTemplate
-        imageSaveFilenameField.cell?.usesSingleLineMode = true
-        imageSaveFilenameField.cell?.wraps = false
-        imageSaveFilenameField.cell?.isScrollable = true
-        imageSaveFilenameField.translatesAutoresizingMaskIntoConstraints = false
-        imageSaveFilenameField.widthAnchor.constraint(
-            equalToConstant: SettingsLayoutMetrics.trailingControlColumnWidth
-        ).isActive = true
+        configureSaveControls(
+            directory: imageSaveDirectoryField, button: imageSaveDirectoryButton,
+            action: #selector(selectImageSaveDirectory), filename: imageSaveFilenameField
+        )
+        configureSaveControls(
+            directory: traceDirectoryField, button: traceDirectoryButton,
+            action: #selector(selectTraceDirectory), filename: traceFilenameField
+        )
 
         displayModeControl.segmentCount = 2
         displayModeControl.setLabel(L10n.text("미러"), forSegment: 0)
@@ -714,14 +718,38 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         recognitionLanguagesPopup.action = #selector(recognitionLanguagesChanged)
     }
 
+    private func configureSaveControls(
+        directory: NSTextField, button: NSButton, action: Selector, filename: NSTextField
+    ) {
+        directory.font = .systemFont(ofSize: 12)
+        directory.lineBreakMode = .byTruncatingMiddle
+        directory.isEditable = false
+        directory.isSelectable = true
+        button.title = L10n.text("선택…")
+        button.bezelStyle = .rounded
+        button.target = self
+        button.action = action
+        filename.delegate = self
+        filename.placeholderString = AppDefaults.imageSaveFilenameTemplate
+        filename.cell?.usesSingleLineMode = true
+        filename.cell?.wraps = false
+        filename.cell?.isScrollable = true
+        filename.translatesAutoresizingMaskIntoConstraints = false
+        filename.widthAnchor.constraint(equalToConstant: SettingsLayoutMetrics.trailingControlColumnWidth).isActive = true
+    }
+
     func makeImageSaveDirectoryControl() -> NSView {
-        let stack = NSStackView(views: [imageSaveDirectoryField, imageSaveDirectoryButton])
+        makeSaveDirectoryControl(field: imageSaveDirectoryField, button: imageSaveDirectoryButton)
+    }
+
+    private func makeSaveDirectoryControl(field: NSTextField, button: NSButton) -> NSView {
+        let stack = NSStackView(views: [field, button])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
-        imageSaveDirectoryField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        imageSaveDirectoryField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        imageSaveDirectoryButton.setContentHuggingPriority(.required, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .horizontal)
         return stack
     }
 
@@ -1068,6 +1096,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 ImageSaveSettings.save(filenameTemplate: value)
             }
         }
+        if field === traceFilenameField {
+            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.isEmpty {
+                field.stringValue = RefreshTraceSettings.filenameTemplate()
+            } else {
+                RefreshTraceSettings.save(filenameTemplate: value)
+            }
+        }
         if ocrHeightFields.values.contains(where: { $0 === field }) || ocrScaleFields.values.contains(where: { $0 === field }) {
             ocrDebugSettingChanged(field)
         }
@@ -1116,15 +1152,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func mirrorAlwaysOnTopChanged() { let enabled = mirrorAlwaysOnTop.state == .on; MirrorAlwaysOnTop.save(enabled); onMirrorAlwaysOnTopChange?(enabled) }
     @objc private func selectImageSaveDirectory() {
+        guard let url = selectSaveDirectory(startingAt: ImageSaveSettings.directoryURL()) else { return }
+        ImageSaveSettings.save(directoryURL: url)
+        imageSaveDirectoryField.stringValue = url.path
+    }
+
+    @objc private func selectTraceDirectory() {
+        guard let url = selectSaveDirectory(startingAt: RefreshTraceSettings.directoryURL()) else { return }
+        RefreshTraceSettings.save(directoryURL: url)
+        traceDirectoryField.stringValue = url.path
+    }
+
+    private func selectSaveDirectory(startingAt directory: URL) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = ImageSaveSettings.directoryURL()
+        panel.directoryURL = directory
         panel.prompt = L10n.text("선택")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        ImageSaveSettings.save(directoryURL: url)
-        imageSaveDirectoryField.stringValue = url.standardizedFileURL.path
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url?.standardizedFileURL
     }
 
     @objc private func mirrorBackgroundOpacityChanged(_ sender: Any?) {

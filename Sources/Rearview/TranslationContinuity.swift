@@ -319,7 +319,6 @@ import NotionAXCore
     }
 
     private func record(_ event: String, id: UInt64, candidates: [Candidate], reason: String) {
-#if !LST_EXCLUDE_DEBUG_FEATURES
         guard RefreshTrace.shared.isRecording else { return }
         let candidates = candidates.filter { $0.patch != nil }
         guard !candidates.isEmpty else { return }
@@ -337,6 +336,5 @@ import NotionAXCore
             "changed": String(candidates.filter { $0.patch?.changed == true }.count),
             "oldestMs": String((now - min(now, candidates.map(\.started).min() ?? now)) / 1_000_000)
         ], boxes: boxes)
-#endif
     }
 }

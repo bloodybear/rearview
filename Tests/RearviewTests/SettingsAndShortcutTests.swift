@@ -127,7 +127,9 @@ struct SettingsAndShortcutTests {
 
     @Test func toolbarShortcutDefaultsAndPresentation() {
         withTestDefaults { defaults in
-            #expect(ToolbarShortcutAction.allCases.count == 30)
+            #expect(ToolbarShortcutAction.configurableActions.contains(.debugOverlay))
+            #expect(ToolbarShortcutAction.configurableActions.contains(.refreshTrace))
+            #expect(!ToolbarHotKey.load(action: .refreshTrace, from: defaults).isEnabled)
             #expect(ToolbarHotKey.defaultValue(for: .translateEnglish).keyCode == UInt32(kVK_ANSI_4))
             #expect(ToolbarHotKey.defaultValue(for: .protectNonSourceText).keyCode == UInt32(kVK_ANSI_5))
             #expect(ToolbarHotKey.defaultValue(for: .refreshMode).keyCode == UInt32(kVK_ANSI_6))

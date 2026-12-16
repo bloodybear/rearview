@@ -989,9 +989,7 @@ final class SessionCoordinator {
         ocrTask = Task { [weak self] in
             guard let self else { return }
             var yomiPreparation: Task<AXYomiAlignment.Prepared,Never>?
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.taskStarted(diagnosticID)
-#endif
             // Initial and settled frames use native AX geometry. With no
             // reference, repeated text can look like a large scroll to Yomi.
             let correction = hasReference && !settled && AXCoordinateCorrection.load()
@@ -999,11 +997,9 @@ final class SessionCoordinator {
             defer {
                 yomiPreparation?.cancel()
                 presenter?.finish(task: sequence)
-#if !LST_EXCLUDE_DEBUG_FEATURES
                 RefreshTrace.shared.taskEnded(diagnosticID, cancelled:Task.isCancelled,
                     superseded:self.generation != activeGeneration || self.contentRevision != activeRevision || self.ocrTaskSequence != sequence)
                 RefreshTrace.shared.event("processing.finished",id:diagnosticID)
-#endif
                 if self.generation == activeGeneration, self.ocrTaskSequence == sequence {
                     self.ocrTask = nil; self.ocrTaskRevision = nil
                     if !self.processPendingAutomaticFrameIfPossible() { self.armAXSettle() }
@@ -1021,10 +1017,8 @@ final class SessionCoordinator {
                     self.axIntervalWaiting = true
                     defer { if self.ocrTaskSequence == sequence { self.axIntervalWaiting = false } }
                     self.storePendingAutomaticFrame(self.admittedFrame ?? frame)
-                    #if !LST_EXCLUDE_DEBUG_FEATURES
                     let traceWait = RefreshTrace.shared.beginWait(frame:frame.id,task:diagnosticID,reason:"refresh_interval")
                     defer { RefreshTrace.shared.endWait(traceWait) }
-                    #endif
                     try await Task.sleep(for: self.axIntervalSleep(wait))
                     return
                 }
@@ -1039,9 +1033,7 @@ final class SessionCoordinator {
                     let eligible = compatible && baseline?.fullEpoch == fullEpoch
                     let difference=await self.comparisonWorker.compare(frame.image,frameID:frame.id,
                         reference:compatible ? baseline?.image : nil)
-#if !LST_EXCLUDE_DEBUG_FEATURES
                     RefreshTrace.shared.comparison(difference,reference:compatible ? baseline?.image : nil,frame:frame.id,id:diagnosticID)
-#endif
                     comparison=difference.current
                     var dirty = eligible ? await self.comparisonWorker.planRegions(
                         difference.regions, capture: frame.image, referenceID: baseline?.image.frameID,
@@ -1086,7 +1078,6 @@ final class SessionCoordinator {
                         "eligible":String(eligible),"regions":String(dirty?.count ?? -1),
                         "renderSeconds":String(difference.renderSeconds),"differenceSeconds":String(difference.differenceSeconds)])
                 }
-#if !LST_EXCLUDE_DEBUG_FEATURES
                 collectionRequest.collectRefreshTrace = RefreshTrace.shared.isRecording
                 if RefreshTrace.shared.isRecording {
                     let region = collectionRequest.selectionRegion
@@ -1096,7 +1087,6 @@ final class SessionCoordinator {
                     if let scroll = collectionRequest.scrollReuse { boxes.append(RefreshTraceBox(pixels(scroll.body),kind:"body",label:"dy=\(scroll.deltaY*sy)px")) }
                     RefreshTrace.shared.detail("ax.plan",id:diagnosticID,fields:["strategy":collectionRequest.partialReference == nil ? "full":"partial", "partialReference":collectionRequest.partialReference?.uuidString ?? "", "referenceFrameID":String(self.axPartialBaseline?.image.frameID ?? 0)],boxes:boxes)
                 }
-#endif
                 collectionRequest.trackGeometryObservations = correction
                 let request = collectionRequest
                 if origin == .automatic && !settled && !bypassInterval {
@@ -1109,10 +1099,8 @@ final class SessionCoordinator {
                         defer { if self.ocrTaskSequence == sequence { self.axIntervalWaiting = false } }
                         self.storePendingAutomaticFrame(self.admittedFrame ?? frame)
                         self.diagnostics.event("ax.interval.wait", ["kind":String(describing:kind),"remaining":String(describing:wait)])
-                        #if !LST_EXCLUDE_DEBUG_FEATURES
                         let traceWait = RefreshTrace.shared.beginWait(frame:frame.id,task:diagnosticID,reason:"refresh_interval")
                         defer { RefreshTrace.shared.endWait(traceWait) }
-                        #endif
                         try await Task.sleep(for:self.axIntervalSleep(wait))
                         return
                     }
@@ -1137,9 +1125,7 @@ final class SessionCoordinator {
                     // its full cooldown now rather than immediately retrying again.
                     self.axRefreshSchedule.started(.full, at: .now)
                 }
-#if !LST_EXCLUDE_DEBUG_FEATURES
                 RefreshTrace.shared.axResult(result,request:request,image:frame.image,id:diagnosticID)
-#endif
                 self.recordAXDiagnostic(result,id:diagnosticID)
                 let access=await self.ax.diagnosticSnapshot(for:request.diagnosticRequestID)
                 self.recordAXAccessDiagnostic(access,requestID:request.diagnosticRequestID,id:diagnosticID)
@@ -1163,9 +1149,7 @@ final class SessionCoordinator {
                             throw error
                         }
                     }
-#if !LST_EXCLUDE_DEBUG_FEATURES
                     if let yomiResult { RefreshTrace.shared.yomi(prepared:prepared,result:yomiResult,snapshot:result,selection:request.selectionRegion,image:frame.image,id:diagnosticID) }
-#endif
                     self.diagnostics.event("ax.yomi_alignment",frame:diagnosticID,yomiResult?.fields ?? [:])
                     guard !Task.isCancelled, self.generation == activeGeneration, self.contentRevision == activeRevision,
                           self.ocrTaskSequence == sequence, self.coordinateCorrectionRevision == correctionRevision else { return }
@@ -1803,9 +1787,7 @@ final class SessionCoordinator {
     }
 
     func stop() async {
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.stop(reason:"session_ended")
-#endif
         selectionSuspension = nil
         lifecycleRequest += 1
         let request = lifecycleRequest
@@ -1823,9 +1805,7 @@ final class SessionCoordinator {
     private func detachSession(preserveDisplay: Bool = false, preservingTranscript: DebugCaptureTextTranscript? = nil) -> RetiredSession {
         sessionState = .stopping
         clearAXSettle()
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.stop(reason:"session_ended")
-#endif
         diagnostics.stop()
         modeTransitionID += 1
         modeTransitionInProgress = false
@@ -2145,14 +2125,11 @@ final class SessionCoordinator {
     }
     func setMirrorAlwaysOnTop(_ enabled: Bool) { mirror?.setAlwaysOnTop(enabled) }
     func setDebugFeaturesEnabled(_ enabled: Bool) {
-#if !LST_EXCLUDE_DEBUG_FEATURES
-        if !enabled, RefreshTrace.shared.isRecording { RefreshTrace.shared.stop(reason:"debug_disabled"); return }
-        if !enabled, RefreshTrace.shared.isFinishing { return }
-#endif
+        if !enabled { RefreshTrace.shared.stop(reason: "debug_disabled") }
         mirror?.setDebugFeaturesEnabled(enabled)
     }
-    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool) {
-        mirror?.setRefreshTracePresentation(title:title, url:url, recording:recording, finishing:finishing)
+    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool, warning: Bool = false) {
+        mirror?.setRefreshTracePresentation(title: title, url: url, recording: recording, finishing: finishing, warning: warning)
     }
 
     func setCapturePolicy(_ policy: CapturePolicy) async {
@@ -2398,7 +2375,6 @@ final class SessionCoordinator {
         }
         return diagnostics.snapshot()
     }
-#if !LST_EXCLUDE_DEBUG_FEATURES
     var hasActiveRefreshTraceSession: Bool { acceptingFrames && !selection.isEmpty }
     func seedRefreshTrace() {
         let snapshot = diagnostics.snapshot()
@@ -2417,7 +2393,6 @@ final class SessionCoordinator {
         fields["axCoordinateCorrection"] = String(AXCoordinateCorrection.load())
         return fields
     }
-#endif
     func exportDiagnostics() {
         DiagnosticExportController.shared.present(diagnosticSnapshot())
     }
@@ -3244,7 +3219,6 @@ final class SessionCoordinator {
     }
 
     private func receive(_ image: CGImage, frameID: UInt64, receivedAt: UInt64, captureScale: Double, stamp: UUID? = nil) {
-#if !LST_EXCLUDE_DEBUG_FEATURES
         if RefreshTrace.shared.isRecording {
             RefreshTrace.shared.update(["mode":usesAXExtraction ? "ax":"ocr","provider":selectedOCRName,
                 "ocrPartial":String(OCRPartialPreference.enabled()),"ocrScroll":String(OCRScrollPreference.enabled()),
@@ -3252,14 +3226,13 @@ final class SessionCoordinator {
                 "coordinateCorrection":String(AXCoordinateCorrection.load()),"axSettleMS":String(capturePolicy.axSettleMilliseconds),
                 "axFullMS":String(capturePolicy.axRefreshIntervalMilliseconds),"axPartialMS":String(capturePolicy.axPartialIntervalMilliseconds),
                 "ocrFullMS":String(capturePolicy.realtimeOCRIntervalMilliseconds),"ocrPartialMS":String(OCRProfile.active().partial())])
+            RefreshTrace.shared.capture(image, id: frameID, session:diagnostics.session, generation:generation,
+                stream:"\(captureEpoch):\(String(describing:stamp))", fields:["scale":String(captureScale),
+                    "mode":usesAXExtraction ? "ax":"ocr", "provider":selectedOCRName, "selection":String(describing:selection),
+                    "style": mirrorUpdateStyle.rawValue, "refreshMode":String(describing:refreshMode),
+                    "partial":String(usesAXExtraction ? axPartialUpdatesEnabled : OCRPartialPreference.enabled()),
+                    "scroll":String(usesAXExtraction ? AXScrollPreference.enabled() : OCRScrollPreference.enabled())])
         }
-        RefreshTrace.shared.capture(image, id: frameID, session:diagnostics.session, generation:generation,
-            stream:"\(captureEpoch):\(String(describing:stamp))", fields:["scale":String(captureScale),
-                "mode":usesAXExtraction ? "ax":"ocr", "provider":selectedOCRName, "selection":String(describing:selection),
-                "style": mirrorUpdateStyle.rawValue, "refreshMode":String(describing:refreshMode),
-                "partial":String(usesAXExtraction ? axPartialUpdatesEnabled : OCRPartialPreference.enabled()),
-                "scroll":String(usesAXExtraction ? AXScrollPreference.enabled() : OCRScrollPreference.enabled())])
-#endif
         let enabled = OCRPartialPreference.enabled()
         if lastPartialPreference != enabled || lastScrollPreference != OCRScrollPreference.enabled() {
             lastScrollPreference = OCRScrollPreference.enabled()
@@ -3271,18 +3244,14 @@ final class SessionCoordinator {
         }
         if lastReceivedCaptureFrameID.map({ frameID <= $0 }) == true ||
             latestCapturedFrame.map({ frameID < $0.id }) == true {
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped", fields:["frameID":String(frameID),"reason":"out_of_order"])
-#endif
             return
         }
         lastReceivedCaptureFrameID = frameID
         comparisonStreamIdentity = stamp
         updateWorkspaceVisibility()
         guard acceptingFrames, !captureSuspended, selectionSuspension == nil, !selectionInteractionActive else {
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped",fields:["frameID":String(frameID),"reason":"capture_or_selection_suspended"])
-#endif
             return
         }
         if startupTiming?.firstFrameAt == nil {
@@ -3294,9 +3263,7 @@ final class SessionCoordinator {
         diagnostics.event("capture.received", ["frameID":String(frameID),"receivedAt":String(receivedAt),"width":String(image.width),"height":String(image.height)])
         if diagnostics.current == nil { _ = diagnostics.startFrame(image:image,frameID:frameID,receivedAt:receivedAt,generation:generation,revision:contentRevision,task:ocrTaskSequence,mode:usesAXExtraction ? "ax":"ocr") }
         guard !modeTransitionInProgress else {
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped",fields:["frameID":String(frameID),"reason":"mode_transition"])
-#endif
             return
         }
         if pendingModeRefresh {
@@ -3305,15 +3272,11 @@ final class SessionCoordinator {
             return
         }
         guard refreshMode == .automatic, !paused else {
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.skipped",fields:["frameID":String(frameID),"reason":paused ? "paused":"manual_refresh"])
-#endif
             return
         }
         if let previous = latestFrame {
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.event("capture.replaced",fields:["frameID":String(previous.id),"replacementFrameID":String(frameID)])
-#endif
             PerformanceProfiler.shared.increment("frame.overwritten")
         }
         latestFrame = received
@@ -3454,15 +3417,11 @@ final class SessionCoordinator {
         detectorScope = scope
         let id = frame.id
         let previousSamples = changes.samples
-#if !LST_EXCLUDE_DEBUG_FEATURES
         let trace = RefreshTrace.shared
         let change = changes.analyze(frame.image, scale: frame.captureScale, sensitivity: capturePolicy.sensitivity, observation: trace.isRecording ? { current, previous in
             trace.detail("grid",frame:id,fields:["threshold":"18","columns":"32","rows":"24"],
                 values:["current":current.map(Double.init),"previous":(previous ?? []).map(Double.init)])
         } : nil)
-#else
-        let change = changes.analyze(frame.image, scale: frame.captureScale, sensitivity: capturePolicy.sensitivity)
-#endif
         updateCaretExpiry()
         frame.samples = usesAXExtraction ? changes.observedSamples : changes.samples
         var fields = ["frameID": String(id), "ratio": String(change.changedRatio),
@@ -3496,13 +3455,11 @@ final class SessionCoordinator {
         fields["shiftY"] = String(change.motion.shift.y)
         fields["residual"] = String(change.motion.residual)
         diagnostics.event("change.analyzed", fields)
-#if !LST_EXCLUDE_DEBUG_FEATURES
         if trace.isRecording, !change.damage.isEmpty || change.heldCaret != nil {
             var boxes = change.damage.map { RefreshTraceBox($0, kind:"detail", label:"원본 픽셀 변화") }
             if let bar = change.heldCaret { boxes.append(RefreshTraceBox(bar, kind:"caret", label:"커서 후보 보류")) }
             trace.detail("change.regions", frame:id, fields:["reason":change.reason], boxes:boxes)
         }
-#endif
         PerformanceProfiler.shared.increment("change.tilesPercent", by: Int(change.changedRatio * 100))
         if change.changedRatio > 0 {
             lastMotion = .now
@@ -3739,11 +3696,9 @@ final class SessionCoordinator {
     }
 
     private func storePendingAutomaticFrame(_ frame: FrameEnvelope) {
-#if !LST_EXCLUDE_DEBUG_FEATURES
         if let old=pendingAutomaticFrame.value, old.id != frame.id {
             RefreshTrace.shared.event("capture.replaced",fields:["frameID":String(old.id),"replacementFrameID":String(frame.id)])
         }
-#endif
         pendingAutomaticFrame.store(frame)
     }
 
@@ -3783,12 +3738,10 @@ final class SessionCoordinator {
             diagnostics.mark("ocr.request", id:diagnosticID, ["provider":context.provider.rawValue,
                 "model":context.provider == .yomi ? YomiOCR.modelVersion : "vision",
                 "scale":String(context.captureScale),"roi":String(describing:roi)])
-#if !LST_EXCLUDE_DEBUG_FEATURES
             if RefreshTrace.shared.isRecording || RefreshTrace.shared.isFinishing {
                 let rect = roi.map { OCRPartialSnapshot.pixels($0,size:CGSize(width:frame.image.width,height:frame.image.height)) } ?? CGRect(x:0,y:0,width:frame.image.width,height:frame.image.height)
                 RefreshTrace.shared.detail("ocr.actual",id:diagnosticID,fields:["strategy":roi == nil ? "full":"partial","purpose":String(describing:purpose),"provider":context.provider.rawValue],boxes:[RefreshTraceBox(rect,kind:"actual")])
             }
-#endif
             let batch = try await DiagnosticTaskScope.$context.withValue(diagnosticID.map { DiagnosticFrameContext(diagnostics,id:$0) }) {
                 try await ocr.recognize(
                     image: frame.image, mode: mode, regionOfInterest: roi,
@@ -3859,13 +3812,9 @@ final class SessionCoordinator {
         ocrWakeKind = kind
         let sequence = ocrWakeSequence, activeGeneration = generation, revision = contentRevision
         diagnostics.event("ocr.interval.wait", ["frameID":String(frame.id),"reason":"refresh_interval","kind":String(describing:kind),"remaining":String(describing:remaining)])
-#if !LST_EXCLUDE_DEBUG_FEATURES
         let traceWait = RefreshTrace.shared.beginWait(frame:frame.id,task:diagnosticID,reason:"refresh_interval")
-#endif
         ocrWakeTask = Task { [weak self] in
-#if !LST_EXCLUDE_DEBUG_FEATURES
             defer { RefreshTrace.shared.endWait(traceWait) }
-#endif
             do { try await Task.sleep(for: remaining) } catch { return }
             guard let self, self.ocrWakeSequence == sequence else { return }
             self.ocrWakeTask = nil; self.ocrWakeKind = nil
@@ -3897,9 +3846,7 @@ final class SessionCoordinator {
         comparisonTask = Task { [weak self] in
             guard let self else { return }
             let result = await self.comparisonWorker.compare(frame.image, frameID: frame.id, reference: reference)
-#if !LST_EXCLUDE_DEBUG_FEATURES
             RefreshTrace.shared.comparison(result,reference:reference,frame:frame.id)
-#endif
             let broadChange = (result.regions ?? []).reduce(CGFloat.zero) { $0 + $1.width * $1.height } > CGFloat(frame.image.width * frame.image.height) * 0.25
             let scroll = OCRScrollPreference.enabled() && (needsScroll || result.regions?.isEmpty != true) ? await self.comparisonWorker.scroll(frame.image,
                 frameID: frame.id, reference: rawReference?.frameID == snapshotFrame ? rawReference : nil,
@@ -3937,12 +3884,10 @@ final class SessionCoordinator {
             candidate.changedRegions = regions?.isEmpty == true ? nil : regions
             candidate.scrollPlan = scroll?.plan; candidate.scrollPixels = scroll?.current
             if candidate.scrollPlan != nil { self.continuity?.clear(frame.id, reason: "scroll") }
-#if !LST_EXCLUDE_DEBUG_FEATURES
-            if let scroll {
+            if RefreshTrace.shared.isRecording, let scroll {
                 RefreshTrace.shared.detail("scroll",frame:frame.id,fields:["accepted":String(scroll.plan != nil),"deltaY":String(scroll.plan?.geometry.deltaY ?? 0),"referenceFrameID":String(rawReference?.frameID ?? 0)],
                     boxes:(scroll.plan.map { [RefreshTraceBox($0.geometry.body,kind:"body")] + $0.dirty.map { RefreshTraceBox($0,kind:"dirty") } } ?? []))
             }
-#endif
             if let scroll {
                 self.diagnostics.event("ocr.scroll.comparison", ["frameID": String(frame.id),
                     "seconds": String(scroll.seconds), "accepted": String(scroll.plan != nil),
@@ -4004,7 +3949,6 @@ final class SessionCoordinator {
         reason = "cost_area_or_planning_budget"
         guard let plan = OCRRegionCost.plan(dirty: dirty, snapshot: snapshot,
             provider: context.provider, settings: settings, scale: frame.captureScale) else { return nil }
-#if !LST_EXCLUDE_DEBUG_FEATURES
         if RefreshTrace.shared.isRecording {
             let removed = Set(plan.replaced)
             let boxes = snapshot.batch.lines.enumerated().map { index,line in
@@ -4012,7 +3956,6 @@ final class SessionCoordinator {
             } + plan.regions.map { RefreshTraceBox($0,kind:"planned") }
             RefreshTrace.shared.detail("ocr.plan",id:diagnosticID,fields:["referenceFrameID":String(snapshot.frameID)],boxes:boxes)
         }
-#endif
         selected = plan; reason = "estimated_saving"
         return (snapshot, plan)
     }
@@ -4021,14 +3964,12 @@ final class SessionCoordinator {
         _ frame: FrameEnvelope, mode: OCRMode, roi: CGRect?, generation activeGeneration: Int,
         revision activeRevision: Int, origin: MirrorStatusOrigin, diagnosticID:UUID?, allowPartial: Bool, bypassInterval: Bool
     ) async {
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.taskStarted(diagnosticID)
         defer {
             RefreshTrace.shared.taskEnded(diagnosticID,cancelled:Task.isCancelled,
                 superseded:generation != activeGeneration || contentRevision != activeRevision)
             RefreshTrace.shared.event("processing.finished",id:diagnosticID)
         }
-#endif
         let key = partialKey(frame, mode: mode)
         let context = OCRRequestContext(captureScale: frame.captureScale)
         let requestSettings = ocrSettings[mode] ?? OCRSettings.defaultProfile(for: mode)

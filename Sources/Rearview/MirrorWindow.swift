@@ -3,30 +3,40 @@ import NotionAXCore
 import CoreText
 import ApplicationServices
 
-@MainActor private final class RefreshTraceOpenButton: NSButton {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
 @MainActor private final class RefreshTraceNotice: NSStackView {
     private let label = MirrorStatusCapsule()
-    let openButton = RefreshTraceOpenButton(title: "보고서 열기", target: nil, action: nil)
+    let revealButton = MirrorSaveRevealButton()
     private var url: URL?
+
     init() {
-        super.init(frame:.zero)
-        orientation = .horizontal; spacing = 6
-        openButton.title = "보고서 열기"
-        openButton.bezelStyle = .rounded
-        openButton.target = self; openButton.action = #selector(openReport)
-        addArrangedSubview(label); addArrangedSubview(openButton)
-        isHidden = true; openButton.isHidden = true
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 4
+        addArrangedSubview(label)
+        addArrangedSubview(revealButton)
+        revealButton.onReveal = { [weak self] in
+            guard let url = self?.url else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+        isHidden = true
     }
-    required init?(coder: NSCoder) { fatalError() }
-    func update(_ title: String, url: URL?) {
-        self.url = url; label.toolTip = title
-        label.show(title:title, symbol:url == nil ? "record.circle" : "checkmark.circle.fill", warning:title.contains("실패") || title.contains("제한"))
-        isHidden = title.isEmpty; openButton.isHidden = url == nil
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ title: String, url: URL?, recording: Bool, finishing: Bool, warning: Bool) {
+        self.url = url
+        isHidden = title.isEmpty
+        revealButton.isHidden = url == nil
+        let finderTitle = L10n.text("Finder에서 폴더 보기")
+        revealButton.toolTip = finderTitle
+        revealButton.setAccessibilityLabel(finderTitle)
+        guard !title.isEmpty else { return }
+        let symbol = if warning { "exclamationmark.circle.fill" }
+                     else if recording || finishing { "record.circle" }
+                     else { "checkmark.circle.fill" }
+        label.show(title: title, symbol: symbol, warning: warning, singleLine: true)
     }
-    @objc private func openReport() { if let url { NSWorkspace.shared.open(url.appendingPathComponent("index.html")) } }
 }
 
 enum OpacityPopoverMetrics {
@@ -540,8 +550,12 @@ final class MirrorStatusCapsule: NSVisualEffectView {
         }
     }
 
-    func show(title: String, symbol: String, warning: Bool = false) {
+    func show(title: String, symbol: String, warning: Bool = false, singleLine: Bool = false) {
         show(title: title, isProcessing: false, symbol: symbol)
+        if singleLine {
+            label.maximumNumberOfLines = 1
+            label.lineBreakMode = .byTruncatingTail
+        }
         if warning { label.textColor = .systemOrange; resultIcon.contentTintColor = .systemOrange }
     }
 
@@ -967,7 +981,7 @@ final class TranslationOverlayPanel: NSPanel {
         let processingRow = NSStackView(views:[statusCapsule, saveRevealButton])
         processingRow.orientation = .horizontal; processingRow.alignment = .centerY; processingRow.spacing = 4
         statusStack.addArrangedSubview(processingRow)
-        container.traceInteractiveView = traceNotice.openButton
+        container.traceInteractiveView = traceNotice.revealButton
         container.interactiveView = saveRevealButton
         container.statusCapsule = statusCapsule
         container.backgroundInteractiveView = translationView
@@ -1162,7 +1176,10 @@ final class TranslationOverlayPanel: NSPanel {
         saveRevealButton.isHidden = !visible
         updateInteraction()
     }
-    func setTraceNotice(_ title: String, url: URL?) { traceNotice.update(title, url:url); updateInteraction() }
+    func setTraceNotice(_ title: String, url: URL?, recording: Bool, finishing: Bool, warning: Bool) {
+        traceNotice.update(title, url: url, recording: recording, finishing: finishing, warning: warning)
+        updateInteraction()
+    }
     func setPaused(_ paused: Bool) { pauseBadge.isHidden = !paused }
 
     func setWindowTrackingWaiting(_ waiting: Bool) { trackingBadge.isHidden = !waiting }
@@ -1190,7 +1207,7 @@ final class TranslationOverlayPanel: NSPanel {
         ))
         translationView.fullTextHoverEnabled = allowsTranslationInteraction
         container.allowsBackgroundInteraction = allowsTranslationInteraction
-        ignoresMouseEvents = !(!traceNotice.openButton.isHidden || saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
+        ignoresMouseEvents = !(!traceNotice.revealButton.isHidden || saveRevealButton.isHidden == false || statusCapsule.permissionAction != nil || allowsTranslationInteraction)
 
     }
 }
@@ -2828,10 +2845,10 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
         }
     }
 
-    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool) {
-        traceNotice.update(title, url:url)
-        overlayPanel.setTraceNotice(title, url:url)
-        controlBars.forEach { $0.setRefreshTraceState(recording:recording, finishing:finishing) }
+    func setRefreshTracePresentation(title: String, url: URL?, recording: Bool, finishing: Bool, warning: Bool) {
+        traceNotice.update(title, url: url, recording: recording, finishing: finishing, warning: warning)
+        overlayPanel.setTraceNotice(title, url: url, recording: recording, finishing: finishing, warning: warning)
+        controlBars.forEach { $0.setRefreshTraceState(recording: recording, finishing: finishing) }
     }
 
     func setOCRDebugOverlay(_ enabled: Bool) {
@@ -2846,6 +2863,7 @@ final class TranslationMirrorWindow: NSPanel, NSWindowDelegate {
     func toggleOCRDebugOverlay() { setOCRDebugOverlay(!mirrorView.ocrDebugOverlayEnabled) }
 
     func setDebugFeaturesEnabled(_ enabled: Bool) {
+        if !enabled { setOCRDebugOverlay(false) }
         controlBars.forEach { $0.setDebugFeaturesEnabled(enabled) }
     }
 

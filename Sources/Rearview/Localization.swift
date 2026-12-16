@@ -438,6 +438,26 @@ Text OCR · Accurate · Current. 실시간 입력 배율과 언어 보정 설정
 Text OCR · Accurate · Current. 보정 입력 배율과 언어 보정 설정입니다.	Text OCR · Accurate · Current. Refinement input scale and language-correction settings.	Text OCR・Accurate・Current。補正入力倍率と言語補正の設定です。
 진단 기능	Diagnostics	診断機能
 디버그 기능	Debug Features	デバッグ機能
+툴바에 OCR 디버그 오버레이와 갱신 추적 버튼을 표시합니다.	Show the OCR Debug Overlay and Refresh Trace buttons in the toolbar.	ツールバーにOCRデバッグオーバーレイと更新トレースのボタンを表示します。
+갱신 추적 저장 폴더	Refresh Trace Save Folder	更新トレースの保存先フォルダ
+갱신 추적을 저장할 폴더를 선택합니다.	Choose where to save refresh traces.	更新トレースを保存するフォルダを選択します。
+추적 폴더명 규칙	Trace Folder Name Format	トレースのフォルダ名書式
+갱신 추적	Refresh Trace	更新トレース
+갱신 추적을 시작하거나 종료합니다.	Start or stop a refresh trace.	更新トレースを開始または停止します。
+갱신 추적 시작	Start Refresh Trace	更新トレースを開始
+갱신 추적 종료	Stop Refresh Trace	更新トレースを停止
+갱신 추적 저장 중…	Saving Refresh Trace…	更新トレースを保存中…
+갱신 추적 중 · %@	Tracing Refreshes · %@	更新をトレース中 · %@
+갱신 추적 시작 실패	Unable to Start Refresh Trace	更新トレースを開始できませんでした
+갱신 추적 저장 실패	Unable to Save Refresh Trace	更新トレースを保存できませんでした
+갱신 추적 종료 · %@	Refresh Trace Ended · %@	更新トレースを終了 · %@
+세션 종료	Session ended	セッション終了
+디버그 기능 꺼짐	Debug features turned off	デバッグ機能がオフになりました
+저장 대기 메모리 제한	Write queue memory limit	書き込み待ちのメモリ上限
+저장 오류 또는 용량 제한	Storage error or size limit	保存エラーまたは容量上限
+시간 제한	Time limit	時間制限
+사용자 종료	Stopped by user	ユーザーによる停止
+Finder에서 폴더 보기	Show Folder in Finder	Finderでフォルダを表示
 프로파일링·벤치마크 메뉴와 OCR Debug Overlay 버튼을 표시합니다.	Show profiling and benchmark menus and the OCR Debug Overlay button.	プロファイリングとベンチマークのメニュー、およびOCR Debug Overlayボタンを表示します。
 설정을 초기화할까요?	Reset settings?	設定をリセットしますか？
 단축키, 표시 방식, 캡처, OCR 및 업데이트 설정이 모두 기본값으로 돌아갑니다.	All shortcuts, display, capture, OCR, and update settings will return to defaults.	ショートカット、表示、キャプチャ、OCR、アップデート設定がすべて初期値に戻ります。

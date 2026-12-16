@@ -201,9 +201,38 @@ enum ImageSaveSettings {
 
     static func directoryURL(from defaults: UserDefaults = .standard) -> URL {
         if let directory = configuredDirectoryURL(from: defaults) { return directory }
+        return defaultDirectoryURL
+    }
+
+    static var defaultDirectoryURL: URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents")
         return documents.appendingPathComponent("Rearview", isDirectory: true)
+    }
+
+    static func save(directoryURL: URL, to defaults: UserDefaults = .standard) {
+        defaults.set(directoryURL.standardizedFileURL.path, forKey: directoryDefaultsKey)
+    }
+
+    static func filenameTemplate(from defaults: UserDefaults = .standard) -> String {
+        let value = defaults.string(forKey: filenameTemplateDefaultsKey) ?? ""
+        return value.isEmpty ? AppDefaults.imageSaveFilenameTemplate : value
+    }
+
+    static func save(filenameTemplate: String, to defaults: UserDefaults = .standard) {
+        defaults.set(filenameTemplate, forKey: filenameTemplateDefaultsKey)
+    }
+}
+
+enum RefreshTraceSettings {
+    static let directoryDefaultsKey = "refreshTrace.directoryPath"
+    static let filenameTemplateDefaultsKey = "refreshTrace.filenameTemplate"
+
+    static func directoryURL(from defaults: UserDefaults = .standard) -> URL {
+        guard let path = defaults.string(forKey: directoryDefaultsKey), !path.isEmpty else {
+            return ImageSaveSettings.defaultDirectoryURL
+        }
+        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     static func save(directoryURL: URL, to defaults: UserDefaults = .standard) {
@@ -273,7 +302,8 @@ enum AppSettings {
         RefinementOCRPolicy.manualStrategyKey, RefinementOCRPolicy.alwaysRunKey,
         RefinementOCRPolicy.confidenceThresholdKey, RefinementOCRPolicy.delayMillisecondsKey,
         OCRFontCorrection.key(.vision), OCRFontCorrection.key(.yomi), OCRProviderSettings.partialIntervalKey, OCRProviderSettings.visionPartialIntervalKey, AXPartialPreference.key, AXPartialPreference.intervalKey, AXScrollPreference.key, "ocr.yomi.minimumIntervalMilliseconds", "ocr.yomi.minimumConfidence", OCRProvider.defaultsKey, OCRRecognitionLanguageChoice.defaultsKey,
-        ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey
+        ImageSaveSettings.directoryDefaultsKey, ImageSaveSettings.filenameTemplateDefaultsKey,
+        RefreshTraceSettings.directoryDefaultsKey, RefreshTraceSettings.filenameTemplateDefaultsKey
     ] + ClipboardTranslationPreferences.resetKeys + OCRProfile.resetKeys + UpdateSettingsDefaults.keys + [OCRMode.realtime, .refinement].flatMap { mode in
         let key = "ocr.\(mode.rawValue)."
         return [
@@ -565,13 +595,10 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
     case dockLeft
     case dockRight
     case debugOverlay
+    case refreshTrace
 
     static var configurableActions: [Self] {
-#if LST_EXCLUDE_DEBUG_FEATURES
-        allCases.filter { $0 != .debugOverlay }
-#else
         allCases
-#endif
     }
 
     var title: String {
@@ -606,6 +633,7 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
         case .dockLeft: L10n.text("왼쪽에 도킹")
         case .dockRight: L10n.text("오른쪽에 도킹")
         case .debugOverlay: L10n.text("OCR 디버그 오버레이")
+        case .refreshTrace: L10n.text("갱신 추적")
         }
     }
 
@@ -671,6 +699,8 @@ enum ToolbarShortcutAction: String, CaseIterable, Sendable {
             L10n.text("미러 창을 선택 영역의 오른쪽 변에 도킹하거나 같은 방향에서 해제합니다.")
         case .debugOverlay:
             L10n.text("OCR 인식 영역과 처리 상태를 화면에 표시하거나 숨깁니다.")
+        case .refreshTrace:
+            L10n.text("갱신 추적을 시작하거나 종료합니다.")
         }
     }
 }
@@ -1312,10 +1342,6 @@ enum MirrorAlwaysOnTop {
 enum DebugFeatures {
     static let defaultsKey = "debugFeaturesEnabled"
 
-#if LST_EXCLUDE_DEBUG_FEATURES
-    static func load(from _: UserDefaults = .standard) -> Bool { false }
-    static func save(_: Bool, to _: UserDefaults = .standard) {}
-#else
     static func load(from defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: defaultsKey) == nil
             ? AppDefaults.debugFeaturesEnabled : defaults.bool(forKey: defaultsKey)
@@ -1324,7 +1350,6 @@ enum DebugFeatures {
     static func save(_ enabled: Bool, to defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: defaultsKey)
     }
-#endif
 }
 
 enum MirrorFollowsSelectionSize {

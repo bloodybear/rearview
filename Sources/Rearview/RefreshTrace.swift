@@ -1,4 +1,3 @@
-#if !LST_EXCLUDE_DEBUG_FEATURES
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -35,10 +34,12 @@ final class RefreshTraceStore: @unchecked Sendable {
     private let maximumBytes: Int
     private var rows: [RefreshTraceRow] = []
     private var imageFiles = Set<String>()
+    private static let marker = Data("rearview-refresh-trace".utf8)
+
     init(root: URL, maximumBytes: Int) throws {
         self.root = root; self.maximumBytes = maximumBytes
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try Data("recording".utf8).write(to: root.appendingPathComponent("incomplete"))
+        try Self.marker.write(to: root.appendingPathComponent("incomplete"))
         try FileManager.default.setAttributes([.posixPermissions:0o600], ofItemAtPath:root.appendingPathComponent("incomplete").path)
     }
     private func save(_ data: Data, name: String) throws {
@@ -103,6 +104,18 @@ final class RefreshTraceStore: @unchecked Sendable {
             }
         }
     }
+    static func recoverMarkedDirectory(_ root: URL, acceptsLegacyMarker: Bool, before: Date = Date()) {
+        let markerURL = root.appendingPathComponent("incomplete")
+        guard let properties = try? markerURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+              properties.isRegularFile == true, properties.isSymbolicLink == false,
+              let modified = properties.contentModificationDate, modified < before,
+              let handle = try? FileHandle(forReadingFrom: markerURL) else { return }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: marker.count + 1),
+              data == marker || (acceptsLegacyMarker && data == Data("recording".utf8)) else { return }
+        try? recover(root)
+    }
+
     static func recover(_ root: URL) throws {
         let journal=root.appendingPathComponent("events.jsonl")
         let data = FileManager.default.fileExists(atPath:journal.path) ? try Data(contentsOf:journal) : Data()
@@ -138,7 +151,7 @@ final class RefreshTraceStore: @unchecked Sendable {
     }
 }
 
-/// Developer-only explicit recording. Heavy work is never performed on the capture path.
+/// Explicit recording. Heavy work is never performed on the capture path.
 @MainActor final class RefreshTrace {
     static let shared = RefreshTrace()
     struct Limits { var seconds: Double = .infinity; var bytes = 512*1024*1024; var pendingBytes = 64*1024*1024; var drainSeconds: Double = 10 }
@@ -146,6 +159,7 @@ final class RefreshTraceStore: @unchecked Sendable {
     private(set) var isFinishing = false
     private(set) var lastDirectory: URL?
     private(set) var lastError: String?
+    private(set) var reportIsReady = false
     private(set) var startedAt: TimeInterval?
     private(set) var stoppedAt: TimeInterval?
     var elapsed: TimeInterval { guard let startedAt else { return 0 }; return max(0, (stoppedAt ?? ProcessInfo.processInfo.systemUptime)-startedAt) }
@@ -156,12 +170,12 @@ final class RefreshTraceStore: @unchecked Sendable {
     var stopReason: String { reason }
     var stopReasonTitle: String {
         switch reason {
-        case "session_ended": return "세션 종료"
-        case "debug_disabled": return "개발자 기능 꺼짐"
-        case "pending_memory_limit": return "저장 대기 메모리 제한"
-        case "storage_failure_or_limit": return "저장 오류 또는 용량 제한"
-        case "time_limit": return "시간 제한"
-        default: return "사용자 종료"
+        case "session_ended": return L10n.text("세션 종료")
+        case "debug_disabled": return L10n.text("디버그 기능 꺼짐")
+        case "pending_memory_limit": return L10n.text("저장 대기 메모리 제한")
+        case "storage_failure_or_limit": return L10n.text("저장 오류 또는 용량 제한")
+        case "time_limit": return L10n.text("시간 제한")
+        default: return L10n.text("사용자 종료")
         }
     }
     var onChange: (() -> Void)?
@@ -188,11 +202,39 @@ final class RefreshTraceStore: @unchecked Sendable {
     private var latestCapture: String?
     static var defaultRoot: URL { FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("Rearview-dev/RefreshTraces",isDirectory:true) }
     private func lookup(session: UUID, generation: Int, frame: UInt64) -> String { "\(session):\(generation):\(frame)" }
+    static func createOutputDirectory(
+        in directory: URL, template: String, date: Date = Date(), fileManager: FileManager = .default
+    ) throws -> URL {
+        let baseName = ImageSaveService.renderedBasename(template: template, date: date, counter: 1)
+        guard !baseName.isEmpty, baseName != ".", baseName != ".." else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var counter = 1
+        while true {
+            let name = if template.contains("{counter}") {
+                ImageSaveService.renderedBasename(template: template, date: date, counter: counter)
+            } else {
+                counter == 1 ? baseName : "\(baseName)-\(counter)"
+            }
+            let url = directory.appendingPathComponent(name, isDirectory: true)
+            do {
+                try fileManager.createDirectory(
+                    at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+                )
+                return url
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                counter += 1
+            }
+        }
+    }
+
     @discardableResult func start(root: URL? = nil, settings: [String:String], limits: Limits = .init()) throws -> URL {
         guard store == nil, !isFinishing else { throw CocoaError(.userCancelled) }
         self.limits = limits; self.settings = settings
         let root = root ?? Self.defaultRoot.appendingPathComponent(UUID().uuidString,isDirectory:true)
         let next = try RefreshTraceStore(root:root,maximumBytes:limits.bytes)
+        reportIsReady = false
         token = UUID(); lastError = nil; store = next; lastDirectory = root; pendingBytes = 0; serial = 0; assetSerial = 0
         captured = [:]; latestByFrame = [:]; captureFields = [:]; scopedReferences = [:]; tasks = [:]; taskCaptures = [:]; inFlight = []; latestCapture = nil
         taskResults = [:]; waitCaptures = [:]
@@ -257,8 +299,9 @@ final class RefreshTraceStore: @unchecked Sendable {
         settings.merge(values) { _,new in new }
         if !changed.isEmpty { event("settings.changed",fields:changed) }
     }
-    func event(_ name: String, id: UUID? = nil, fields: [String:String] = [:]) {
+    func event(_ name: String, id: UUID? = nil, fields makeFields: @autoclosure () -> [String:String] = [:]) {
         guard isRecording || (isFinishing && id.flatMap { tasks[$0] } != nil) else { return }
+        let fields = makeFields()
         if let id {
             if name == "processing.phase", fields["phase"] == "completed", taskResults[id] != "failed" { taskResults[id] = "completed" }
             if name == "failure" { taskResults[id] = "failed" }
@@ -268,8 +311,8 @@ final class RefreshTraceStore: @unchecked Sendable {
         }
         if let id,tasks[id] != nil,["ax.requested","ocr.request"].contains(name) { inFlight.insert(id) }
         let capture = id != nil ? id.flatMap { taskCaptures[$0] } : (fields["frameID"].flatMap(UInt64.init).flatMap { latestByFrame[$0] } ?? latestCapture)
-        let fields = referenceFields(fields,capture:capture)
-        emit(.init(event:name,capture:capture,task:id.map { tasks[$0] ?? "unrecorded-task-\($0)" },fields:fields))
+        let recordedFields = referenceFields(fields,capture:capture)
+        emit(.init(event:name,capture:capture,task:id.map { tasks[$0] ?? "unrecorded-task-\($0)" },fields:recordedFields))
         if let id, ["processing.finished","processing.cancelled","failure"].contains(name) {
             inFlight.remove(id)
         }
@@ -418,23 +461,24 @@ final class RefreshTraceStore: @unchecked Sendable {
         self.store = nil
         store.finish(reason:reason) { error in Task { @MainActor in
             guard self.token == current else { return }
-            if let error { self.lastError = error; self.lastDirectory = nil }
+            if let error { self.lastError = error }
+            self.reportIsReady = error == nil
             self.isFinishing = false; self.onChange?()
         } }
     }
     func waitUntilFinished() async {
         while isFinishing { try? await Task.sleep(for:.milliseconds(10)) }
     }
-    func open() { guard !isRecording, !isFinishing, let lastDirectory else { return }; NSWorkspace.shared.open(lastDirectory.appendingPathComponent("index.html")) }
-    func reveal() { guard let lastDirectory else { return }; NSWorkspace.shared.activateFileViewerSelecting([lastDirectory]) }
-    func recover(root: URL = RefreshTrace.defaultRoot) {
-        DispatchQueue.global(qos:.utility).async {
-            let folders = (try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
-            for folder in folders where FileManager.default.fileExists(atPath:folder.appendingPathComponent("incomplete").path) { try? RefreshTraceStore.recover(folder) }
-            Task { @MainActor in
-                if self.lastDirectory == nil { self.lastDirectory = folders.filter { FileManager.default.fileExists(atPath:$0.appendingPathComponent("index.html").path) }.sorted { ((try? $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast) < ((try? $1.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }.last; self.onChange?() }
+    func recover(root: URL, acceptsLegacyMarker: Bool = false) {
+        let launchedAt = Date()
+        DispatchQueue.global(qos: .utility).async {
+            let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+            let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: keys)) ?? []
+            for folder in folders {
+                guard let properties = try? folder.resourceValues(forKeys: Set(keys)),
+                      properties.isDirectory == true, properties.isSymbolicLink == false else { continue }
+                RefreshTraceStore.recoverMarkedDirectory(folder, acceptsLegacyMarker: acceptsLegacyMarker, before: launchedAt)
             }
         }
     }
 }
-#endif

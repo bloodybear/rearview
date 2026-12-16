@@ -139,10 +139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-#if !LST_EXCLUDE_DEBUG_FEATURES
-        NotificationCenter.default.addObserver(self, selector:#selector(toggleRefreshTrace), name:Notification.Name("RearviewToggleRefreshTrace"), object:nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(toggleRefreshTrace), name: .rearviewToggleRefreshTrace, object: nil
+        )
         RefreshTrace.shared.onChange = { [weak self] in self?.refreshTracePresentation() }
-        RefreshTrace.shared.recover()
+        RefreshTrace.shared.recover(root: RefreshTraceSettings.directoryURL())
+#if !LST_EXCLUDE_DEBUG_FEATURES
+        RefreshTrace.shared.recover(root: RefreshTrace.defaultRoot, acceptsLegacyMarker: true)
 #endif
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.recheckAccessibilityPermission() }
@@ -366,63 +369,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         statusItem.menu = makeStatusMenu()
     }
 
-#if !LST_EXCLUDE_DEBUG_FEATURES
-    private var tracePresentationTimer: Task<Void,Never>?
+    private var tracePresentationTimer: Task<Void, Never>?
+    private var opensTraceReportOnCompletion = false
+
     private func refreshTracePresentation() {
-        rebuildStatusMenu()
         tracePresentationTimer?.cancel()
-        guard RefreshTrace.shared.startedAt != nil else { return }
         let trace = RefreshTrace.shared
-        tracePresentationTimer = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let active = trace.isRecording || trace.isFinishing
-                var title = trace.isRecording ? "갱신 추적 중 · " + trace.elapsedTitle : trace.isFinishing ? "갱신 추적 저장 중…" : "갱신 추적 저장됨 · " + (trace.lastDirectory?.path ?? "")
-                if !active, trace.stopReason != "user" { title = "갱신 추적 종료 (\(trace.stopReasonTitle)) · " + (trace.lastDirectory?.path ?? "") }
-                if !active, let error = trace.lastError { title = "갱신 추적 저장 실패 · " + error }
-                self.coordinator.setRefreshTracePresentation(title:title, url:active ? nil:trace.lastDirectory, recording:trace.isRecording, finishing:trace.isFinishing)
-                if !active {
-                    self.coordinator.setDebugFeaturesEnabled(DebugFeatures.load())
-                    try? await Task.sleep(for:.seconds(trace.lastError == nil ? 4 : 5))
-                    if !Task.isCancelled { self.coordinator.setRefreshTracePresentation(title:"",url:nil,recording:false,finishing:false) }
-                    return
-                }
-                try? await Task.sleep(for:.seconds(1))
+        guard trace.startedAt != nil else { return }
+        if trace.isRecording {
+            coordinator.setRefreshTracePresentation(
+                title: L10n.format("갱신 추적 중 · %@", trace.elapsedTitle), url: nil,
+                recording: true, finishing: false
+            )
+            tracePresentationTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { self?.refreshTracePresentation() }
+            }
+        } else if trace.isFinishing {
+            coordinator.setRefreshTracePresentation(
+                title: L10n.text("갱신 추적 저장 중…"), url: nil, recording: false, finishing: true
+            )
+        } else {
+            let url = trace.lastDirectory
+            let warning = trace.stopReason != "user" || trace.lastError != nil
+            let title: String
+            if !trace.reportIsReady {
+                title = L10n.text("갱신 추적 저장 실패")
+            } else if trace.lastError != nil && trace.stopReason == "user" {
+                title = L10n.format("갱신 추적 종료 · %@", L10n.text("저장 오류 또는 용량 제한"))
+            } else if warning {
+                title = L10n.format("갱신 추적 종료 · %@", trace.stopReasonTitle)
+            } else {
+                title = L10n.format("저장됨 · %@", url?.lastPathComponent ?? "")
+            }
+            let shouldOpen = opensTraceReportOnCompletion && !warning && trace.reportIsReady
+            opensTraceReportOnCompletion = false
+            showRefreshTraceResult(title, url: url, warning: warning)
+            if shouldOpen, let url {
+                NSWorkspace.shared.open(url.appendingPathComponent("index.html"))
             }
         }
     }
+
+    private func showRefreshTraceResult(_ title: String, url: URL?, warning: Bool) {
+        tracePresentationTimer?.cancel()
+        coordinator.setRefreshTracePresentation(
+            title: title, url: url, recording: false, finishing: false, warning: warning
+        )
+        tracePresentationTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.coordinator.setRefreshTracePresentation(title: "", url: nil, recording: false, finishing: false)
+        }
+    }
+
     @objc private func toggleRefreshTrace() {
         let trace = RefreshTrace.shared
-        if trace.isRecording { trace.stop(); return }
-        guard !trace.isFinishing, coordinator.hasActiveRefreshTraceSession else { return }
-        do { try trace.start(settings:coordinator.refreshTraceSettings()); coordinator.seedRefreshTrace() }
-        catch {
-            tracePresentationTimer?.cancel()
-            coordinator.setRefreshTracePresentation(title:"갱신 추적 시작 실패 · " + error.localizedDescription,url:nil,recording:false,finishing:false)
-            tracePresentationTimer = Task { @MainActor [weak self] in
-                try? await Task.sleep(for:.seconds(5))
-                guard !Task.isCancelled else { return }
-                self?.coordinator.setRefreshTracePresentation(title:"",url:nil,recording:false,finishing:false)
-            }
+        if trace.isRecording {
+            opensTraceReportOnCompletion = DebugFeatures.load()
+            trace.stop()
+            return
+        }
+        guard DebugFeatures.load(), !trace.isFinishing, coordinator.hasActiveRefreshTraceSession else { return }
+        do {
+            let root = try RefreshTrace.createOutputDirectory(
+                in: RefreshTraceSettings.directoryURL(), template: RefreshTraceSettings.filenameTemplate()
+            )
+            try trace.start(root: root, settings: coordinator.refreshTraceSettings())
+            coordinator.seedRefreshTrace()
+        } catch {
+            showRefreshTraceResult(L10n.text("갱신 추적 시작 실패"), url: nil, warning: true)
         }
     }
-    @objc private func openRefreshTrace() { RefreshTrace.shared.open() }
-    @objc private func revealRefreshTrace() { RefreshTrace.shared.reveal() }
-#endif
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-#if !LST_EXCLUDE_DEBUG_FEATURES
-        if menuItem.action == #selector(toggleRefreshTrace) {
-            let trace = RefreshTrace.shared
-            return !trace.isFinishing && (trace.isRecording || coordinator.hasActiveRefreshTraceSession)
-        }
-        if menuItem.action == #selector(revealRefreshTrace) { return RefreshTrace.shared.lastDirectory != nil }
-        if menuItem.action == #selector(openRefreshTrace) {
-            let trace = RefreshTrace.shared
-            return trace.lastDirectory != nil && !trace.isRecording && !trace.isFinishing
-        }
-#endif
-        return menuItem.isEnabled
+        menuItem.isEnabled
     }
+
     @objc private func exportDiagnostics() { coordinator.exportDiagnostics() }
 
     private func makeStatusMenu() -> NSMenu {
@@ -458,16 +481,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             menu.addItem(withTitle: L10n.text("내장 벤치마크 실행 (60초)"), action: #selector(runBenchmark), keyEquivalent: "")
         ]
         setDebugMenuItemsVisible(DebugFeatures.load())
-#endif
-#if !LST_EXCLUDE_DEBUG_FEATURES
-        let trace = RefreshTrace.shared
-        let reportItem = menu.addItem(withTitle: "마지막 갱신 추적 보고서 열기", action: #selector(openRefreshTrace), keyEquivalent: "")
-        reportItem.isEnabled = trace.lastDirectory != nil && !trace.isRecording && !trace.isFinishing
-        let folderItem=menu.addItem(withTitle:"갱신 추적 폴더 보기",action:#selector(revealRefreshTrace),keyEquivalent:"")
-        folderItem.isEnabled=trace.lastDirectory != nil
-        debugMenuItems += [reportItem, folderItem]
-        reportItem.isHidden = !DebugFeatures.load()
-        folderItem.isHidden = !DebugFeatures.load()
 #endif
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.text("진단 자료 내보내기…"), action: #selector(exportDiagnostics), keyEquivalent: "")
@@ -751,7 +764,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard coordinator.isTranslationSessionKeyWindow(NSApp.keyWindow) else { return false }
             coordinator.toggleMirrorDocking(.right)
         case .debugOverlay:
+            guard DebugFeatures.load(), coordinator.isTranslationSessionKeyWindow(NSApp.keyWindow) else { return false }
             coordinator.toggleOCRDebugOverlay()
+        case .refreshTrace:
+            guard DebugFeatures.load(), coordinator.isTranslationSessionKeyWindow(NSApp.keyWindow) else { return false }
+            toggleRefreshTrace()
         }
         return true
     }
@@ -1363,6 +1380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func setDebugFeaturesEnabled(_ enabled: Bool) {
+        if !enabled { opensTraceReportOnCompletion = false }
         setDebugMenuItemsVisible(enabled)
         coordinator.setDebugFeaturesEnabled(enabled)
     }
@@ -1385,7 +1403,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         updateStatusMenuShortcuts()
         setDebugFeaturesEnabled(DebugFeatures.load())
         let mode = TranslationDisplayMode.load()
-        coordinator.setDebugFeaturesEnabled(DebugFeatures.load())
         coordinator.setMirrorAlwaysOnTop(MirrorAlwaysOnTop.load())
         coordinator.reloadDisplaySettings()
         coordinator.setDisplayMode(mode)

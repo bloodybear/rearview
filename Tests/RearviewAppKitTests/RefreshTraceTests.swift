@@ -15,9 +15,34 @@ final class RefreshTraceTests: XCTestCase {
         let elapsed = trace.elapsed
         await trace.waitUntilFinished()
         XCTAssertEqual(trace.elapsed,elapsed)
-        XCTAssertEqual(trace.stopReasonTitle,"개발자 기능 꺼짐")
+        XCTAssertEqual(trace.stopReasonTitle, L10n.text("디버그 기능 꺼짐"))
+        XCTAssertTrue(trace.reportIsReady)
         XCTAssertTrue(FileManager.default.fileExists(atPath:root.appendingPathComponent("index.html").path))
     }
+    @MainActor func testOutputFolderUsesTemplateAndPreservesExistingRecording() throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let template = "{yyyy-MM-dd_HH-mm-ss}_{counter}"
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = try RefreshTrace.createOutputDirectory(in: root, template: template, date: date)
+        let second = try RefreshTrace.createOutputDirectory(in: root, template: template, date: date)
+        XCTAssertEqual(first.deletingLastPathComponent().path, root.path)
+        XCTAssertTrue(first.lastPathComponent.hasSuffix("_1"))
+        XCTAssertTrue(second.lastPathComponent.hasSuffix("_2"))
+        XCTAssertThrowsError(try RefreshTrace.createOutputDirectory(in: root, template: ".."))
+    }
+
+    func testRecoveryIgnoresUnrelatedIncompleteFolders() throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let marker = root.appendingPathComponent("incomplete")
+        try Data("recording".utf8).write(to: marker)
+        RefreshTraceStore.recoverMarkedDirectory(root, acceptsLegacyMarker: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path))
+    }
+
     private func folder() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("RefreshTraceTests-\(UUID())") }
     private func image() -> CGImage {
         let c=CGContext(data:nil,width:64,height:48,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!

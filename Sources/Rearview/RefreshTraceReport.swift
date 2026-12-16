@@ -1,4 +1,3 @@
-#if !LST_EXCLUDE_DEBUG_FEATURES
 import Foundation
 
 enum RefreshTraceReport {
@@ -194,4 +193,3 @@ setup();
 </script></html>
 """#
 }
-#endif

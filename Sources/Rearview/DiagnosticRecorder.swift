@@ -82,16 +82,12 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     }
     func stop() { stopped=true; event("session.stop"); state["sessionState"]="stopped" }
     func update(_ values: [String:String], content: [String:String] = [:]) {
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.update(values)
-#endif
         guard enabled else { return }; state.merge(values) { _,new in new };contentEnvironment.merge(content) { _,new in new }
     }
     func event(_ name: String, frame: UUID? = nil, _ fields: [String:String] = [:], now: Date = Date()) {
         guard enabled else { return }
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.event(name, id: frame, fields: fields)
-#endif
         sequence &+= 1
         var fields = fields
         if let frame, let record = frames[frame] { fields["processingFrameID"] = String(record.frameID) }
@@ -112,9 +108,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
                                       generation: Int, revision: Int, task: UInt64, mode: String) -> UUID? {
         guard enabled else { return nil }
         let id=UUID()
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.register(id:id, frame:frameID, session:session, generation:generation, task:task, source:image)
-#endif
         frames[id] = .init(id:id,session:session,frameID:frameID,generation:generation,revision:revision,task:task,
             receivedAt:receivedAt,createdAt:Date(),summary:["mode":mode,"stage":"started","width":String(image.width),"height":String(image.height)],images:["source.png":image])
         let context = captureEvents(for: String(frameID), in: events)
@@ -155,9 +149,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     func matches(_ id: UUID?) -> Bool { guard let id else { return false };return frames[id]?.session == session }
     func add(_ name:String, document:DiagnosticDocument, to id:UUID?) {
         guard enabled,let id,matches(id) else { return }
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.asset(name,id:id,document:document)
-#endif
         frames[id]?.documents[name]=document;trim(prefer:id)
     }
     func omit(_ reason:String,to id:UUID?) {
@@ -165,9 +157,7 @@ struct DiagnosticSnapshot: @unchecked Sendable {
     }
     func image(_ name:String, _ image:CGImage?, to id:UUID?) {
         guard enabled,let id,matches(id),let image else { return }
-#if !LST_EXCLUDE_DEBUG_FEATURES
         RefreshTrace.shared.asset(name,id:id,image:image)
-#endif
         frames[id]?.images[name]=image;trim(prefer:id)
     }
     func mark(_ stage:String, id:UUID?, _ fields:[String:String] = [:]) {

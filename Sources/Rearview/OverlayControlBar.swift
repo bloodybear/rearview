@@ -368,7 +368,8 @@ func overlayControlBarShortcutSource(
     case .fitWindowToContent: .toolbar(.fitWindowToContent)
     case .followSelectionSize: .toolbar(.followSelectionSize)
     case .debug: .toolbar(.debugOverlay)
-    case .docking, .opacity, .refreshTrace: nil
+    case .refreshTrace: .toolbar(.refreshTrace)
+    case .docking, .opacity: nil
     }
 }
 
@@ -937,6 +938,8 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     private let dockingButton = OverlayControlBarButton()
     private let opacityButton = OverlayControlBarButton()
     private let traceButton = OverlayControlBarButton()
+    private var traceRecording = false
+    private var traceFinishing = false
     private let debugButton = OverlayControlBarButton()
     private let overflowButton = OverlayControlBarButton()
     private let overflowControlHost = OverlayControlBarControlHost()
@@ -1255,7 +1258,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
             opacityButton, symbol: opacityControlSymbolName, toolTip: L10n.text("불투명도 조절"),
             action: #selector(showOpacityControlsFromButton(_:))
         )
-        configureButton(traceButton, symbol: "record.circle", toolTip: "갱신 추적 시작", action: #selector(toggleRefreshTrace))
+        configureButton(traceButton, symbol: "record.circle", toolTip: refreshTraceTitle, action: #selector(toggleRefreshTrace))
         configureButton(
             debugButton, symbol: "ladybug.fill", toolTip: toolbarShortcutToolTip(
                 L10n.text("OCR 디버그 오버레이"), action: .debugOverlay
@@ -2185,6 +2188,7 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
     }
 
     func refreshShortcutToolTips() {
+        setRefreshTraceState(recording: traceRecording, finishing: traceFinishing)
         updateOriginalViewPresentation()
         updateDisplayModePresentation()
         setExtractionMode(extractionMode)
@@ -2768,7 +2772,10 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
                 action: #selector(showOpacityControlsFromMenu)
             )
         case .refreshTraceAction:
-            let item = actionMenuItem(traceButton.toolTip ?? "갱신 추적", symbol: "record.circle", action: #selector(toggleRefreshTrace))
+            let item = actionMenuItem(
+                refreshTraceTitle, symbol: traceRecording ? "stop.circle.fill" : "record.circle",
+                action: #selector(toggleRefreshTrace)
+            )
             item.isEnabled = traceButton.isEnabled
             return item
         case .debugAction:
@@ -2831,18 +2838,24 @@ final class OverlayControlBarController: NSObject, NSMenuDelegate {
         onRefreshModeChange?(sender.tag == 0 ? .automatic : .manual)
     }
 
+    private var refreshTraceTitle: String {
+        if traceFinishing { return L10n.text("갱신 추적 저장 중…") }
+        return traceRecording ? L10n.text("갱신 추적 종료") : L10n.text("갱신 추적 시작")
+    }
+
     func setRefreshTraceState(recording: Bool, finishing: Bool) {
-        traceButton.image = symbol(recording ? "stop.circle.fill" : "record.circle", description: "갱신 추적")
+        traceRecording = recording
+        traceFinishing = finishing
+        let title = refreshTraceTitle
+        traceButton.image = symbol(recording ? "stop.circle.fill" : "record.circle", description: title)
         traceButton.contentTintColor = recording ? .systemRed : .labelColor
         traceButton.isEnabled = !finishing
-        let title = finishing ? "갱신 추적 저장 중…" : recording ? "갱신 추적 종료" : "갱신 추적 시작"
-        setTooltip(title, for: traceButton)
+        setTooltip(toolbarShortcutToolTip(title, action: .refreshTrace), for: traceButton)
         traceButton.setAccessibilityLabel(title)
     }
+
     @objc private func toggleRefreshTrace() {
-#if !LST_EXCLUDE_DEBUG_FEATURES
-        NotificationCenter.default.post(name: Notification.Name("RearviewToggleRefreshTrace"), object: nil)
-#endif
+        NotificationCenter.default.post(name: .rearviewToggleRefreshTrace, object: nil)
     }
     @objc private func toggleOCRDebugOverlay() { onOCRDebugOverlayToggle?() }
 
@@ -3408,4 +3421,8 @@ func mirrorControlBarContractViolationsForSelfTest() -> [String] {
     )
     defer { panel.close() }
     return panel.mirrorEmbeddingContractViolationsForSelfTest()
+}
+
+extension Notification.Name {
+    static let rearviewToggleRefreshTrace = Self("RearviewToggleRefreshTrace")
 }
